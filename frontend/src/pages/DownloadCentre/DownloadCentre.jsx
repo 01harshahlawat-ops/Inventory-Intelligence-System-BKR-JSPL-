@@ -306,12 +306,25 @@ const DownloadCentre = () => {
   };
 
   const setPresetRange = (preset) => {
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth();
+
     if (preset === 'FY26') {
       setDateFrom('2026-10-01');
       setDateTo('2027-03-31');
     } else if (preset === 'THIS_MONTH') {
-      setDateFrom('2026-10-01');
-      setDateTo('2026-10-31');
+      const firstDay = new Date(currentYear, currentMonth, 1);
+      const lastDay = new Date(currentYear, currentMonth + 1, 0);
+      const pad = (n) => String(n).padStart(2, '0');
+      setDateFrom(`${firstDay.getFullYear()}-${pad(firstDay.getMonth() + 1)}-${pad(firstDay.getDate())}`);
+      setDateTo(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`);
+    } else if (preset === 'PREV_MONTH') {
+      const firstDay = new Date(currentYear, currentMonth - 1, 1);
+      const lastDay = new Date(currentYear, currentMonth, 0);
+      const pad = (n) => String(n).padStart(2, '0');
+      setDateFrom(`${firstDay.getFullYear()}-${pad(firstDay.getMonth() + 1)}-${pad(firstDay.getDate())}`);
+      setDateTo(`${lastDay.getFullYear()}-${pad(lastDay.getMonth() + 1)}-${pad(lastDay.getDate())}`);
     } else if (preset === 'ALL_TIME') {
       setDateFrom('');
       setDateTo('');
@@ -570,7 +583,15 @@ const DownloadCentre = () => {
                 style={{ fontSize: '11px', padding: '2px 8px' }}
                 onClick={() => setPresetRange('THIS_MONTH')}
               >
-                October 2026
+                This Month
+              </button>
+              <button 
+                type="button"
+                className={styles.pillBtn} 
+                style={{ fontSize: '11px', padding: '2px 8px' }}
+                onClick={() => setPresetRange('PREV_MONTH')}
+              >
+                Last Month
               </button>
               <button 
                 type="button"

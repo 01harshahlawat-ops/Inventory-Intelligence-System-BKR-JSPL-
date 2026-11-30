@@ -12,13 +12,14 @@ class SalesReturnService:
     def create_draft(db: Session, company_id: int, return_data: dict, user_id: int = None) -> SalesReturn:
         return_type = (return_data.get("return_type") or "OFFLINE").strip().upper()
         return_number = return_data.get("return_number")
-        if not return_number or return_number.startswith("RTN-"):
+        is_offline = "AMAZON" not in return_type and "GGSR" not in return_type
+        if not return_number or return_number.startswith("RTN-") or (is_offline and not return_number.startswith("SR-")):
             from app.services.document_number_service import DocumentNumberService
             from app.models.schema import DocumentTypeEnum
             from app.services.invoice_number_service import _get_fiscal_year_string
             from datetime import datetime as dt
             fy = _get_fiscal_year_string(dt.today().date())
-            prefix = "GGSR" if ("AMAZON" in return_type or "GGSR" in return_type) else "SR"
+            prefix = "SR" if is_offline else "GGSR"
             return_number = DocumentNumberService.generate_number(
                 db=db,
                 company_id=company_id,

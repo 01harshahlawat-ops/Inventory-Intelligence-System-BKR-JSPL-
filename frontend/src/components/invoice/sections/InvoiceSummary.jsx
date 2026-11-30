@@ -170,13 +170,13 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
                 const halfRate = rate / 2;
                 return (
                   <tr key={rate}>
-                    <td className={styles.gstMatrixLabel}>GST SALE {rate}% :</td>
+                    <td className={styles.gstMatrixLabel}>GST SALE {rate.toFixed(2)}% :</td>
                     <td className={styles.gstMatrixTaxable}>{slab.taxable > 0 ? formatNum(slab.taxable) : ''}</td>
-                    <td className={styles.gstMatrixTag}>{gridSgstUtgstCol} {halfRate}%:</td>
+                    <td className={styles.gstMatrixTag}>{gridSgstUtgstCol} {halfRate.toFixed(2)}%:</td>
                     <td className={styles.gstMatrixVal}>{!isInterState && slab.sgst_utgst > 0 ? formatNum(slab.sgst_utgst) : ''}</td>
-                    <td className={styles.gstMatrixTag}>CGST {halfRate}%:</td>
+                    <td className={styles.gstMatrixTag}>CGST {halfRate.toFixed(2)}%:</td>
                     <td className={styles.gstMatrixVal}>{!isInterState && slab.cgst > 0 ? formatNum(slab.cgst) : ''}</td>
-                    <td className={styles.gstMatrixTag}>IGST {rate} %:</td>
+                    <td className={styles.gstMatrixTag}>IGST {rate.toFixed(2)}%:</td>
                     <td className={styles.gstMatrixVal}>{isInterState && slab.igst > 0 ? formatNum(slab.igst) : ''}</td>
                   </tr>
                 );

@@ -49,7 +49,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
             
             let cdDisplay = '';
             if (gross > 0 && discount > 0) {
-              const cdPct = Math.round((discount / gross) * 100);
+              const cdPct = ((discount / gross) * 100).toFixed(2);
               cdDisplay = `${cdPct} %`;
             }
 
@@ -64,7 +64,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
             const sgstAmt = item.sgst !== undefined ? parseFloat(item.sgst) : (taxableVal * (gstRate / 200));
             const igstAmt = item.igst !== undefined ? parseFloat(item.igst) : (taxableVal * (gstRate / 100));
 
-            const taxLabel = gstRate > 0 ? `GST ${Math.round(gstRate)}%` : 'TAXFREE';
+            const taxLabel = gstRate > 0 ? `GST ${gstRate.toFixed(2)}%` : 'TAXFREE';
 
             return (
               <tr key={item.id || index} className={styles.itemRow}>

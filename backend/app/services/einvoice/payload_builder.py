@@ -68,7 +68,12 @@ STATE_NAME_TO_CODE = {
     "andaman and nicobar islands": "35",
     "telangana": "36",
     "ladakh": "38",
-    "other territory": "97"
+    "other territory": "97",
+    # Common 2-letter state abbreviations
+    "ch": "04", "pb": "03", "hr": "06", "dl": "07", "up": "09", "mp": "23",
+    "hp": "02", "rj": "08", "uk": "05", "ua": "05", "wb": "19", "mh": "27",
+    "ka": "29", "tn": "33", "kl": "32", "gj": "24", "ap": "37", "ts": "36",
+    "br": "10", "jh": "20", "od": "21", "or": "21", "cg": "22", "ct": "22"
 }
 
 def clean_pin(val: Any) -> int:
@@ -85,16 +90,16 @@ def clean_state_code(val: Any, default: str = "04") -> str:
     s = str(val).strip()
     if s.isdigit():
         return s.zfill(2)
+    # Check if string starts with 2 digits (e.g. GSTIN '04AAFCJ...', or '04 - Chandigarh')
+    if len(s) >= 2 and s[:2].isdigit():
+        return s[:2]
     s_lower = s.lower()
     if s_lower in STATE_NAME_TO_CODE:
         return STATE_NAME_TO_CODE[s_lower]
     # Check partial contains (e.g. "Madhya Pradesh - 452010")
     for name, code in STATE_NAME_TO_CODE.items():
-        if name in s_lower:
+        if len(name) > 2 and name in s_lower:
             return code
-    # Check if string starts with 2 digits (e.g. GSTIN)
-    if len(s) >= 2 and s[:2].isdigit():
-        return s[:2]
     return default
 
 def clean_str(val: Any, default: str = "", max_len: int = 100) -> str:
