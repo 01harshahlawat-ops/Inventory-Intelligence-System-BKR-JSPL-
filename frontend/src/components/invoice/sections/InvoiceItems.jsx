@@ -7,7 +7,7 @@ const formatNum = (val) => {
   return isNaN(n) ? '' : n.toFixed(2);
 };
 
-const InvoiceItems = ({ items = [], isInterState = false }) => {
+const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
   const minRows = 6;
   const emptyRowsCount = Math.max(0, minRows - items.length);
 
@@ -33,8 +33,8 @@ const InvoiceItems = ({ items = [], isInterState = false }) => {
               <>
                 <th className={styles.thGstRate}>CGST%</th>
                 <th className={styles.thGstAmt}>CGST AMT</th>
-                <th className={styles.thGstAmt}>SGST AMT</th>
-                <th className={styles.thGstRate}>SGST%</th>
+                <th className={styles.thGstAmt}>{isUT ? 'UTGST AMT' : 'SGST AMT'}</th>
+                <th className={styles.thGstRate}>{isUT ? 'UTGST%' : 'SGST%'}</th>
               </>
             )}
             <th className={styles.thAmount}>AMOUNT</th>
@@ -49,7 +49,7 @@ const InvoiceItems = ({ items = [], isInterState = false }) => {
             
             let cdDisplay = '';
             if (gross > 0 && discount > 0) {
-              const cdPct = Math.round((discount / gross) * 100);
+              const cdPct = ((discount / gross) * 100).toFixed(2);
               cdDisplay = `${cdPct} %`;
             }
 
@@ -64,7 +64,7 @@ const InvoiceItems = ({ items = [], isInterState = false }) => {
             const sgstAmt = item.sgst !== undefined ? parseFloat(item.sgst) : (taxableVal * (gstRate / 200));
             const igstAmt = item.igst !== undefined ? parseFloat(item.igst) : (taxableVal * (gstRate / 100));
 
-            const taxLabel = gstRate > 0 ? `GST ${Math.round(gstRate)}%` : 'TAXFREE';
+            const taxLabel = gstRate > 0 ? `GST ${gstRate.toFixed(2)}%` : 'TAXFREE';
 
             return (
               <tr key={item.id || index} className={styles.itemRow}>

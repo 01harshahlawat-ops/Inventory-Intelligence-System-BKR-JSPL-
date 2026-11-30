@@ -904,10 +904,8 @@ class SeriesReportService:
                     AmazonLiveAllocation.net_amount > 0
                 )
             )
-            if company_id and series_clean not in ("IN",):
-                has_allocs = db.query(AmazonLiveAllocation.id).filter(AmazonLiveAllocation.company_id == company_id).first()
-                if has_allocs:
-                    alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
+            if company_id:
+                alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
             if series_clean in ("AMAZON", "ALL"):
                 pass  # All Amazon allocations (both AFN and MFN)
             elif series_clean == "AFN":
@@ -992,6 +990,7 @@ class SeriesReportService:
         grand_sgst = 0.0
         grand_cgst = 0.0
         grand_igst = 0.0
+        grand_disc = 0.0
         grand_net = 0.0
         grand_cost = 0.0
         grand_credit = 0.0
@@ -1018,6 +1017,7 @@ class SeriesReportService:
 
             bill_qty = 0
             bill_gross = 0.0
+            bill_disc = 0.0
             bill_sgst = 0.0
             bill_cgst = 0.0
             bill_igst = 0.0
@@ -1039,17 +1039,23 @@ class SeriesReportService:
                 if gst_rate == 0:
                     group_tax = "GST TAXFREE"
                 else:
-                    group_tax = f"GST {int(gst_rate) if gst_rate.is_integer() else gst_rate}%"
+                    group_tax = f"GST {gst_rate:.2f}%"
 
-                if it.taxable_amount and it.taxable_amount > 0:
-                    gross_amt = round(float(it.taxable_amount), 2)
-                    rate_unit = round(gross_amt / qty, 2)
-                elif it.line_total and gst_rate > 0:
-                    gross_amt = round(float(it.line_total) / (1 + (gst_rate / 100.0)), 2)
-                    rate_unit = round(gross_amt / qty, 2)
-                else:
-                    rate_unit = round(float(it.selling_price or 0.0), 2)
-                    gross_amt = round(rate_unit * qty, 2)
+                rate_unit = round(float(it.selling_price or 0.0), 2)
+                if rate_unit == 0.0 and it.taxable_amount and qty > 0:
+                    rate_unit = round(float(it.taxable_amount) / qty, 2)
+                gross_amt = round(rate_unit * qty, 2)
+
+                disc_amt = round(float(it.discount or 0.0), 2)
+                cd_pct_str = ""
+                cd_val_str = ""
+                if disc_amt > 0:
+                    cd_val_str = round(disc_amt, 2)
+                    if gross_amt > 0:
+                        cd_pct = round((disc_amt / gross_amt) * 100.0, 2)
+                        cd_pct_str = f"{cd_pct:.2f}"
+
+                taxable_amt = round(max(0.0, gross_amt - disc_amt), 2) if it.taxable_amount is None else round(float(it.taxable_amount), 2)
 
                 sgst = round(float(it.sgst or 0.0), 2)
                 cgst = round(float(it.cgst or 0.0), 2)
@@ -1057,31 +1063,31 @@ class SeriesReportService:
 
                 if igst > 0:
                     tax_region = "IGST"
-                    tax_3 = int(gst_rate) if gst_rate.is_integer() else gst_rate
+                    tax_3 = f"{gst_rate:.2f}"
                 elif sgst > 0 or cgst > 0:
                     tax_region = "CGST/SGST"
                     half_rate = gst_rate / 2.0
-                    tax_3 = int(half_rate) if half_rate.is_integer() else half_rate
+                    tax_3 = f"{half_rate:.2f}"
                 else:
-                    is_interstate = bool(sale.customer_state and sale.customer_state.lower() != "chandigarh")
+                    is_interstate = bool(sale.customer_state and sale.customer_state.lower() != "chandigarh" and sale.customer_state_code and str(sale.customer_state_code).strip() != "04")
                     if is_interstate and gst_rate > 0:
                         tax_region = "IGST"
-                        igst = round(gross_amt * (gst_rate / 100.0), 2)
-                        tax_3 = int(gst_rate) if gst_rate.is_integer() else gst_rate
+                        igst = round(taxable_amt * (gst_rate / 100.0), 2)
+                        tax_3 = f"{gst_rate:.2f}"
                     elif gst_rate > 0:
                         tax_region = "CGST/SGST"
                         half_rate = gst_rate / 2.0
-                        cgst = round(gross_amt * (half_rate / 100.0), 2)
-                        sgst = round(gross_amt * (half_rate / 100.0), 2)
-                        tax_3 = int(half_rate) if half_rate.is_integer() else half_rate
+                        cgst = round(taxable_amt * (half_rate / 100.0), 2)
+                        sgst = round(taxable_amt * (half_rate / 100.0), 2)
+                        tax_3 = f"{half_rate:.2f}"
                     else:
                         tax_region = "CGST/SGST"
-                        tax_3 = ""
+                        tax_3 = "0.00"
 
-                if it.line_total and it.line_total > 0:
+                if it.line_total is not None and float(it.line_total) >= 0:
                     net_amt = round(float(it.line_total), 2)
                 else:
-                    net_amt = round(gross_amt + sgst + cgst + igst, 2)
+                    net_amt = round(taxable_amt + sgst + cgst + igst, 2)
 
                 pur_rate = float(prod.item_rate if prod and prod.item_rate else 0.0)
                 pur_rate_str = f"{round(pur_rate, 2):g}" if pur_rate > 0 else ""
@@ -1114,14 +1120,14 @@ class SeriesReportService:
                     cgst if cgst > 0 else "",                  # 15: TOTAL CGST AMOUNT
                     igst if igst > 0 else "",                  # 16: TOTAL IGST AMOUNT
                     "",                                        # 17: TD(%)
-                    "",                                        # 18: CD(%)
+                    cd_pct_str,                                # 18: CD(%)
                     "",                                        # 19: FREIGHT
                     tax_3,                                     # 20: TAX-3(%)
                     net_amt,                                   # 21: NET AMOUNT
-                    "",                                        # 22: CD VALUE
+                    cd_val_str,                                # 22: CD VALUE
                     cash_col,                                  # 23: CASH
                     tax_region,                                # 24: TAX REGION
-                    "",                                        # 25: SCHEME(RS.)
+                    cd_val_str,                                # 25: SCHEME(RS.)
                     sale.payment_remarks or " ",               # 26: REMARKS-3
                     sale.payment_reference or " ",             # 27: REMARKS-1
                     " ",                                       # 28: REMARKS-2
@@ -1146,6 +1152,7 @@ class SeriesReportService:
 
                 bill_qty += qty
                 bill_gross += gross_amt
+                bill_disc += disc_amt
                 bill_sgst += sgst
                 bill_cgst += cgst
                 bill_igst += igst
@@ -1156,6 +1163,10 @@ class SeriesReportService:
                     bill_credit += net_amt
                 else:
                     bill_cash += net_amt
+
+            final_bill_net = round(bill_net, 2)
+            if sale.grand_total is not None and abs(round(float(sale.grand_total), 2) - final_bill_net) <= 2.0:
+                final_bill_net = round(float(sale.grand_total), 2)
 
             subtotal_row = [
                 "",                                            # 0: SNO.
@@ -1168,28 +1179,31 @@ class SeriesReportService:
                 round(bill_cgst, 2) if bill_cgst > 0 else "",  # 15: TOTAL CGST AMOUNT
                 round(bill_igst, 2) if bill_igst > 0 else "",  # 16: TOTAL IGST AMOUNT
                 "", "", "", "",                                # 17-20: (empty)
-                round(bill_net, 2),                            # 21: NET AMOUNT
-                "",                                            # 22: CD VALUE
-                round(bill_cash, 2) if bill_cash > 0 else "",  # 23: CASH
-                "", "", "", "", "", "", "", "", "", "",        # 24-33: (empty)
-                "", "", "", "", "", "", "", "", "", "", ""     # 34-44: (empty)
+                final_bill_net,                                # 21: NET AMOUNT
+                round(bill_disc, 2) if bill_disc > 0 else "",  # 22: CD VALUE
+                round(final_bill_net, 2) if not is_credit else "",  # 23: CASH
+                "",                                            # 24: TAX REGION
+                round(bill_disc, 2) if bill_disc > 0 else "",  # 25: SCHEME(RS.)
+                "", "", "", "", "", "", "", "", "",            # 26-34: (empty)
+                "", "", "", "", "", "", "", "", "", ""         # 35-44: (empty)
             ]
             data_rows.append(subtotal_row)
 
             grand_qty += bill_qty
             grand_gross += bill_gross
+            grand_disc += bill_disc
             grand_sgst += bill_sgst
             grand_cgst += bill_cgst
             grand_igst += bill_igst
-            grand_net += bill_net
+            grand_net += final_bill_net
             grand_cost += bill_cost
-            grand_credit += bill_credit
-            grand_cash += bill_cash
+            grand_credit += (final_bill_net if is_credit else 0.0)
+            grand_cash += (final_bill_net if not is_credit else 0.0)
 
         # Process Amazon allocations
         if (series_clean in ("AMAZON", "AFN", "MFN", "IN") or matched_wh) and amazon_allocations:
             prod_query = db.query(Product)
-            if company_id and series_clean not in ("IN",):
+            if company_id:
                 prod_query = prod_query.filter(Product.company_id == company_id)
             all_prods = prod_query.all()
             prod_map_by_company = {(p.company_id, p.sku.upper()): p for p in all_prods}
@@ -1345,20 +1359,20 @@ class SeriesReportService:
                         sgst = 0.0
                         cgst = 0.0
                         igst = 0.0
-                        tax_3 = 0
+                        tax_3 = "0.00"
                         tax_region = "CGST/SGST" if is_intra else "IGST"
                     elif is_intra:
                         sgst = round(total_tax / 2.0, 2)
                         cgst = round(total_tax - sgst, 2)
                         igst = 0.0
                         half_rate = gst_rate / 2.0
-                        tax_3 = int(half_rate) if float(half_rate).is_integer() else round(half_rate, 2)
+                        tax_3 = f"{half_rate:.2f}"
                         tax_region = "CGST/SGST"
                     else:
                         sgst = 0.0
                         cgst = 0.0
                         igst = round(total_tax, 2)
-                        tax_3 = int(gst_rate) if float(gst_rate).is_integer() else round(gst_rate, 2)
+                        tax_3 = f"{gst_rate:.2f}"
                         tax_region = "IGST"
 
                     cost_amt = round(pur_rate * qty, 2) if pur_rate > 0 else ""
@@ -1434,10 +1448,12 @@ class SeriesReportService:
                 round(grand_igst, 2) if grand_igst > 0 else "",    # 16: TOTAL IGST AMOUNT
                 "", "", "", "",                                    # 17-20: (empty)
                 round(grand_net, 2),                               # 21: NET AMOUNT
-                "",                                                # 22: CD VALUE
+                round(grand_disc, 2) if grand_disc > 0 else "",    # 22: CD VALUE
                 round(grand_cash, 2) if grand_cash > 0 else "",    # 23: CASH
-                "", "", "", "", "", "", "", "", "", "",            # 24-33: (empty)
-                "", "", "", "", "", "", "", "", "", "", ""         # 34-44: (empty)
+                "",                                                # 24: TAX REGION
+                round(grand_disc, 2) if grand_disc > 0 else "",    # 25: SCHEME(RS.)
+                "", "", "", "", "", "", "", "", "",                # 26-34: (empty)
+                "", "", "", "", "", "", "", "", "", ""             # 35-44: (empty)
             ]
             data_rows.append(grand_total_row)
 
@@ -2380,10 +2396,11 @@ class SeriesReportService:
         if include_amazon:
             # Query returned allocations or amazon returns
             alloc_date_col = func.coalesce(
-                AmazonLiveAllocation.shipment_date,
                 AmazonLiveAllocation.invoice_date,
-                AmazonLiveAllocation.order_date,
-                AmazonLiveAllocation.created_at
+                AmazonLiveAllocation.updated_at,
+                AmazonLiveAllocation.created_at,
+                AmazonLiveAllocation.shipment_date,
+                AmazonLiveAllocation.order_date
             )
             amz_q = db.query(AmazonLiveAllocation).filter(
                 AmazonLiveAllocation.status == AllocationStatus.RETURNED,
@@ -2407,7 +2424,7 @@ class SeriesReportService:
                 ggsr_counter += 1
                 bill_no = f"GGSR-{ggsr_counter}"
 
-                r_dt = alloc.shipment_date or alloc.invoice_date or alloc.order_date or alloc.created_at
+                r_dt = alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.shipment_date or alloc.order_date
                 bill_date = r_dt.strftime("%d/%m/%Y") if r_dt else ""
 
                 state_raw = alloc.state_name or "Haryana"
@@ -2437,15 +2454,15 @@ class SeriesReportService:
                 pack_size = prod.unit if (prod and prod.unit) else (prod.brand if (prod and prod.brand) else "PCS")
                 qty = alloc.allocated_qty or alloc.reconciled_qty or 1
 
-                net_amt = float(alloc.net_amount or 0.0)
-                gross_amt = float(alloc.gross_amount or 0.0)
-                tax_amt = float(alloc.tax_amount or 0.0)
+                net_amt = abs(float(alloc.net_amount or 0.0))
+                gross_amt = abs(float(alloc.gross_amount or 0.0))
+                tax_amt = abs(float(alloc.tax_amount or 0.0))
 
                 gst_rate = float(prod.default_gst_rate or 18.0) if prod else 18.0
                 if gross_amt > 0 and tax_amt > 0:
                     calculated_rate = round((tax_amt / gross_amt) * 100)
                     if calculated_rate in (5, 12, 18, 28):
-                        gst_rate = calculated_rate
+                        gst_rate = float(calculated_rate)
 
                 if gross_amt == 0.0 and net_amt > 0.0:
                     gross_amt = round(net_amt / (1 + (gst_rate / 100.0)), 2)
@@ -2473,13 +2490,13 @@ class SeriesReportService:
                     -abs(tax_amt),                                  # 11: TAX (RS)
                     "1",                                            # 12: LOT NUMBER
                     -abs(qty),                                      # 13: TOTAL QUANTITY
-                    round(rate_unit, 2),                            # 14: RATE/UNIT
+                    round(abs(rate_unit), 2),                       # 14: RATE/UNIT
                     -abs(gross_amt),                                # 15: GROSS AMOUNT
                     None,                                           # 16: CD(%)
                     None,                                           # 17: FREIGHT
                     None,                                           # 18: ADJUSTMENT
                     None,                                           # 19: ADJUST/UNIT
-                    gst_rate,                                       # 20: TAX (%)
+                    f"{gst_rate:.2f}",                              # 20: TAX (%)
                     -abs(net_amt),                                  # 21: NET AMOUNT
                     None,                                           # 22: CD VALUE
                     -abs(gross_amt),                                # 23: AMOUNT W/O TAX
@@ -2491,7 +2508,7 @@ class SeriesReportService:
                     " ",                                            # 29: REMARKS-2
                     None,                                           # 30: RCU DISCOUNT CARD NO.
                     None,                                           # 31: RCU EMAIL ID
-                    " ",                                            # 32: ORDER NO.
+                    alloc.order_id or " ",                          # 32: ORDER NO.
                     hsn_code,                                       # 33: HSN CODE
                     hsn_desc                                        # 34: HSN DESCRIPTION
                 ]
@@ -2630,10 +2647,8 @@ class SeriesReportService:
                 AmazonLiveAllocation.reconciled_qty > 0,
             )
         )
-        if company_id and wh_clean not in ("IN",):
-            has_allocs = db.query(AmazonLiveAllocation.id).filter(AmazonLiveAllocation.company_id == company_id).first()
-            if has_allocs:
-                alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
+        if company_id:
+            alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
 
         matched_wh = None
         if wh_clean and wh_clean not in ("ALL", "AMAZON"):

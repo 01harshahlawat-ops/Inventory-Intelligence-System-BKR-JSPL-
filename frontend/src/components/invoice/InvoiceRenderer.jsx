@@ -8,10 +8,13 @@ import InvoiceSummary from './sections/InvoiceSummary';
 const InvoiceRenderer = forwardRef(({ invoice }, ref) => {
   if (!invoice) return null;
 
-  const sellerStateCode = invoice.company?.state_code || (invoice.company?.gstin ? invoice.company.gstin.substring(0, 2) : '04');
-  const buyerStateCode = invoice.customer?.state_code || (invoice.customer?.gstin ? invoice.customer.gstin.substring(0, 2) : '');
+  const sellerStateCode = (invoice.company?.state_code || (invoice.company?.gstin ? invoice.company.gstin.substring(0, 2) : '04') || '04').trim();
+  const buyerStateCode = (invoice.customer?.state_code || (invoice.customer?.gstin ? invoice.customer.gstin.substring(0, 2) : '') || '').trim();
   const itemsHaveIGST = invoice.items?.some(item => parseFloat(item.igst || 0) > 0);
-  const isInterState = itemsHaveIGST || Boolean(buyerStateCode && buyerStateCode !== sellerStateCode);
+  const isInterState = (buyerStateCode && sellerStateCode) 
+    ? (buyerStateCode !== sellerStateCode) 
+    : itemsHaveIGST;
+  const isUT = ['04', '35', '38', '31', '26'].includes(sellerStateCode) || Boolean(invoice.company?.state && invoice.company.state.toUpperCase().includes('CHANDIGARH'));
 
   return (
     <div className={styles.invoiceWrapper} ref={ref} style={{ position: 'relative' }}>
@@ -46,6 +49,7 @@ const InvoiceRenderer = forwardRef(({ invoice }, ref) => {
           items={invoice.items} 
           totals={invoice.totals} 
           isInterState={isInterState}
+          isUT={isUT}
         />
 
         <InvoiceSummary 

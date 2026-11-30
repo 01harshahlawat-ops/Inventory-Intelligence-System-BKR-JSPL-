@@ -24,7 +24,10 @@ export default function DeliveryChallanRenderer({ challan }) {
     shipping_snapshot: challan.shipping_snapshot,
   };
 
-  const isInterState = challan.seller_snapshot?.state !== challan.buyer_snapshot?.state;
+  const sellerStcd = (challan.seller_snapshot?.state_code || (challan.seller_snapshot?.gstin ? challan.seller_snapshot.gstin.substring(0, 2) : '04') || '').trim();
+  const buyerStcd = (challan.buyer_snapshot?.state_code || (challan.buyer_snapshot?.gstin ? challan.buyer_snapshot.gstin.substring(0, 2) : '04') || '').trim();
+  const isInterState = (sellerStcd && buyerStcd) ? (sellerStcd !== buyerStcd) : (challan.seller_snapshot?.state?.trim().toUpperCase() !== challan.buyer_snapshot?.state?.trim().toUpperCase());
+  const isUT = ['04', '35', '38', '31', '26'].includes(sellerStcd) || Boolean(challan.seller_snapshot?.state && challan.seller_snapshot.state.toUpperCase().includes('CHANDIGARH'));
   const hasIGST = isInterState;
 
   let totalTaxable = 0;
@@ -143,7 +146,7 @@ export default function DeliveryChallanRenderer({ challan }) {
                     <td className={styles.textRight}><strong>{formatCurrency(totalCgst)}</strong></td>
                   </tr>
                   <tr>
-                    <td colSpan="6" className={styles.textRight}><strong>SGST</strong></td>
+                    <td colSpan="6" className={styles.textRight}><strong>{isUT ? 'UTGST' : 'SGST'}</strong></td>
                     <td className={styles.textRight}><strong>{formatCurrency(totalSgst)}</strong></td>
                   </tr>
                 </>
