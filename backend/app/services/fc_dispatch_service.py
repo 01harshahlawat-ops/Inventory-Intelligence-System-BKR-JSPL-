@@ -300,11 +300,26 @@ class FCDispatchService:
                     taxable_total += taxable
                     tax_total += gst
                     
-                    is_inter_state = False
-                    dest_state = hub.state if hub else ""
-                    src_state = source_warehouse.hub.state if (source_warehouse and source_warehouse.hub) else ""
-                    if dest_state and src_state and dest_state != src_state:
-                         is_inter_state = True
+                    # Determine whether supply is intra-state (local) or inter-state (outside) based on 2-digit GST state codes
+                    from app.services.einvoice.payload_builder import clean_state_code
+                    src_stcd = getattr(source_warehouse.hub, 'state_code', None) if (source_warehouse and source_warehouse.hub) else None
+                    if not src_stcd and source_warehouse:
+                        src_stcd = getattr(source_warehouse, 'state_code', None) or clean_state_code(getattr(source_warehouse, 'state', None))
+                    if not src_stcd:
+                        src_stcd = getattr(company_settings, 'state_code', None) or (company_settings.gstin[:2] if company_settings and company_settings.gstin else "04")
+
+                    dest_stcd = getattr(hub, 'state_code', None) if hub else None
+                    if not dest_stcd and dest_warehouse and dest_warehouse.hub:
+                        dest_stcd = getattr(dest_warehouse.hub, 'state_code', None)
+                    if not dest_stcd and dest_warehouse:
+                        dest_stcd = getattr(dest_warehouse, 'state_code', None) or clean_state_code(getattr(dest_warehouse, 'state', None))
+                    if not dest_stcd and hub and hub.state:
+                        dest_stcd = clean_state_code(hub.state)
+
+                    src_stcd = clean_state_code(src_stcd, default="04")
+                    dest_stcd = clean_state_code(dest_stcd, default="04")
+
+                    is_inter_state = (src_stcd != dest_stcd)
                          
                     cgst = 0.0
                     sgst = 0.0

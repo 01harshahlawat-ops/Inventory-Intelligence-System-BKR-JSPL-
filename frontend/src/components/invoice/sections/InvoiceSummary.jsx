@@ -9,12 +9,12 @@ const formatNum = (val) => {
 };
 
 const InvoiceSummary = ({ company, customer, items = [], totals }) => {
-  const sellerStateCode = company?.state_code || (company?.gstin ? company.gstin.substring(0, 2) : '04');
-  const buyerStateCode = customer?.state_code || (customer?.gstin ? customer.gstin.substring(0, 2) : '');
+  const sellerStateCode = (company?.state_code || (company?.gstin ? company.gstin.substring(0, 2) : '04') || '04').trim();
+  const buyerStateCode = (customer?.state_code || (customer?.gstin ? customer.gstin.substring(0, 2) : '') || '').trim();
   
   const itemsHaveIGST = items.some(item => parseFloat(item.igst || 0) > 0);
-  const isInterState = itemsHaveIGST || Boolean(buyerStateCode && buyerStateCode !== sellerStateCode);
-  const isUT = ['04', '35', '38', '31', '26'].includes(sellerStateCode) || (company?.state && company.state.toUpperCase().includes('CHANDIGARH'));
+  const isInterState = (buyerStateCode && sellerStateCode) ? (buyerStateCode !== sellerStateCode) : itemsHaveIGST;
+  const isUT = ['04', '35', '38', '31', '26'].includes(sellerStateCode) || Boolean(company?.state && company.state.toUpperCase().includes('CHANDIGARH'));
 
   // Calculate gross, discounts, taxable, taxes
   let totalSoldQty = 0;
@@ -42,9 +42,17 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
     const taxable = item.taxable_value !== undefined ? parseFloat(item.taxable_value) : Math.max(0, gross - disc);
     const gstRate = parseFloat(item.gst_rate || 0);
 
-    const itemCgst = item.cgst !== undefined ? parseFloat(item.cgst) : (taxable * (gstRate / 200));
-    const itemSgst = item.sgst !== undefined ? parseFloat(item.sgst) : (taxable * (gstRate / 200));
-    const itemIgst = item.igst !== undefined ? parseFloat(item.igst) : (taxable * (gstRate / 100));
+    let itemCgst = 0;
+    let itemSgst = 0;
+    let itemIgst = 0;
+
+    if (isInterState) {
+      itemIgst = item.igst !== undefined && parseFloat(item.igst) > 0 ? parseFloat(item.igst) : (taxable * (gstRate / 100));
+    } else {
+      const halfRate = gstRate / 2;
+      itemCgst = item.cgst !== undefined && parseFloat(item.cgst) > 0 ? parseFloat(item.cgst) : (taxable * (halfRate / 100));
+      itemSgst = item.sgst !== undefined && parseFloat(item.sgst) > 0 ? parseFloat(item.sgst) : (taxable * (halfRate / 100));
+    }
 
     totalSoldQty += qty;
     totalGross += gross;

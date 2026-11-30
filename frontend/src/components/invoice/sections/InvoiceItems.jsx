@@ -7,7 +7,7 @@ const formatNum = (val) => {
   return isNaN(n) ? '' : n.toFixed(2);
 };
 
-const InvoiceItems = ({ items = [], isInterState = false }) => {
+const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
   const minRows = 6;
   const emptyRowsCount = Math.max(0, minRows - items.length);
 
@@ -33,8 +33,8 @@ const InvoiceItems = ({ items = [], isInterState = false }) => {
               <>
                 <th className={styles.thGstRate}>CGST%</th>
                 <th className={styles.thGstAmt}>CGST AMT</th>
-                <th className={styles.thGstAmt}>SGST AMT</th>
-                <th className={styles.thGstRate}>SGST%</th>
+                <th className={styles.thGstAmt}>{isUT ? 'UTGST AMT' : 'SGST AMT'}</th>
+                <th className={styles.thGstRate}>{isUT ? 'UTGST%' : 'SGST%'}</th>
               </>
             )}
             <th className={styles.thAmount}>AMOUNT</th>

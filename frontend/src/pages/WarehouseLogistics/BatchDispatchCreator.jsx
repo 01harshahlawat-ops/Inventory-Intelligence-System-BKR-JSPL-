@@ -197,7 +197,11 @@ const BatchDispatchCreator = () => {
 
     let totalTaxable = 0;
     let totalTax = 0;
-    const isInterState = seller.state !== buyer.state;
+    const sellerStcd = (seller?.state_code || (seller?.gstin && seller.gstin.length >= 2 ? seller.gstin.substring(0, 2) : '04')).trim();
+    const buyerStcd = (buyer?.state_code || (buyer?.gstin && buyer.gstin.length >= 2 ? buyer.gstin.substring(0, 2) : '04')).trim();
+    const isInterState = (sellerStcd && buyerStcd && sellerStcd !== '99' && buyerStcd !== '99') 
+      ? (sellerStcd !== buyerStcd) 
+      : (seller.state?.trim().toUpperCase() !== buyer.state?.trim().toUpperCase());
 
     const mockItems = products.map((p, i) => {
       const edited = editedFields[p.id] || {};

@@ -185,9 +185,27 @@ def build_einvoice_payload(sale: Sale, db: Optional[Session] = None) -> Dict[str
         ass_amt = round(float(item.taxable_amount or (tot_amt - discount)), 2)
         gst_rate = float(item.gst_rate or 0.0)
         
-        cgst_amt = round(float(item.cgst or 0.0), 2)
-        sgst_amt = round(float(item.sgst or 0.0), 2)
-        igst_amt = round(float(item.igst or 0.0), 2)
+        is_intra = (seller_state_code == pos)
+
+        raw_cgst = float(item.cgst or 0.0)
+        raw_sgst = float(item.sgst or 0.0)
+        raw_igst = float(item.igst or 0.0)
+        tot_tax_line = raw_cgst + raw_sgst + raw_igst
+        if tot_tax_line == 0.0 and gst_rate > 0.0:
+            tot_tax_line = ass_amt * (gst_rate / 100.0)
+
+        if is_intra:
+            # Intra-state transaction: strictly CGST + SGST (UTGST), IGST MUST be 0.0
+            half_tax = round(tot_tax_line / 2.0, 2)
+            cgst_amt = half_tax
+            sgst_amt = round(tot_tax_line - half_tax, 2)
+            igst_amt = 0.0
+        else:
+            # Inter-state transaction (all outside): strictly IGST, CGST and SGST MUST be 0.0
+            cgst_amt = 0.0
+            sgst_amt = 0.0
+            igst_amt = round(tot_tax_line, 2)
+
         tot_item_val = round(ass_amt + cgst_amt + sgst_amt + igst_amt, 2)
 
         tot_ass_val += ass_amt

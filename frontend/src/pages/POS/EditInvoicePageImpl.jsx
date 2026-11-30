@@ -1078,7 +1078,7 @@ const EditInvoicePage = () => {
                   <th>Disc (₹)</th>
                   <th>GST %</th>
                   <th>Taxable</th>
-                  {isInterState ? <th>IGST</th> : <><th>CGST</th><th>SGST</th></>}
+                  {isInterState ? <th>IGST</th> : <><th>CGST</th><th>{isUnionTerritory ? 'UTGST' : 'SGST'}</th></>}
                   <th>Total (₹)</th>
                   <th></th>
                 </tr>
@@ -1247,7 +1247,7 @@ const EditInvoicePage = () => {
                 <span>₹{totals.cgst.toFixed(2)}</span>
               </div>
               <div className={styles.summaryRow}>
-                <span>SGST</span>
+                <span>{isUnionTerritory ? 'UTGST' : 'SGST'}</span>
                 <span>₹{totals.sgst.toFixed(2)}</span>
               </div>
             </>

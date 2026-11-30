@@ -1453,7 +1453,7 @@ const POSPage = () => {
                 <span>₹{totals.cgst.toFixed(2)}</span>
               </div>
               <div className={styles.summaryRow}>
-                <span>SGST</span>
+                <span>{isUnionTerritory ? 'UTGST' : 'SGST'}</span>
                 <span>₹{totals.sgst.toFixed(2)}</span>
               </div>
             </>
