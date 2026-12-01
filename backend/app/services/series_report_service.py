@@ -2022,10 +2022,6 @@ class SeriesReportService:
         Shared exporter converting 35-column sales return data rows into CSV or styled Excel (.xlsx).
         Matches exact layout of SALE RETURN FORMAT.xlsx.
         """
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-        from openpyxl.utils import get_column_letter
-
         num_cols = len(ACCOUNTANT_SALES_RETURN_COLUMNS)
         sales_return_amount_cols = {12, 15, 16, 21, 22, 24, 25, 26}
         if file_format.lower() == "csv":
@@ -2066,6 +2062,9 @@ class SeriesReportService:
             return content, filename, media_type, len(data_rows)
 
         # Excel (.xlsx) formatting matching SALE RETURN FORMAT.xlsx
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = sheet_title[:31]

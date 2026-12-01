@@ -40,6 +40,19 @@ export const productService = {
     return response.data;
   },
 
+  exportProducts: async ({ format = 'xlsx', search = '', category = '', brand = '', status = '' } = {}) => {
+    const params = { format };
+    if (search) params.search = search;
+    if (category) params.category = category;
+    if (brand) params.brand = brand;
+    if (status) params.status = status;
+    const response = await api.get(`${API_ROUTES.PRODUCTS}/export`, {
+      params,
+      responseType: 'blob'
+    });
+    return response;
+  },
+
   bulkImport: async (formData) => {
     const response = await api.post(`${API_ROUTES.PRODUCTS}/bulk-import`, formData, {
       headers: {

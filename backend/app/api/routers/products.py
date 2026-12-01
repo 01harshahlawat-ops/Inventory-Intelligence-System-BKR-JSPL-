@@ -1,9 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 import logging
+import io
+import csv
 from datetime import datetime
 import os
 import shutil
@@ -158,6 +161,108 @@ async def bulk_import_products_endpoint(
                 os.remove(temp_file)
             except Exception:
                 pass
+
+@router.get("/export")
+def export_products(
+    format: str = Query("xlsx", description="Export format: xlsx or csv"),
+    search: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    brand: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Product).filter(Product.company_id == company_id)
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.filter(
+            or_(
+                Product.sku.ilike(term),
+                Product.name.ilike(term),
+                Product.brand.ilike(term),
+                Product.barcode.ilike(term),
+            )
+        )
+    if category:
+        query = query.filter(Product.category == category)
+    if brand:
+        query = query.filter(Product.brand == brand)
+    if status:
+        query = query.filter(Product.status == status)
+
+    products = query.order_by(Product.sku.asc()).all()
+    headers = [
+        "SKU", "Product Name", "Category", "Brand", "HSN", "Barcode",
+        "Unit", "Default GST (%)", "Item Rate", "Min Stock", "Reorder Level",
+        "Safety Stock", "Status"
+    ]
+    rows = [
+        [
+            p.sku or "",
+            p.name or "",
+            p.category or "",
+            p.brand or "",
+            p.hsn or "",
+            p.barcode or "",
+            p.unit or "",
+            float(p.default_gst_rate) if p.default_gst_rate is not None else "",
+            round(float(p.item_rate or 0.0), 2),
+            int(p.min_stock_level or 0),
+            int(p.reorder_level) if p.reorder_level is not None else "",
+            int(p.safety_stock) if p.safety_stock is not None else "",
+            p.status or "Active",
+        ]
+        for p in products
+    ]
+
+    timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+    if format.lower() == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="Product_List_{timestamp_str}.csv"'}
+        )
+
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Products"
+    ws.append(headers)
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    for c_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=c_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    col_widths = {i + 1: len(h) for i, h in enumerate(headers)}
+    for r in rows:
+        ws.append(r)
+        for i, val in enumerate(r):
+            val_len = len(str(val or ""))
+            if val_len > col_widths.get(i + 1, 0):
+                col_widths[i + 1] = val_len
+
+    for col_idx, width in col_widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(width + 3, 10), 45)
+    ws.freeze_panes = "A2"
+
+    out = io.BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return Response(
+        content=out.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Product_List_{timestamp_str}.xlsx"'}
+    )
 
 @router.get("/{sku}", response_model=ProductResponse)
 def get_product(sku: str, company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):

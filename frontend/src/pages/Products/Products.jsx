@@ -9,8 +9,9 @@ import { ProductFormModal } from './components/ProductFormModal';
 import { BulkProductImportModal } from './components/BulkProductImportModal';
 import { ConfirmationDialog } from '../../components/Modal/ConfirmationDialog';
 import { useProducts, useCreateProduct, useUpdateProduct, useBulkUpdateProducts, useProductFilters, useDeleteProduct } from '../../hooks/useProducts';
+import { productService } from '../../services/products';
 import { useAuthStore } from '../../stores/authStore';
-import { FiPlus, FiEdit2, FiRefreshCw, FiCheckSquare, FiXSquare, FiTrash2, FiUploadCloud } from 'react-icons/fi';
+import { FiPlus, FiEdit2, FiRefreshCw, FiCheckSquare, FiXSquare, FiTrash2, FiUploadCloud, FiDownload } from 'react-icons/fi';
 import AdminPasswordModal from '../../components/common/AdminPasswordModal';
 import styles from './Products.module.css';
 
@@ -29,6 +30,39 @@ const Products = () => {
   
   const [confirmDialog, setConfirmDialog] = useState({ isOpen: false, type: null, sku: null });
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const handleExportProducts = async (format = 'xlsx') => {
+    setIsExporting(true);
+    try {
+      const response = await productService.exportProducts({
+        format,
+        search,
+        category: categoryFilter,
+        brand: brandFilter,
+        status: statusFilter,
+      });
+      const blob = new Blob([response.data], { type: response.headers?.['content-type'] });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const disposition = response.headers?.['content-disposition'];
+      let filename = `Product_List.${format}`;
+      if (disposition && disposition.includes('filename=')) {
+        filename = disposition.split('filename=')[1].replace(/["']/g, '').trim();
+      }
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Failed to export products:', err);
+      alert('Failed to export product list.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
   
   const { user: currentUser } = useAuthStore();
   const isAdmin = currentUser?.role?.toLowerCase() === 'admin';
@@ -185,6 +219,9 @@ const Products = () => {
         <>
           <Button variant="secondary" onClick={() => refetch()} isLoading={isPending}>
             <FiRefreshCw style={{ marginRight: '8px' }} /> Refresh
+          </Button>
+          <Button variant="secondary" onClick={() => handleExportProducts('xlsx')} isLoading={isExporting}>
+            <FiDownload style={{ marginRight: '8px' }} /> Export Products
           </Button>
           <Button variant="secondary" onClick={() => setIsImportModalOpen(true)}>
             <FiUploadCloud style={{ marginRight: '8px' }} /> Import Products
