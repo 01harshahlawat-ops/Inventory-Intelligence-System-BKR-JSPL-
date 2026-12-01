@@ -1353,7 +1353,7 @@ class SeriesReportService:
                     if abs(gst_rate) <= 0.005:
                         group_tax = "GST TAXFREE"
                     else:
-                        group_tax = f"GST {int(gst_rate) if float(gst_rate).is_integer() else gst_rate}%"
+                        group_tax = f"GST {gst_rate:.2f}%"
 
                     if abs(total_tax) <= 0.005:
                         sgst = 0.0
@@ -2344,7 +2344,7 @@ class SeriesReportService:
                         None,                                           # 17: FREIGHT
                         None,                                           # 18: ADJUSTMENT
                         None,                                           # 19: ADJUST/UNIT
-                        gst_rate,                                       # 20: TAX (%)
+                        f"{gst_rate:.2f}",                              # 20: TAX (%)
                         -abs(net_amt),                                  # 21: NET AMOUNT
                         None,                                           # 22: CD VALUE
                         -abs(gross_amt),                                # 23: AMOUNT W/O TAX
@@ -2352,7 +2352,7 @@ class SeriesReportService:
                         None,                                           # 25: CASH
                         None,                                           # 26: SCHEME(RS.)
                         original_bill,                                  # 27: REMARKS-1
-                        ret.sale.customer_phone if ret.sale else None,  # 28: RCU MOBILE NO.
+                        (ret.sale.customer_mobile or ret.sale.customer_phone) if ret.sale else None,  # 28: RCU MOBILE NO.
                         " ",                                            # 29: REMARKS-2
                         None,                                           # 30: RCU DISCOUNT CARD NO.
                         None,                                           # 31: RCU EMAIL ID
