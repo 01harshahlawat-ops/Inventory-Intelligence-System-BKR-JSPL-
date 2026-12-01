@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 
 from app.models.db import get_db
-from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse
+from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse, AmazonLiveAllocation
 from app.api.dependencies import get_current_company_id, get_current_user
 from app.services.amazon_returns_scheduler import run_amazon_returns_sync_job
 from app.services.inventory_event_engine import InventoryEventEngine
@@ -51,6 +51,7 @@ class InspectResponse(BaseModel):
 class AmazonReturnResponse(AmazonReturnBase):
     id: int
     company_id: int
+    invoice_number: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 class SyncStatusResponse(BaseModel):
@@ -89,13 +90,67 @@ def get_returns(
     if sku:
         query = query.filter(AmazonReturn.sku.ilike(f"%{sku}%"))
     if search:
-        query = query.filter(
-            (AmazonReturn.amazon_return_id.ilike(f"%{search}%")) |
-            (AmazonReturn.amazon_order_id.ilike(f"%{search}%")) |
-            (AmazonReturn.product_name.ilike(f"%{search}%"))
-        )
+        s_term = search.strip()
+        inv_order_ids = [
+            row[0]
+            for row in db.query(AmazonLiveAllocation.order_id)
+            .filter(
+                AmazonLiveAllocation.company_id == company_id,
+                AmazonLiveAllocation.invoice_number.ilike(f"%{s_term}%")
+            )
+            .distinct()
+            .all()
+            if row[0]
+        ]
+        search_clauses = [
+            AmazonReturn.amazon_return_id.ilike(f"%{s_term}%"),
+            AmazonReturn.amazon_order_id.ilike(f"%{s_term}%"),
+            AmazonReturn.product_name.ilike(f"%{s_term}%"),
+            AmazonReturn.sku.ilike(f"%{s_term}%"),
+            AmazonReturn.return_reason.ilike(f"%{s_term}%"),
+        ]
+        if inv_order_ids:
+            search_clauses.append(AmazonReturn.amazon_order_id.in_(inv_order_ids))
+        from sqlalchemy import or_
+        query = query.filter(or_(*search_clauses))
         
-    return query.order_by(AmazonReturn.requested_at.desc().nulls_last()).all()
+    results = query.order_by(AmazonReturn.requested_at.desc().nulls_last()).all()
+    order_ids = list({r.amazon_order_id for r in results if r.amazon_order_id})
+    inv_map_pair = {}
+    inv_map_order = {}
+    if order_ids:
+        alloc_rows = (
+            db.query(AmazonLiveAllocation.order_id, AmazonLiveAllocation.sku, AmazonLiveAllocation.invoice_number)
+            .filter(
+                AmazonLiveAllocation.company_id == company_id,
+                AmazonLiveAllocation.order_id.in_(order_ids),
+                AmazonLiveAllocation.invoice_number.isnot(None),
+                AmazonLiveAllocation.invoice_number != ""
+            )
+            .all()
+        )
+        for o_id, a_sku, inv_no in alloc_rows:
+            if o_id and inv_no:
+                key = (o_id.strip(), (a_sku or "").strip().upper())
+                if key not in inv_map_pair:
+                    inv_map_pair[key] = inv_no
+                if o_id.strip() not in inv_map_order:
+                    inv_map_order[o_id.strip()] = inv_no
+
+    import re
+    enriched = []
+    for r in results:
+        resp = AmazonReturnResponse.model_validate(r)
+        o_key = (r.amazon_order_id or "").strip()
+        s_key = (r.sku or "").strip().upper()
+        inv_no = inv_map_pair.get((o_key, s_key)) or inv_map_order.get(o_key)
+        if not inv_no and r.return_reason:
+            m = re.search(r'\b([A-Z]{2,6}-\d+)\b', r.return_reason)
+            if m:
+                inv_no = m.group(1)
+        resp.invoice_number = inv_no
+        enriched.append(resp)
+    return enriched
 
 @router.get("/status", response_model=SyncStatusResponse)
 def get_sync_status(

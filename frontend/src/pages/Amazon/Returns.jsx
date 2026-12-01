@@ -119,6 +119,7 @@ const AmazonReturns = () => {
     const selectedWarehouse = warehouses.find(w => String(w.id) === String(selectedWarehouseId));
 
     const columns = [
+        { key: 'invoice_number', label: 'Invoice No.', render: (val) => val ? <strong>{val}</strong> : '-' },
         { key: 'amazon_return_id', label: 'Return ID / LPN' },
         { key: 'amazon_order_id', label: 'Amazon Order' },
         { key: 'sku', label: 'SKU' },
@@ -202,7 +203,7 @@ const AmazonReturns = () => {
             <div className={styles.filters}>
                 <input 
                     type="text" 
-                    placeholder="Search Order, Return ID / LPN, or SKU..." 
+                    placeholder="Search Invoice No, Order, Return ID / LPN, or SKU..." 
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     className={styles.searchInput}

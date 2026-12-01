@@ -2393,14 +2393,29 @@ class SeriesReportService:
 
         # 2. AMAZON RETURNS
         if include_amazon:
-            # Query returned allocations or amazon returns
-            alloc_date_col = func.coalesce(
-                AmazonLiveAllocation.invoice_date,
-                AmazonLiveAllocation.updated_at,
-                AmazonLiveAllocation.created_at,
-                AmazonLiveAllocation.shipment_date,
-                AmazonLiveAllocation.order_date
-            )
+            dt_from = datetime.combine(date_from, datetime.min.time()) if date_from else None
+            dt_to = datetime.combine(date_to, datetime.max.time()) if date_to else None
+
+            def _in_range(dt_val: Optional[datetime]) -> bool:
+                if not dt_val:
+                    return not (dt_from or dt_to)
+                if dt_from and dt_val < dt_from:
+                    return False
+                if dt_to and dt_val > dt_to:
+                    return False
+                return True
+
+            # Pre-load AmazonReturn entries to cross-reference inspection dates/notes and catch returns not yet in MTR
+            ar_q = db.query(AmazonReturn)
+            if company_id:
+                ar_q = ar_q.filter(AmazonReturn.company_id == company_id)
+            all_ar_rows = ar_q.order_by(AmazonReturn.id.asc()).all()
+            ar_by_order_sku: Dict[Tuple[str, str], List[AmazonReturn]] = {}
+            for ar in all_ar_rows:
+                key = ((ar.amazon_order_id or "").strip(), (ar.sku or "").strip().upper())
+                ar_by_order_sku.setdefault(key, []).append(ar)
+
+            # Query returned allocations (MTR Refund rows)
             amz_q = db.query(AmazonLiveAllocation).filter(
                 AmazonLiveAllocation.status == AllocationStatus.RETURNED,
                 AmazonLiveAllocation.invoice_number.isnot(None),
@@ -2408,25 +2423,154 @@ class SeriesReportService:
             )
             if company_id:
                 amz_q = amz_q.filter(AmazonLiveAllocation.company_id == company_id)
-            if date_from:
-                amz_q = amz_q.filter(alloc_date_col >= datetime.combine(date_from, datetime.min.time()))
-            if date_to:
-                amz_q = amz_q.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
+            all_returned_allocs = amz_q.order_by(AmazonLiveAllocation.id.asc()).all()
 
-            amz_returns = amz_q.order_by(alloc_date_col.asc(), AmazonLiveAllocation.id.asc()).all()
+            combined_entries = []
+            consumed_ar_ids = set()
+            returned_qty_by_key: Dict[Tuple[str, str], int] = {}
+
+            for alloc in all_returned_allocs:
+                o_key = (alloc.order_id or "").strip()
+                s_key = (alloc.sku or "").strip().upper()
+                returned_qty_by_key[(o_key, s_key)] = returned_qty_by_key.get((o_key, s_key), 0) + abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1))
+                linked_ars = ar_by_order_sku.get((o_key, s_key), [])
+                matched_ar = None
+                for cand in linked_ars:
+                    if cand.id not in consumed_ar_ids:
+                        matched_ar = cand
+                        break
+
+                primary_dt = alloc.shipment_date or alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.order_date
+                insp_dt = matched_ar.inspected_at if matched_ar else None
+
+                # Assign a single canonical date per return so an October return is never double-counted in November
+                if primary_dt and primary_dt < datetime(2026, 10, 1) and insp_dt:
+                    canonical_dt = insp_dt
+                else:
+                    canonical_dt = primary_dt
+
+                if matched_ar:
+                    consumed_ar_ids.add(matched_ar.id)
+
+                if not _in_range(canonical_dt):
+                    continue
+                chosen_dt = canonical_dt
+
+                notes = (matched_ar.inspection_notes or "").strip() if matched_ar and matched_ar.inspection_notes else " "
+                combined_entries.append({
+                    "r_dt": chosen_dt,
+                    "sort_id": alloc.id,
+                    "order_id": alloc.order_id,
+                    "sku": alloc.sku,
+                    "invoice_number": alloc.invoice_number,
+                    "state_name": alloc.state_name or "Haryana",
+                    "customer_gstin": alloc.customer_gstin,
+                    "qty": alloc.allocated_qty or alloc.reconciled_qty or 1,
+                    "net_amt": alloc.net_amount,
+                    "gross_amt": alloc.gross_amount,
+                    "tax_amt": alloc.tax_amount,
+                    "hsn_code": alloc.hsn_code,
+                    "notes": notes or " ",
+                })
+
+            # Also include invoiced AmazonReturn records that have not yet been marked RETURNED via MTR upload
+            unmatched_ars = [ar for ar in all_ar_rows if ar.id not in consumed_ar_ids]
+            shipped_by_order_sku: Dict[Tuple[str, str], AmazonLiveAllocation] = {}
+            shipped_by_order: Dict[str, AmazonLiveAllocation] = {}
+            if unmatched_ars:
+                unmatched_orders = list({(ar.amazon_order_id or "").strip() for ar in unmatched_ars if ar.amazon_order_id})
+                if unmatched_orders:
+                    ship_q = db.query(AmazonLiveAllocation).filter(
+                        AmazonLiveAllocation.order_id.in_(unmatched_orders),
+                        AmazonLiveAllocation.status != AllocationStatus.CANCELLED,
+                        AmazonLiveAllocation.invoice_number.isnot(None),
+                        AmazonLiveAllocation.invoice_number != ""
+                    )
+                    if company_id:
+                        ship_q = ship_q.filter(AmazonLiveAllocation.company_id == company_id)
+                    for sa in ship_q.order_by(AmazonLiveAllocation.id.asc()).all():
+                        sk = ((sa.order_id or "").strip(), (sa.sku or "").strip().upper())
+                        if sk not in shipped_by_order_sku or (sa.net_amount or 0) > 0:
+                            shipped_by_order_sku[sk] = sa
+                        ok = (sa.order_id or "").strip()
+                        if ok not in shipped_by_order:
+                            shipped_by_order[ok] = sa
+
+            # Deduplicate unmatched AmazonReturn entries per (order_id, sku) up to shipped qty (preferring Received/inspected)
+            unmatched_by_key: Dict[Tuple[str, str], List[AmazonReturn]] = {}
+            for ar in unmatched_ars:
+                uk = ((ar.amazon_order_id or "").strip(), (ar.sku or "").strip().upper())
+                unmatched_by_key.setdefault(uk, []).append(ar)
+
+            deduped_unmatched_ars: List[AmazonReturn] = []
+            for uk, ar_group in unmatched_by_key.items():
+                sa_ref = shipped_by_order_sku.get(uk) or shipped_by_order.get(uk[0])
+                shipped_qty = abs(int(sa_ref.allocated_qty or sa_ref.reconciled_qty or 1)) if sa_ref else len(ar_group)
+                max_qty = max(0, shipped_qty - returned_qty_by_key.get(uk, 0))
+                if max_qty <= 0:
+                    continue
+                # Sort so inspected/Received entries win over uninspected In Transit duplicates
+                ar_group_sorted = sorted(
+                    ar_group,
+                    key=lambda x: (
+                        0 if x.inspected_at else 1,
+                        0 if (x.return_status or "").lower() == "received" else 1,
+                        -(x.id or 0)
+                    )
+                )
+                deduped_unmatched_ars.extend(ar_group_sorted[:max_qty])
+
+            for ar in deduped_unmatched_ars:
+                primary_ar_dt = ar.received_at or ar.requested_at or ar.inspected_at
+                if primary_ar_dt and primary_ar_dt < datetime(2026, 10, 1) and ar.inspected_at:
+                    chosen_dt = ar.inspected_at
+                else:
+                    chosen_dt = primary_ar_dt
+                if not _in_range(chosen_dt):
+                    continue
+
+                o_key = (ar.amazon_order_id or "").strip()
+                s_key = (ar.sku or "").strip().upper()
+                sa = shipped_by_order_sku.get((o_key, s_key)) or shipped_by_order.get(o_key)
+
+                orig_inv = sa.invoice_number if sa else None
+                if not orig_inv and ar.return_reason:
+                    m_inv = re.search(r'\b([A-Z]{2,6}-\d+)\b', ar.return_reason)
+                    if m_inv:
+                        orig_inv = m_inv.group(1)
+                if not orig_inv:
+                    continue
+
+                combined_entries.append({
+                    "r_dt": chosen_dt,
+                    "sort_id": 1000000 + ar.id,
+                    "order_id": ar.amazon_order_id,
+                    "sku": ar.sku,
+                    "invoice_number": orig_inv,
+                    "state_name": (sa.state_name if sa and sa.state_name else "Haryana"),
+                    "customer_gstin": sa.customer_gstin if sa else None,
+                    "qty": abs(ar.quantity or 1),
+                    "net_amt": sa.net_amount if sa else None,
+                    "gross_amt": sa.gross_amount if sa else None,
+                    "tax_amt": sa.tax_amount if sa else None,
+                    "hsn_code": sa.hsn_code if sa else None,
+                    "notes": (ar.inspection_notes or "").strip() or " ",
+                })
+
+            combined_entries.sort(key=lambda e: (e["r_dt"] or datetime.min, e["sort_id"]))
 
             # Sequence counter for GGSR numbers
             ggsr_counter = 240
 
-            for alloc in amz_returns:
+            for entry in combined_entries:
                 sno += 1
                 ggsr_counter += 1
                 bill_no = f"GGSR-{ggsr_counter}"
 
-                r_dt = alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.shipment_date or alloc.order_date
+                r_dt = entry["r_dt"]
                 bill_date = r_dt.strftime("%d/%m/%Y") if r_dt else ""
 
-                state_raw = alloc.state_name or "Haryana"
+                state_raw = entry["state_name"] or "Haryana"
                 gst_state_name, gst_state_code = get_state_info(state_raw)
                 state_abbr = (gst_state_name[:3] if len(gst_state_name) >= 3 else "HRY").upper()
                 if gst_state_name.upper() == "HARYANA":
@@ -2445,17 +2589,17 @@ class SeriesReportService:
                     state_abbr = "AN"
 
                 party_name = f"AMAZON SELLER PORTAL CUSTOMER ({state_abbr})".ljust(70)
-                original_inv = alloc.invoice_number or ""
+                original_inv = entry["invoice_number"] or ""
 
-                item_code = alloc.sku or ""
+                item_code = entry["sku"] or ""
                 prod = prod_map.get(item_code.upper())
                 item_name = prod.name if prod else item_code
                 pack_size = prod.unit if (prod and prod.unit) else (prod.brand if (prod and prod.brand) else "PCS")
-                qty = alloc.allocated_qty or alloc.reconciled_qty or 1
+                qty = entry["qty"] or 1
 
-                net_amt = abs(float(alloc.net_amount or 0.0))
-                gross_amt = abs(float(alloc.gross_amount or 0.0))
-                tax_amt = abs(float(alloc.tax_amount or 0.0))
+                net_amt = abs(float(entry["net_amt"] or 0.0))
+                gross_amt = abs(float(entry["gross_amt"] or 0.0))
+                tax_amt = abs(float(entry["tax_amt"] or 0.0))
 
                 gst_rate = float(prod.default_gst_rate or 18.0) if prod else 18.0
                 if gross_amt > 0 and tax_amt > 0:
@@ -2471,7 +2615,7 @@ class SeriesReportService:
                     net_amt = round(gross_amt + tax_amt, 2)
 
                 rate_unit = round(gross_amt / qty, 2) if qty > 0 else gross_amt
-                hsn_code = alloc.hsn_code or (prod.hsn if prod else "84248200")
+                hsn_code = entry["hsn_code"] or (prod.hsn if prod else "84248200")
                 hsn_desc = prod.category if prod and prod.category else "Agricultural or horticultural"
 
                 row = [
@@ -2482,7 +2626,7 @@ class SeriesReportService:
                     item_code,                                      # 4: ITEM CODE
                     None,                                           # 5: ADJUST/ITEM
                     party_name,                                     # 6: PARTY NAME
-                    alloc.customer_gstin or " ",                    # 7: GST NO.
+                    entry["customer_gstin"] or " ",                 # 7: GST NO.
                     gst_state_name,                                 # 8: GST STATE NAME
                     gst_state_code,                                 # 9: GST STATE CODE
                     pack_size,                                      # 10: PACK / SIZE
@@ -2504,10 +2648,10 @@ class SeriesReportService:
                     None,                                           # 26: SCHEME(RS.)
                     original_inv,                                   # 27: REMARKS-1
                     None,                                           # 28: RCU MOBILE NO.
-                    " ",                                            # 29: REMARKS-2
+                    entry["notes"],                                 # 29: REMARKS-2
                     None,                                           # 30: RCU DISCOUNT CARD NO.
                     None,                                           # 31: RCU EMAIL ID
-                    alloc.order_id or " ",                          # 32: ORDER NO.
+                    entry["order_id"] or " ",                       # 32: ORDER NO.
                     hsn_code,                                       # 33: HSN CODE
                     hsn_desc                                        # 34: HSN DESCRIPTION
                 ]
