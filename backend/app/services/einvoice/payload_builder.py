@@ -147,7 +147,7 @@ def build_einvoice_payload(sale: Sale, db: Optional[Session] = None) -> Dict[str
             seller_name = "B K RAMAN AND CO"
             seller_addr = "Plot No.150, Business & Industrial Park -2"
 
-    seller_state_code = clean_state_code(sale.company_state_code_snapshot or (seller_gstin[:2] if len(seller_gstin) >= 2 else "04"))
+    seller_state_code = clean_state_code((seller_gstin[:2] if len(seller_gstin) >= 2 and seller_gstin[:2].isdigit() else None) or sale.company_state_code_snapshot or "04")
     seller_state_name = clean_str(sale.company_state_snapshot, default="Chandigarh", max_len=50)
     seller_pin = clean_pin(seller_addr)
     seller_phone = clean_str(sale.company_phone_snapshot, max_len=12)
@@ -159,7 +159,8 @@ def build_einvoice_payload(sale: Sale, db: Optional[Session] = None) -> Dict[str
     buyer_addr = clean_addr(sale.customer_address, default="Market", max_len=100)
     buyer_loc = clean_str(sale.customer_state or getattr(sale, "customer_city", "Local"), default="Local", max_len=50)
     buyer_pin = clean_pin(sale.customer_address)
-    buyer_state_code = clean_state_code(sale.customer_state_code or (buyer_gstin[:2] if len(buyer_gstin) >= 2 else seller_state_code))
+    gstin_stcd = buyer_gstin[:2] if (len(buyer_gstin) >= 15 and buyer_gstin[:2].isdigit()) else None
+    buyer_state_code = clean_state_code(gstin_stcd or sale.customer_state_code or sale.customer_state or seller_state_code)
     pos = clean_state_code(sale.place_of_supply, default=buyer_state_code)
 
     # 4. Supply Type (B2B by default for GST customers, or SEZWP, EXPWOP, etc.)
@@ -200,10 +201,10 @@ def build_einvoice_payload(sale: Sale, db: Optional[Session] = None) -> Dict[str
             tot_tax_line = ass_amt * (gst_rate / 100.0)
 
         if is_intra:
-            # Intra-state transaction: strictly CGST + SGST (UTGST), IGST MUST be 0.0
-            half_tax = round(tot_tax_line / 2.0, 2)
+            # Intra-state transaction: strictly equal CGST + SGST (UTGST), IGST MUST be 0.0
+            half_tax = round(ass_amt * (gst_rate / 200.0), 2) if gst_rate > 0.0 else round(tot_tax_line / 2.0, 2)
             cgst_amt = half_tax
-            sgst_amt = round(tot_tax_line - half_tax, 2)
+            sgst_amt = half_tax
             igst_amt = 0.0
         else:
             # Inter-state transaction (all outside): strictly IGST, CGST and SGST MUST be 0.0

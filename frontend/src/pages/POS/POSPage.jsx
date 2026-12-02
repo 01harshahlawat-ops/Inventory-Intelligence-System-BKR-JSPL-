@@ -346,10 +346,12 @@ const POSPage = () => {
   const sellerStateCode = (selectedWh && selectedWh.warehouse_type !== 'CENTRAL' && (selectedWh.hub?.state_code || (selectedWh.hub?.gstin ? selectedWh.hub.gstin.substring(0, 2) : null))) ||
     companySettings?.state_code || 
     (companySettings?.gstin ? companySettings.gstin.substring(0, 2) : '04');
-  const buyerStateCode = customerInfo.state_code || (customerInfo.gstin ? customerInfo.gstin.substring(0, 2) : '') || (() => {
-    const found = INDIAN_STATES.find(s => s.name === customerInfo.place_of_supply || s.name === customerInfo.state);
-    return found ? found.code : '';
-  })();
+  const posStateObj = INDIAN_STATES.find(s => s.name === customerInfo.place_of_supply || s.code === String(customerInfo.place_of_supply || '').trim());
+  const custStateObj = INDIAN_STATES.find(s => s.name === customerInfo.state);
+  const buyerStateCode = (posStateObj ? posStateObj.code : '') ||
+    (customerInfo.gstin && customerInfo.gstin.length >= 2 ? customerInfo.gstin.substring(0, 2) : '') ||
+    customerInfo.state_code ||
+    (custStateObj ? custStateObj.code : '');
   const isInterState = Boolean(buyerStateCode && buyerStateCode !== sellerStateCode);
   const isUnionTerritory = ['04', '35', '38', '31', '26'].includes(sellerStateCode);
 
