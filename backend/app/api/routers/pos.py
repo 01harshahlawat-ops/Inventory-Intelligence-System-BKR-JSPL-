@@ -526,6 +526,21 @@ def complete_sale(
             if wh.email:
                 seller_email = wh.email
 
+        # Enforce Place-of-Supply intra-state (CGST+SGST/UTGST) vs inter-state (IGST) tax rules
+        from app.services.einvoice.payload_builder import clean_state_code
+        eff_seller_sc = clean_state_code((seller_gstin[:2] if seller_gstin and len(seller_gstin) >= 2 and seller_gstin[:2].isdigit() else None) or seller_state_code or "04")
+        c_gstin = (payload.customer_gstin or "").strip().upper()
+        eff_buyer_sc = clean_state_code(
+            (c_gstin[:2] if len(c_gstin) >= 15 and c_gstin[:2].isdigit() else None)
+            or payload.customer_state_code
+            or payload.customer_state
+            or eff_seller_sc
+        )
+        eff_pos_sc = clean_state_code(payload.place_of_supply, default=eff_buyer_sc)
+        is_intra_sale = (eff_seller_sc == eff_pos_sc)
+        eff_customer_state_code = eff_buyer_sc
+        eff_place_of_supply = payload.place_of_supply or payload.customer_state or eff_pos_sc
+
         # 3. Create Sale
         sale = Sale(
             bill_number=bill_number,
@@ -534,13 +549,13 @@ def complete_sale(
             customer_gstin=payload.customer_gstin,
             customer_address=payload.customer_address,
             customer_state=payload.customer_state,
-            customer_state_code=payload.customer_state_code,
+            customer_state_code=eff_customer_state_code,
             customer_phone=payload.customer_phone,
             customer_mobile=payload.customer_mobile,
             created_at=payload.custom_invoice_date or datetime.utcnow(),
             sale_date=payload.custom_invoice_date or datetime.utcnow(),
             customer_email=payload.customer_email,
-            place_of_supply=payload.place_of_supply,
+            place_of_supply=eff_place_of_supply,
             shipping_name=payload.shipping_name,
             shipping_address=payload.shipping_address,
             shipping_state=payload.shipping_state,
@@ -602,6 +617,19 @@ def complete_sale(
         for item in payload.items:
             product = products_map.get(item.product_id)
             final_hsn = item.hsn_sac or (product.hsn if product else None)
+            raw_cg = float(item.cgst or 0.0)
+            raw_sg = float(item.sgst or 0.0)
+            raw_ig = float(item.igst or 0.0)
+            tot_it_tax = round(raw_cg + raw_sg + raw_ig, 2)
+            if is_intra_sale:
+                it_cgst = round(tot_it_tax / 2.0, 2)
+                it_sgst = round(tot_it_tax / 2.0, 2)
+                it_igst = 0.0
+            else:
+                it_cgst = 0.0
+                it_sgst = 0.0
+                it_igst = tot_it_tax
+
             sale_item = SaleItem(
                 sale_id=sale.id,
                 product_id=item.product_id,
@@ -610,9 +638,9 @@ def complete_sale(
                 selling_price=item.selling_price,
                 gst_rate=item.gst_rate,
                 taxable_amount=item.taxable_amount,
-                cgst=item.cgst,
-                sgst=item.sgst,
-                igst=item.igst,
+                cgst=it_cgst,
+                sgst=it_sgst,
+                igst=it_igst,
                 line_total=item.line_total,
                 discount=item.discount,
                 product_name=item.product_name or (product.name if product else None),
@@ -1543,15 +1571,31 @@ def update_sale(
                 sale.bill_number = new_inv_no
                 sale.invoice_number = new_inv_no
 
+        from app.services.einvoice.payload_builder import clean_state_code
+        upd_seller_sc = clean_state_code(
+            (sale.company_gstin_snapshot[:2] if sale.company_gstin_snapshot and len(sale.company_gstin_snapshot) >= 2 and sale.company_gstin_snapshot[:2].isdigit() else None)
+            or sale.company_state_code_snapshot
+            or "04"
+        )
+        upd_gstin = (payload.customer_gstin or "").strip().upper()
+        upd_buyer_sc = clean_state_code(
+            (upd_gstin[:2] if len(upd_gstin) >= 15 and upd_gstin[:2].isdigit() else None)
+            or payload.customer_state_code
+            or payload.customer_state
+            or upd_seller_sc
+        )
+        upd_pos_sc = clean_state_code(payload.place_of_supply, default=upd_buyer_sc)
+        upd_is_intra = (upd_seller_sc == upd_pos_sc)
+
         sale.customer_name = payload.customer_name
         sale.customer_gstin = payload.customer_gstin
         sale.customer_address = payload.customer_address
         sale.customer_state = payload.customer_state
-        sale.customer_state_code = payload.customer_state_code
+        sale.customer_state_code = upd_buyer_sc
         sale.customer_phone = payload.customer_phone
         sale.customer_mobile = payload.customer_mobile
         sale.customer_email = payload.customer_email
-        sale.place_of_supply = payload.place_of_supply
+        sale.place_of_supply = payload.place_of_supply or payload.customer_state or upd_pos_sc
         sale.shipping_name = payload.shipping_name
         sale.shipping_address = payload.shipping_address
         sale.shipping_state = payload.shipping_state
@@ -1727,6 +1771,16 @@ def update_sale(
 
             existing_item = next((oi for oi in old_items.values() if oi.sku == (req_item.sku or product.sku)), None)
 
+            raw_req_tot_tax = round(float(req_item.cgst or 0.0) + float(req_item.sgst or 0.0) + float(req_item.igst or 0.0), 2)
+            if upd_is_intra:
+                req_cgst = round(raw_req_tot_tax / 2.0, 2)
+                req_sgst = round(raw_req_tot_tax / 2.0, 2)
+                req_igst = 0.0
+            else:
+                req_cgst = 0.0
+                req_sgst = 0.0
+                req_igst = raw_req_tot_tax
+
             delta_qty = req_item.quantity
             if existing_item and not warehouse_changed:
                 delta_qty = req_item.quantity - existing_item.quantity
@@ -1737,9 +1791,9 @@ def update_sale(
                 existing_item.selling_price = req_item.selling_price
                 existing_item.gst_rate = req_item.gst_rate
                 existing_item.taxable_amount = req_item.taxable_amount
-                existing_item.cgst = req_item.cgst
-                existing_item.sgst = req_item.sgst
-                existing_item.igst = req_item.igst
+                existing_item.cgst = req_cgst
+                existing_item.sgst = req_sgst
+                existing_item.igst = req_igst
                 existing_item.line_total = req_item.line_total
                 existing_item.product_name = req_item.product_name or product.name
                 existing_item.hsn_sac = req_item.hsn_sac or product.hsn
@@ -1757,9 +1811,9 @@ def update_sale(
                     selling_price=req_item.selling_price,
                     gst_rate=req_item.gst_rate,
                     taxable_amount=req_item.taxable_amount,
-                    cgst=req_item.cgst,
-                    sgst=req_item.sgst,
-                    igst=req_item.igst,
+                    cgst=req_cgst,
+                    sgst=req_sgst,
+                    igst=req_igst,
                     line_total=req_item.line_total,
                     product_name=req_item.product_name or product.name,
                     hsn_sac=req_item.hsn_sac or product.hsn,
