@@ -11,6 +11,7 @@ import styles from './Returns.module.css';
 const AmazonReturns = () => {
     const [statusFilter, setStatusFilter] = useState('');
     const [verificationFilter, setVerificationFilter] = useState('ALL');
+    const [seriesFilter, setSeriesFilter] = useState('GGSR');
     const [search, setSearch] = useState('');
     const [inspectingReturn, setInspectingReturn] = useState(null);
     const [inspectionDecision, setInspectionDecision] = useState('RESTOCK');
@@ -30,12 +31,15 @@ const AmazonReturns = () => {
     });
 
     const { data: returns = [], isLoading } = useQuery({
-        queryKey: ['amazonReturns', statusFilter, verificationFilter, search],
+        queryKey: ['amazonReturns', statusFilter, verificationFilter, seriesFilter, search],
         queryFn: async () => {
             const params = {};
             if (statusFilter) params.status = statusFilter;
             if (verificationFilter && verificationFilter !== 'ALL') {
                 params.inspection_status = verificationFilter;
+            }
+            if (seriesFilter && seriesFilter !== 'ALL') {
+                params.series_filter = seriesFilter;
             }
             if (search) params.search = search;
             const data = await amazonReturnsService.getReturns(params);
@@ -120,6 +124,13 @@ const AmazonReturns = () => {
 
     const columns = [
         { key: 'invoice_number', label: 'Invoice No.', render: (val) => val ? <strong>{val}</strong> : '-' },
+        {
+            key: 'return_series',
+            label: 'Return Series',
+            render: (val) => val
+                ? <span className={`${styles.badge} ${styles.RESTOCKED}`}>{val}</span>
+                : <span className={`${styles.badge} ${styles.Pending}`}>No Series</span>
+        },
         { key: 'amazon_return_id', label: 'Return ID / LPN' },
         { key: 'amazon_order_id', label: 'Amazon Order' },
         { key: 'sku', label: 'SKU' },
@@ -209,6 +220,15 @@ const AmazonReturns = () => {
                     className={styles.searchInput}
                     autoFocus
                 />
+                <select 
+                    value={seriesFilter} 
+                    onChange={(e) => setSeriesFilter(e.target.value)}
+                    className={styles.selectInput}
+                >
+                    <option value="GGSR">GGSR Series Only (VSHB / IN / KWZ)</option>
+                    <option value="ALL">All Amazon Warehouses</option>
+                    <option value="OTHER">Other FCs (No Series)</option>
+                </select>
                 <select 
                     value={verificationFilter} 
                     onChange={(e) => setVerificationFilter(e.target.value)}

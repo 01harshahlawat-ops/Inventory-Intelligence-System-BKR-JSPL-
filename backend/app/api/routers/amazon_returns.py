@@ -52,6 +52,7 @@ class AmazonReturnResponse(AmazonReturnBase):
     id: int
     company_id: int
     invoice_number: Optional[str] = None
+    return_series: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 class SyncStatusResponse(BaseModel):
@@ -68,7 +69,8 @@ def get_returns(
     status: Optional[str] = None,
     inspection_status: Optional[str] = None,
     sku: Optional[str] = None,
-    search: Optional[str] = None
+    search: Optional[str] = None,
+    series_filter: Optional[str] = None
 ):
     query = db.query(AmazonReturn)
     if company_id:
@@ -138,6 +140,8 @@ def get_returns(
                     inv_map_order[o_id.strip()] = inv_no
 
     import re
+    ggsr_prefix_re = re.compile(r'^(?:VSHB|IN|KWZ)[A-Z0-9]*-', re.IGNORECASE)
+    sf_clean = (series_filter or "").strip().upper()
     enriched = []
     for r in results:
         resp = AmazonReturnResponse.model_validate(r)
@@ -145,10 +149,16 @@ def get_returns(
         s_key = (r.sku or "").strip().upper()
         inv_no = inv_map_pair.get((o_key, s_key)) or inv_map_order.get(o_key)
         if not inv_no and r.return_reason:
-            m = re.search(r'\b([A-Z]{2,6}-\d+)\b', r.return_reason)
+            m = re.search(r'\b([A-Z]{2,6}\d?-\d+)\b', r.return_reason)
             if m:
                 inv_no = m.group(1)
         resp.invoice_number = inv_no
+        is_ggsr = bool(inv_no and ggsr_prefix_re.match(inv_no.strip()))
+        resp.return_series = "GGSR" if is_ggsr else None
+        if sf_clean == "GGSR" and not is_ggsr:
+            continue
+        elif sf_clean == "OTHER" and is_ggsr:
+            continue
         enriched.append(resp)
     return enriched
 
