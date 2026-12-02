@@ -839,6 +839,7 @@ def get_sales_history(
     status: Optional[str] = None,
     invoice_type: Optional[str] = None,
     tally_status: Optional[str] = None,
+    einvoice_status: Optional[str] = None,
     invoice_number: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -893,6 +894,20 @@ def get_sales_history(
 
     if tally_status:
         query = query.filter(Sale.tally_sync_status == tally_status.upper())
+
+    if einvoice_status:
+        est = einvoice_status.strip().upper()
+        if est == "NOT_GENERATED":
+            query = query.filter(
+                Sale.invoice_type == "B2B",
+                (Sale.einvoice_status.is_(None)) | (Sale.einvoice_status == "NOT_GENERATED")
+            )
+        elif est == "GENERATED":
+            query = query.filter(
+                (Sale.einvoice_status == "GENERATED") | (Sale.einvoice_irn.isnot(None) & (Sale.einvoice_status != "CANCELLED"))
+            )
+        else:
+            query = query.filter(Sale.einvoice_status == est)
 
     if invoice_number:
         query = query.filter(Sale.invoice_number.ilike(f"%{invoice_number}%"))
