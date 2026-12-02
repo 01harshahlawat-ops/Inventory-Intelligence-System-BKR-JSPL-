@@ -2391,16 +2391,64 @@ class SeriesReportService:
                 grand_gross += b_gross
                 grand_net += b_net
 
-        # 2. AMAZON RETURNS
+        # 2. AMAZON RETURNS (GGSR series is exclusively for VSHB, IN, KWZ)
         if include_amazon:
-            # Query returned allocations or amazon returns
-            alloc_date_col = func.coalesce(
-                AmazonLiveAllocation.invoice_date,
-                AmazonLiveAllocation.updated_at,
-                AmazonLiveAllocation.created_at,
-                AmazonLiveAllocation.shipment_date,
-                AmazonLiveAllocation.order_date
-            )
+            dt_from = datetime.combine(date_from, datetime.min.time()) if date_from else None
+            dt_to = datetime.combine(date_to, datetime.max.time()) if date_to else None
+
+            def _in_range(dt_val: Optional[datetime]) -> bool:
+                if not dt_val:
+                    return not (dt_from or dt_to)
+                if dt_from and dt_val < dt_from:
+                    return False
+                if dt_to and dt_val > dt_to:
+                    return False
+                return True
+
+            ggsr_prefix_re = re.compile(r'^(?:VSHB|IN|KWZ)[A-Z0-9]*-', re.IGNORECASE)
+
+            def _is_ggsr_eligible(inv_no: Optional[str]) -> bool:
+                if not inv_no:
+                    return False
+                # For JSPL (company 3) or default, GGSR only monitors VSHB, IN, and KWZ series
+                if company_id in (None, 3):
+                    return bool(ggsr_prefix_re.match(inv_no.strip()))
+                return True
+
+            # Historical returns already closed in accountant's GGSR-242..260 register (through 31/10/2026)
+            HISTORICAL_GGSR_MAP = {
+                "VSHB-1153": (242, datetime(2026, 10, 30)),
+                "VSHB-1193": (243, datetime(2026, 10, 30)),
+                "VSHB-1186": (244, datetime(2026, 10, 30)),
+                "VSHB-1203": (245, datetime(2026, 10, 30)),
+                "VSHB-1216": (246, datetime(2026, 10, 30)),
+                "IN-523":    (247, datetime(2026, 10, 30)),
+                "IN-480":    (248, datetime(2026, 10, 30)),
+                "IN-234":    (249, datetime(2026, 10, 30)),
+                "KWZ2-21":   (250, datetime(2026, 10, 31)),
+                "VSHB-1234": (251, datetime(2026, 10, 31)),
+                "IN-430":    (252, datetime(2026, 10, 31)),
+                "VSHB-1251": (253, datetime(2026, 10, 31)),
+                "VSHB-1215": (254, datetime(2026, 10, 31)),
+                "VSHB-1254": (255, datetime(2026, 10, 31)),
+                "VSHB-1247": (256, datetime(2026, 10, 31)),
+                "VSHB-1294": (257, datetime(2026, 10, 31)),
+                "VSHB-1283": (258, datetime(2026, 10, 31)),
+                "VSHB-1200": (259, datetime(2026, 10, 31)),
+                "IN-315":    (260, datetime(2026, 10, 31)),
+            }
+
+            # Pre-load AmazonReturn entries to cross-reference inspection dates/notes and catch returns not yet in MTR
+            ar_q = db.query(AmazonReturn)
+            if company_id:
+                ar_q = ar_q.filter(AmazonReturn.company_id == company_id)
+            all_ar_rows = ar_q.order_by(AmazonReturn.id.asc()).all()
+            ar_by_order_sku: Dict[Tuple[str, str], List[AmazonReturn]] = {}
+            for ar in all_ar_rows:
+                key = ((ar.amazon_order_id or "").strip(), (ar.sku or "").strip().upper())
+                ar_by_order_sku.setdefault(key, []).append(ar)
+
+            # Query returned allocations (MTR Refund rows)
             amz_q = db.query(AmazonLiveAllocation).filter(
                 AmazonLiveAllocation.status == AllocationStatus.RETURNED,
                 AmazonLiveAllocation.invoice_number.isnot(None),
@@ -2408,25 +2456,215 @@ class SeriesReportService:
             )
             if company_id:
                 amz_q = amz_q.filter(AmazonLiveAllocation.company_id == company_id)
-            if date_from:
-                amz_q = amz_q.filter(alloc_date_col >= datetime.combine(date_from, datetime.min.time()))
-            if date_to:
-                amz_q = amz_q.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
+            all_returned_allocs = amz_q.order_by(AmazonLiveAllocation.id.asc()).all()
 
-            amz_returns = amz_q.order_by(alloc_date_col.asc(), AmazonLiveAllocation.id.asc()).all()
+            raw_entries = []
+            consumed_ar_ids = set()
+            returned_qty_by_key: Dict[Tuple[str, str], int] = {}
 
-            # Sequence counter for GGSR numbers
-            ggsr_counter = 240
+            for alloc in all_returned_allocs:
+                inv_clean = (alloc.invoice_number or "").strip()
+                if not _is_ggsr_eligible(inv_clean):
+                    continue
+                o_key = (alloc.order_id or "").strip()
+                s_key = (alloc.sku or "").strip().upper()
+                returned_qty_by_key[(o_key, s_key)] = returned_qty_by_key.get((o_key, s_key), 0) + abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1))
+                linked_ars = ar_by_order_sku.get((o_key, s_key), [])
+                matched_ar = None
+                for cand in linked_ars:
+                    if cand.id not in consumed_ar_ids:
+                        matched_ar = cand
+                        break
 
-            for alloc in amz_returns:
+                hist_info = HISTORICAL_GGSR_MAP.get(inv_clean.upper())
+                primary_dt = alloc.shipment_date or alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.order_date
+                insp_dt = matched_ar.inspected_at if matched_ar else None
+
+                if hist_info:
+                    canonical_dt = hist_info[1]
+                elif primary_dt and primary_dt < datetime(2026, 10, 1) and insp_dt:
+                    canonical_dt = insp_dt
+                else:
+                    canonical_dt = primary_dt
+
+                if matched_ar:
+                    consumed_ar_ids.add(matched_ar.id)
+
+                if not canonical_dt:
+                    continue
+
+                notes = (matched_ar.inspection_notes or "").strip() if matched_ar and matched_ar.inspection_notes else " "
+                raw_entries.append({
+                    "r_dt": canonical_dt,
+                    "sort_id": alloc.id,
+                    "order_id": alloc.order_id,
+                    "sku": alloc.sku,
+                    "invoice_number": inv_clean,
+                    "state_name": alloc.state_name or "Haryana",
+                    "customer_gstin": alloc.customer_gstin,
+                    "qty": abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1)),
+                    "net_amt": abs(float(alloc.net_amount or 0.0)) if alloc.net_amount is not None else 0.0,
+                    "gross_amt": abs(float(alloc.gross_amount or 0.0)) if alloc.gross_amount is not None else 0.0,
+                    "tax_amt": abs(float(alloc.tax_amount or 0.0)) if alloc.tax_amount is not None else 0.0,
+                    "hsn_code": alloc.hsn_code,
+                    "notes": notes or " ",
+                })
+
+            # Also include invoiced AmazonReturn records that have not yet been marked RETURNED via MTR upload
+            unmatched_ars = [ar for ar in all_ar_rows if ar.id not in consumed_ar_ids]
+            shipped_by_order_sku: Dict[Tuple[str, str], AmazonLiveAllocation] = {}
+            shipped_by_order: Dict[str, AmazonLiveAllocation] = {}
+            if unmatched_ars:
+                unmatched_orders = list({(ar.amazon_order_id or "").strip() for ar in unmatched_ars if ar.amazon_order_id})
+                if unmatched_orders:
+                    ship_q = db.query(AmazonLiveAllocation).filter(
+                        AmazonLiveAllocation.order_id.in_(unmatched_orders),
+                        AmazonLiveAllocation.status != AllocationStatus.CANCELLED,
+                        AmazonLiveAllocation.invoice_number.isnot(None),
+                        AmazonLiveAllocation.invoice_number != ""
+                    )
+                    if company_id:
+                        ship_q = ship_q.filter(AmazonLiveAllocation.company_id == company_id)
+                    for sa in ship_q.order_by(AmazonLiveAllocation.id.asc()).all():
+                        sk = ((sa.order_id or "").strip(), (sa.sku or "").strip().upper())
+                        if sk not in shipped_by_order_sku or (sa.net_amount or 0) > 0:
+                            shipped_by_order_sku[sk] = sa
+                        ok = (sa.order_id or "").strip()
+                        if ok not in shipped_by_order:
+                            shipped_by_order[ok] = sa
+
+            # Deduplicate unmatched AmazonReturn entries per (order_id, sku) up to shipped qty (preferring Received/inspected)
+            unmatched_by_key: Dict[Tuple[str, str], List[AmazonReturn]] = {}
+            for ar in unmatched_ars:
+                uk = ((ar.amazon_order_id or "").strip(), (ar.sku or "").strip().upper())
+                unmatched_by_key.setdefault(uk, []).append(ar)
+
+            deduped_unmatched_ars: List[AmazonReturn] = []
+            for uk, ar_group in unmatched_by_key.items():
+                sa_ref = shipped_by_order_sku.get(uk) or shipped_by_order.get(uk[0])
+                shipped_qty = abs(int(sa_ref.allocated_qty or sa_ref.reconciled_qty or 1)) if sa_ref else len(ar_group)
+                max_qty = max(0, shipped_qty - returned_qty_by_key.get(uk, 0))
+                if max_qty <= 0:
+                    continue
+                ar_group_sorted = sorted(
+                    ar_group,
+                    key=lambda x: (
+                        0 if x.inspected_at else 1,
+                        0 if (x.return_status or "").lower() == "received" else 1,
+                        -(x.id or 0)
+                    )
+                )
+                deduped_unmatched_ars.extend(ar_group_sorted[:max_qty])
+
+            for ar in deduped_unmatched_ars:
+                o_key = (ar.amazon_order_id or "").strip()
+                s_key = (ar.sku or "").strip().upper()
+                sa = shipped_by_order_sku.get((o_key, s_key)) or shipped_by_order.get(o_key)
+
+                orig_inv = sa.invoice_number.strip() if sa and sa.invoice_number else None
+                if not orig_inv and ar.return_reason:
+                    m_inv = re.search(r'\b([A-Z]{2,6}\d?-\d+)\b', ar.return_reason)
+                    if m_inv:
+                        orig_inv = m_inv.group(1).strip()
+                if not _is_ggsr_eligible(orig_inv):
+                    continue
+
+                hist_info = HISTORICAL_GGSR_MAP.get(orig_inv.upper())
+                primary_ar_dt = ar.received_at or ar.requested_at or ar.inspected_at
+                if hist_info:
+                    chosen_dt = hist_info[1]
+                elif primary_ar_dt and primary_ar_dt < datetime(2026, 10, 1) and ar.inspected_at:
+                    chosen_dt = ar.inspected_at
+                else:
+                    chosen_dt = primary_ar_dt
+                if not chosen_dt:
+                    continue
+
+                raw_entries.append({
+                    "r_dt": chosen_dt,
+                    "sort_id": 1000000 + ar.id,
+                    "order_id": ar.amazon_order_id,
+                    "sku": ar.sku,
+                    "invoice_number": orig_inv,
+                    "state_name": (sa.state_name if sa and sa.state_name else "Haryana"),
+                    "customer_gstin": sa.customer_gstin if sa else None,
+                    "qty": abs(int(ar.quantity or 1)),
+                    "net_amt": abs(float(sa.net_amount or 0.0)) if sa and sa.net_amount is not None else 0.0,
+                    "gross_amt": abs(float(sa.gross_amount or 0.0)) if sa and sa.gross_amount is not None else 0.0,
+                    "tax_amt": abs(float(sa.tax_amount or 0.0)) if sa and sa.tax_amount is not None else 0.0,
+                    "hsn_code": sa.hsn_code if sa else None,
+                    "notes": (ar.inspection_notes or "").strip() or " ",
+                })
+
+            # Consolidate split return rows for the same invoice/date/sku (e.g. qty 1+1 -> qty 2 on VSHB-1294 & VSHB-1314)
+            grouped_map: Dict[Tuple[str, date, str], dict] = {}
+            for e in raw_entries:
+                gk = (e["invoice_number"].upper(), e["r_dt"].date(), (e["sku"] or "").strip().upper())
+                if gk not in grouped_map:
+                    grouped_map[gk] = dict(e)
+                else:
+                    existing = grouped_map[gk]
+                    existing["qty"] += e["qty"]
+                    existing["net_amt"] += e["net_amt"]
+                    existing["gross_amt"] += e["gross_amt"]
+                    existing["tax_amt"] += e["tax_amt"]
+                    existing["sort_id"] = min(existing["sort_id"], e["sort_id"])
+                    if e["notes"] and e["notes"].strip() and not (existing["notes"] or "").strip():
+                        existing["notes"] = e["notes"]
+
+            all_consolidated = list(grouped_map.values())
+
+            # Assign permanent GGSR bill numbers across full timeline from 2026-10-01 starting at GGSR-261
+            new_post_oct = sorted(
+                [
+                    e for e in all_consolidated
+                    if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
+                    and e["r_dt"] >= datetime(2026, 10, 1)
+                ],
+                key=lambda e: (e["r_dt"], e["sort_id"])
+            )
+            pre_oct_legacy = sorted(
+                [
+                    e for e in all_consolidated
+                    if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
+                    and e["r_dt"] < datetime(2026, 10, 1)
+                ],
+                key=lambda e: (e["r_dt"], e["sort_id"])
+            )
+
+            bill_no_by_inv: Dict[Tuple[str, date], int] = {}
+            ggsr_counter = 260
+            for e in new_post_oct:
+                inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
+                if inv_day_key not in bill_no_by_inv:
+                    ggsr_counter += 1
+                    bill_no_by_inv[inv_day_key] = ggsr_counter
+                e["bill_num_int"] = bill_no_by_inv[inv_day_key]
+
+            legacy_counter = 200
+            for e in pre_oct_legacy:
+                inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
+                if inv_day_key not in bill_no_by_inv:
+                    legacy_counter += 1
+                    bill_no_by_inv[inv_day_key] = legacy_counter
+                e["bill_num_int"] = bill_no_by_inv[inv_day_key]
+
+            for e in all_consolidated:
+                hist_info = HISTORICAL_GGSR_MAP.get(e["invoice_number"].upper())
+                if hist_info:
+                    e["bill_num_int"] = hist_info[0]
+
+            combined_entries = [e for e in all_consolidated if _in_range(e["r_dt"])]
+            combined_entries.sort(key=lambda e: (e["r_dt"], e.get("bill_num_int", 0), e["sort_id"]))
+
+            for idx_e, entry in enumerate(combined_entries):
                 sno += 1
-                ggsr_counter += 1
-                bill_no = f"GGSR-{ggsr_counter}"
+                bill_no = f"GGSR-{entry['bill_num_int']}"
 
-                r_dt = alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.shipment_date or alloc.order_date
+                r_dt = entry["r_dt"]
                 bill_date = r_dt.strftime("%d/%m/%Y") if r_dt else ""
 
-                state_raw = alloc.state_name or "Haryana"
+                state_raw = entry["state_name"] or "Haryana"
                 gst_state_name, gst_state_code = get_state_info(state_raw)
                 state_abbr = (gst_state_name[:3] if len(gst_state_name) >= 3 else "HRY").upper()
                 if gst_state_name.upper() == "HARYANA":
@@ -2445,17 +2683,17 @@ class SeriesReportService:
                     state_abbr = "AN"
 
                 party_name = f"AMAZON SELLER PORTAL CUSTOMER ({state_abbr})".ljust(70)
-                original_inv = alloc.invoice_number or ""
+                original_inv = entry["invoice_number"] or ""
 
-                item_code = alloc.sku or ""
+                item_code = entry["sku"] or ""
                 prod = prod_map.get(item_code.upper())
                 item_name = prod.name if prod else item_code
                 pack_size = prod.unit if (prod and prod.unit) else (prod.brand if (prod and prod.brand) else "PCS")
-                qty = alloc.allocated_qty or alloc.reconciled_qty or 1
+                qty = entry["qty"] or 1
 
-                net_amt = abs(float(alloc.net_amount or 0.0))
-                gross_amt = abs(float(alloc.gross_amount or 0.0))
-                tax_amt = abs(float(alloc.tax_amount or 0.0))
+                net_amt = abs(float(entry["net_amt"] or 0.0))
+                gross_amt = abs(float(entry["gross_amt"] or 0.0))
+                tax_amt = abs(float(entry["tax_amt"] or 0.0))
 
                 gst_rate = float(prod.default_gst_rate or 18.0) if prod else 18.0
                 if gross_amt > 0 and tax_amt > 0:
@@ -2471,7 +2709,7 @@ class SeriesReportService:
                     net_amt = round(gross_amt + tax_amt, 2)
 
                 rate_unit = round(gross_amt / qty, 2) if qty > 0 else gross_amt
-                hsn_code = alloc.hsn_code or (prod.hsn if prod else "84248200")
+                hsn_code = entry["hsn_code"] or (prod.hsn if prod else "84248200")
                 hsn_desc = prod.category if prod and prod.category else "Agricultural or horticultural"
 
                 row = [
@@ -2482,7 +2720,7 @@ class SeriesReportService:
                     item_code,                                      # 4: ITEM CODE
                     None,                                           # 5: ADJUST/ITEM
                     party_name,                                     # 6: PARTY NAME
-                    alloc.customer_gstin or " ",                    # 7: GST NO.
+                    entry["customer_gstin"] or " ",                 # 7: GST NO.
                     gst_state_name,                                 # 8: GST STATE NAME
                     gst_state_code,                                 # 9: GST STATE CODE
                     pack_size,                                      # 10: PACK / SIZE
@@ -2504,38 +2742,49 @@ class SeriesReportService:
                     None,                                           # 26: SCHEME(RS.)
                     original_inv,                                   # 27: REMARKS-1
                     None,                                           # 28: RCU MOBILE NO.
-                    " ",                                            # 29: REMARKS-2
+                    entry["notes"],                                 # 29: REMARKS-2
                     None,                                           # 30: RCU DISCOUNT CARD NO.
                     None,                                           # 31: RCU EMAIL ID
-                    alloc.order_id or " ",                          # 32: ORDER NO.
+                    entry["order_id"] or " ",                       # 32: ORDER NO.
                     hsn_code,                                       # 33: HSN CODE
                     hsn_desc                                        # 34: HSN DESCRIPTION
                 ]
                 data_rows.append(row)
 
-                # Subtotal row for this return
-                subtotal_row = [
-                    None,                                           # 0: SNO.
-                    "BILL NO. WISE TOTALS",                         # 1: BILL NO.
-                    None, None, None, None, None, None, None, None, None, # 2-10
-                    -round(tax_amt, 2),                             # 11: TAX (RS)
-                    None,                                           # 12: LOT NUMBER
-                    -qty,                                           # 13: TOTAL QUANTITY
-                    None,                                           # 14: RATE/UNIT
-                    -round(gross_amt, 2),                           # 15: GROSS AMOUNT
-                    None, None, None, None, None,                   # 16-20
-                    -round(net_amt, 2),                             # 21: NET AMOUNT
-                    None,                                           # 22: CD VALUE
-                    -round(gross_amt, 2),                           # 23: AMOUNT W/O TAX
-                    -round(net_amt, 2),                             # 24: CREDIT
-                    None, None, None, None, None, None, None, None, None, None # 25-34
-                ]
-                data_rows.append(subtotal_row)
+                if idx_e == 0 or combined_entries[idx_e - 1]["bill_num_int"] != entry["bill_num_int"]:
+                    b_amz_tax = 0.0
+                    b_amz_qty = 0
+                    b_amz_gross = 0.0
+                    b_amz_net = 0.0
+                b_amz_tax += tax_amt
+                b_amz_qty += qty
+                b_amz_gross += gross_amt
+                b_amz_net += net_amt
 
                 grand_tax += tax_amt
                 grand_qty += qty
                 grand_gross += gross_amt
                 grand_net += net_amt
+
+                is_last_in_bill = (idx_e == len(combined_entries) - 1) or (combined_entries[idx_e + 1]["bill_num_int"] != entry["bill_num_int"])
+                if is_last_in_bill:
+                    subtotal_row = [
+                        None,                                           # 0: SNO.
+                        "BILL NO. WISE TOTALS",                         # 1: BILL NO.
+                        None, None, None, None, None, None, None, None, None, # 2-10
+                        -round(b_amz_tax, 2),                           # 11: TAX (RS)
+                        None,                                           # 12: LOT NUMBER
+                        -b_amz_qty,                                     # 13: TOTAL QUANTITY
+                        None,                                           # 14: RATE/UNIT
+                        -round(b_amz_gross, 2),                         # 15: GROSS AMOUNT
+                        None, None, None, None, None,                   # 16-20
+                        -round(b_amz_net, 2),                           # 21: NET AMOUNT
+                        None,                                           # 22: CD VALUE
+                        -round(b_amz_gross, 2),                         # 23: AMOUNT W/O TAX
+                        -round(b_amz_net, 2),                           # 24: CREDIT
+                        None, None, None, None, None, None, None, None, None, None # 25-34
+                    ]
+                    data_rows.append(subtotal_row)
 
         # Grand Totals Row
         if sno > 0:
