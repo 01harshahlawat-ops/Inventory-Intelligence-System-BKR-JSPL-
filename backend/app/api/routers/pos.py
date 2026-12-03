@@ -130,7 +130,6 @@ def _ensure_destination_product(
         preferred_transfer_qty=src_prod.preferred_transfer_qty,
         status=src_prod.status or "Active",
         hsn=src_prod.hsn,
-        hsn_code=getattr(src_prod, 'hsn_code', None),
         default_gst_rate=src_prod.default_gst_rate,
         barcode=src_prod.barcode,
         unit=src_prod.unit
@@ -330,7 +329,6 @@ def get_service_charge_item(company_id: int = Depends(get_bkr_company_id), db: S
             category="SERV",
             brand="SERVICE",
             hsn="9987",
-            hsn_code="9987",
             default_gst_rate=18.0,
             unit="SERV",
             status="Active",

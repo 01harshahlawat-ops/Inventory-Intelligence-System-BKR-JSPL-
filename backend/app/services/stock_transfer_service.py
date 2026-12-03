@@ -72,7 +72,6 @@ class StockTransferService:
                         preferred_transfer_qty=product.preferred_transfer_qty,
                         status=product.status or "Active",
                         hsn=product.hsn,
-                        hsn_code=getattr(product, 'hsn_code', None),
                         default_gst_rate=product.default_gst_rate,
                         barcode=product.barcode,
                         unit=product.unit
