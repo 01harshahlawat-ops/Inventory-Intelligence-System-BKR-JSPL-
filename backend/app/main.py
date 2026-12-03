@@ -61,6 +61,7 @@ from app.api.routers.bulk_upload import router as bulk_upload_router
 from app.api.routers.einvoice import router as einvoice_router
 from app.api.routers.halte_orders import router as halte_orders_router
 from app.api.routers.halte_service import router as halte_service_router
+from app.api.routers.halte_reconciliation import router as halte_reconciliation_router
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -304,6 +305,7 @@ app.include_router(admin_approvals_router, prefix="/api/admin-approvals", tags=[
 app.include_router(einvoice_router, prefix="/api")
 app.include_router(halte_orders_router, prefix="/api")
 app.include_router(halte_service_router, prefix="/api")
+app.include_router(halte_reconciliation_router, prefix="/api")
 
 # ---------------------------------------------------------------------------
 # Pydantic response models

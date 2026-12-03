@@ -195,6 +195,11 @@ def daily_service_reminders(db, company_id: int):
 def _orchestrate_daily_service_reminders():
     _run_for_all_companies("Daily Service Reminders", daily_service_reminders)
 
+def _orchestrate_daily_halte_reconciliation():
+    from app.services.halte_reconciliation_service import run_daily_halte_reconciliation
+    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+    execute_job_with_logging("Daily HalteDB Reconciliation", run_daily_halte_reconciliation, company_id=default_co_id)
+
 # ---------------------------------------------------------
 # Scheduler Setup
 # ---------------------------------------------------------
@@ -246,7 +251,15 @@ def start_scheduler() -> bool:
     
     # Amazon Returns Sync
     register_amazon_returns_jobs(scheduler)
-    
+
+    # Daily HalteDB Missing Sales Reconciliation (02:30 UTC / 08:00 IST)
+    scheduler.add_job(
+        _orchestrate_daily_halte_reconciliation,
+        CronTrigger(hour=2, minute=30),
+        id="daily_halte_reconciliation",
+        replace_existing=True
+    )
+
     # Start scheduler
     scheduler.start()
     logger.info("APScheduler started with jobs initialized.")

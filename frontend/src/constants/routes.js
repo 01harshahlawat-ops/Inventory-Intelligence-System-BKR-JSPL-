@@ -50,4 +50,5 @@ export const ROUTES = {
   HELP: '/help',
   ADMIN_APPROVALS: '/admin/approvals',
   HALTE_ORDERS: '/halte-orders',
+  HALTE_RECONCILIATION: '/amazon/missing-sales',
 };

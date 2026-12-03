@@ -130,7 +130,6 @@ def _ensure_destination_product(
         preferred_transfer_qty=src_prod.preferred_transfer_qty,
         status=src_prod.status or "Active",
         hsn=src_prod.hsn,
-        hsn_code=getattr(src_prod, 'hsn_code', None),
         default_gst_rate=src_prod.default_gst_rate,
         barcode=src_prod.barcode,
         unit=src_prod.unit
@@ -330,7 +329,6 @@ def get_service_charge_item(company_id: int = Depends(get_bkr_company_id), db: S
             category="SERV",
             brand="SERVICE",
             hsn="9987",
-            hsn_code="9987",
             default_gst_rate=18.0,
             unit="SERV",
             status="Active",
@@ -839,6 +837,7 @@ def get_sales_history(
     status: Optional[str] = None,
     invoice_type: Optional[str] = None,
     tally_status: Optional[str] = None,
+    einvoice_status: Optional[str] = None,
     invoice_number: Optional[str] = None,
     date_from: Optional[str] = None,
     date_to: Optional[str] = None,
@@ -893,6 +892,20 @@ def get_sales_history(
 
     if tally_status:
         query = query.filter(Sale.tally_sync_status == tally_status.upper())
+
+    if einvoice_status:
+        est = einvoice_status.strip().upper()
+        if est == "NOT_GENERATED":
+            query = query.filter(
+                Sale.invoice_type == "B2B",
+                (Sale.einvoice_status.is_(None)) | (Sale.einvoice_status == "NOT_GENERATED")
+            )
+        elif est == "GENERATED":
+            query = query.filter(
+                (Sale.einvoice_status == "GENERATED") | (Sale.einvoice_irn.isnot(None) & (Sale.einvoice_status != "CANCELLED"))
+            )
+        else:
+            query = query.filter(Sale.einvoice_status == est)
 
     if invoice_number:
         query = query.filter(Sale.invoice_number.ilike(f"%{invoice_number}%"))

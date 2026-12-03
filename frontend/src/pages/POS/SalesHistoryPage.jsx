@@ -23,6 +23,7 @@ const SalesHistoryPage = () => {
   const [invoiceType, setInvoiceType] = useState('');
   const [returnStatus, setReturnStatus] = useState('');
   const [tallyStatus, setTallyStatus] = useState('');
+  const [einvoiceStatus, setEinvoiceStatus] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   
@@ -37,7 +38,7 @@ const SalesHistoryPage = () => {
   const fileInputRef = React.useRef(null);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, invoiceType, returnStatus, tallyStatus, startDate, endDate],
+    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, invoiceType, returnStatus, tallyStatus, einvoiceStatus, startDate, endDate],
     queryFn: () => posService.getSalesHistory({
       skip, limit,
       company_id: currentCompany?.id,
@@ -46,6 +47,7 @@ const SalesHistoryPage = () => {
       invoice_type: invoiceType || undefined,
       return_status: returnStatus || undefined,
       tally_status: tallyStatus || undefined,
+      einvoice_status: einvoiceStatus || undefined,
       date_from: startDate || undefined,
       date_to: endDate || undefined,
     }),
@@ -506,9 +508,23 @@ const SalesHistoryPage = () => {
             <option value="PENDING">Pending</option>
             <option value="NOT_APPLICABLE">Not Applicable</option>
           </select>
+          <select
+            className={styles.filterSelect}
+            value={einvoiceStatus}
+            onChange={(e) => {
+              setEinvoiceStatus(e.target.value);
+              setSkip(0);
+            }}
+          >
+            <option value="">All E-Invoice Statuses</option>
+            <option value="GENERATED">IRN Active (Converted)</option>
+            <option value="NOT_GENERATED">Not Generated (B2B Pending)</option>
+            <option value="FAILED">Failed</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
           
           <button className={styles.clearBtn} onClick={() => {
-            setSearch(''); setStatus(''); setInvoiceType(''); setReturnStatus(''); setTallyStatus(''); setStartDate(''); setEndDate(''); setSkip(0);
+            setSearch(''); setStatus(''); setInvoiceType(''); setReturnStatus(''); setTallyStatus(''); setEinvoiceStatus(''); setStartDate(''); setEndDate(''); setSkip(0);
           }}>Clear Filters</button>
 
           <button 
