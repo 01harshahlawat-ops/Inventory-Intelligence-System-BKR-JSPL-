@@ -197,6 +197,10 @@ def ingest_amazon_mtr(
         inv_num = clean_str(row.get("Invoice Number"))
         inv_date = clean_dt(row.get("Invoice Date"))
         ship_date = clean_dt(row.get("Shipment Date"))
+        if tx_type == "Refund":
+            cn_date = clean_dt(row.get("Credit Note Date"))
+            if cn_date:
+                ship_date = cn_date
         order_date = clean_dt(row.get("Order Date")) or inv_date
 
         seller_gstin = clean_str(row.get("Seller Gstin")) or ""
