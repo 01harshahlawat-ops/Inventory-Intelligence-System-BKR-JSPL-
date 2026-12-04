@@ -200,6 +200,32 @@ def _orchestrate_daily_halte_reconciliation():
     default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
     execute_job_with_logging("Daily HalteDB Reconciliation", run_daily_halte_reconciliation, company_id=default_co_id)
 
+def daily_amazon_mtr_sync(db, company_id: int):
+    from datetime import datetime, timedelta
+    from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+    from app.services.amazon_mtr_ingestion_service import ingest_amazon_mtr
+    client = get_amazon_client()
+    if not isinstance(client, SPAPIAmazonClient):
+        return {"skipped": True, "reason": "SP-API client not enabled"}
+    end_dt = datetime.utcnow()
+    start_dt = end_dt - timedelta(days=7)
+    results = {}
+    for rtype in ("GET_GST_MTR_B2C_CUSTOM", "GET_GST_MTR_B2B_CUSTOM"):
+        try:
+            doc_text = client.fetch_mtr_report(rtype, start_dt, end_dt)
+            if doc_text and doc_text.strip():
+                results[rtype] = ingest_amazon_mtr(file_bytes=doc_text.encode("utf-8"), target_company_id=company_id)
+            else:
+                results[rtype] = {"empty": True}
+        except Exception as e:
+            logger.error(f"SP-API MTR sync failed for {rtype}: {e}")
+            results[rtype] = {"error": str(e)}
+    return results
+
+def _orchestrate_daily_amazon_mtr_sync():
+    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+    execute_job_with_logging("Daily Amazon SP-API MTR Sync", daily_amazon_mtr_sync, company_id=default_co_id)
+
 # ---------------------------------------------------------
 # Scheduler Setup
 # ---------------------------------------------------------
@@ -257,6 +283,14 @@ def start_scheduler() -> bool:
         _orchestrate_daily_halte_reconciliation,
         CronTrigger(hour=13, minute=30),
         id="daily_halte_reconciliation",
+        replace_existing=True
+    )
+
+    # Daily Automated Amazon SP-API MTR Pull (14:00 UTC / 19:30 IST)
+    scheduler.add_job(
+        _orchestrate_daily_amazon_mtr_sync,
+        CronTrigger(hour=14, minute=0),
+        id="daily_amazon_mtr_sync",
         replace_existing=True
     )
 
