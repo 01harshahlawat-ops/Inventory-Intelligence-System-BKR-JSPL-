@@ -366,6 +366,12 @@ class HalteReconciliationService:
                         er.updated_at = datetime.utcnow()
                         if mapped_status == AllocationStatus.CANCELLED:
                             er.closed = True
+                        elif mapped_status == AllocationStatus.SHIPPED and not er.invoice_number:
+                            pfx = "AFN" if er.amazon_network_at_allocation == AmazonNetworkType.AFN else "IN"
+                            inv_pfx = "VSHB" if pfx == "AFN" else "IN"
+                            er.invoice_number = HalteReconciliationService._next_amazon_invoice_number(db, company_id, inv_pfx)
+                            if not er.invoice_date:
+                                er.invoice_date = er.order_date or datetime.utcnow()
                         db.add(AmazonOrderEventLog(
                             allocation_id=er.id,
                             previous_status=prev,
@@ -382,6 +388,11 @@ class HalteReconciliationService:
             network = AmazonNetworkType.AFN if is_afn else AmazonNetworkType.MFN
             wh_id = afn_wh_id if is_afn else mfn_wh_id
             p_dt = datetime.fromisoformat(d["purchase_date"]).replace(tzinfo=None) if d["purchase_date"] else datetime.utcnow()
+            order_inv_no = (
+                HalteReconciliationService._next_amazon_invoice_number(db, company_id, "VSHB" if is_afn else "IN")
+                if mapped_status == AllocationStatus.SHIPPED
+                else None
+            )
 
             order_added = False
             for idx, it in enumerate(d["items"], start=1):
@@ -415,6 +426,7 @@ class HalteReconciliationService:
                     status=mapped_status,
                     closed=closed,
                     order_date=p_dt,
+                    invoice_number=order_inv_no,
                     invoice_date=p_dt,
                     gross_amount=gross_amt,
                     tax_amount=tax_amt,
@@ -444,6 +456,31 @@ class HalteReconciliationService:
             "updated_statuses": updated_statuses,
             "skipped_unknown_skus": skipped_unknown_skus[:20],
         }
+
+    @staticmethod
+    def _next_amazon_invoice_number(db: Session, company_id: int, prefix: str) -> str:
+        from app.models.schema import DocumentSequence
+        from sqlalchemy import text
+
+        seq = db.query(DocumentSequence).filter(
+            DocumentSequence.company_id == company_id,
+            DocumentSequence.prefix == prefix,
+        ).with_for_update().first()
+        if not seq:
+            max_row = db.execute(
+                text(
+                    "SELECT COALESCE(MAX(CAST(SUBSTRING(invoice_number FROM :pat) AS INTEGER)), 0) "
+                    "FROM amazon_live_allocations "
+                    "WHERE company_id = :cid AND invoice_number ~ :reg"
+                ),
+                {"pat": f"^{prefix}-([0-9]+)$", "cid": company_id, "reg": f"^{prefix}-[0-9]+$"},
+            ).scalar()
+            seq = DocumentSequence(company_id=company_id, prefix=prefix, last_number=int(max_row or 0))
+            db.add(seq)
+            db.flush()
+        seq.last_number = (seq.last_number or 0) + 1
+        db.flush()
+        return f"{prefix}-{seq.last_number}"
 
 
 def run_daily_halte_reconciliation(db: Session, company_id: int = 3) -> Dict[str, Any]:
