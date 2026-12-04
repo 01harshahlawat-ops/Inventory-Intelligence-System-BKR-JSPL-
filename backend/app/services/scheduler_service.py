@@ -252,10 +252,10 @@ def start_scheduler() -> bool:
     # Amazon Returns Sync
     register_amazon_returns_jobs(scheduler)
 
-    # Daily HalteDB Missing Sales Reconciliation (02:30 UTC / 08:00 IST)
+    # Daily HalteDB Cross-Platform Sync & Missing Sales Verification (13:30 UTC / 19:00 IST)
     scheduler.add_job(
         _orchestrate_daily_halte_reconciliation,
-        CronTrigger(hour=2, minute=30),
+        CronTrigger(hour=13, minute=30),
         id="daily_halte_reconciliation",
         replace_existing=True
     )
