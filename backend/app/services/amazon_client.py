@@ -226,6 +226,41 @@ class SPAPIAmazonClient(AmazonClient):
 
         raise TimeoutError("Timed out waiting for Amazon to generate shipment report.")
 
+    def fetch_mtr_report(self, report_type: str, start_date: datetime, end_date: Optional[datetime] = None) -> str:
+        """Requests and downloads an Amazon GST MTR report (GET_GST_MTR_B2C_CUSTOM or GET_GST_MTR_B2B_CUSTOM)."""
+        if not self.Reports:
+            raise RuntimeError("SP-API Reports library not available")
+
+        import time
+        from sp_api.base import Marketplaces
+        marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
+        reports_api = self.Reports(credentials=self.credentials, marketplace=marketplace)
+
+        end_dt = end_date or datetime.utcnow()
+        logger.info(f"Requesting Amazon MTR Report ({report_type}) from {start_date} to {end_dt}...")
+        create_res = reports_api.create_report(
+            reportType=report_type,
+            dataStartTime=start_date.isoformat(),
+            dataEndTime=end_dt.isoformat(),
+        )
+        report_id = (create_res.payload or {}).get("reportId")
+        if not report_id:
+            raise RuntimeError(f"Failed to create MTR report {report_type}: {create_res}")
+
+        for attempt in range(40):
+            time.sleep(10)
+            rep_res = reports_api.get_report(report_id)
+            payload = rep_res.payload or {}
+            status = payload.get("processingStatus")
+            if status == "DONE":
+                doc_id = payload.get("reportDocumentId")
+                doc_res = reports_api.get_report_document(doc_id, download=True)
+                return (doc_res.payload or {}).get("document", "")
+            if status in ("CANCELLED", "FATAL"):
+                raise RuntimeError(f"MTR report {report_type} failed with status: {status}")
+
+        raise TimeoutError(f"Timed out waiting for Amazon MTR report {report_type}.")
+
 
 def get_amazon_client() -> AmazonClient:
     client_type = os.getenv("AMAZON_CLIENT", "mock").lower()

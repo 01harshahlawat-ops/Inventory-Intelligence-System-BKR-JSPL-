@@ -37,5 +37,20 @@ export const inventoryService = {
   adjustInventory: async (data) => {
     const response = await api.post(`${API_ROUTES.INVENTORY.BASE}/adjust`, data);
     return normalizeResponse(response.data);
+  },
+
+  ocrPreviewInventory: async ({ file, userHint }) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (userHint) formData.append('user_hint', userHint);
+    const response = await api.post(API_ROUTES.INVENTORY.OCR_PREVIEW, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    return normalizeResponse(response.data);
+  },
+
+  ocrConfirmInventory: async (payload) => {
+    const response = await api.post(API_ROUTES.INVENTORY.OCR_CONFIRM, payload);
+    return normalizeResponse(response.data);
   }
 };

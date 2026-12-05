@@ -20,6 +20,8 @@ export const API_ROUTES = {
   INVENTORY: {
     BASE: '/api/inventory',
     UPLOAD: '/api/inventory/upload',
+    OCR_PREVIEW: '/api/inventory/ocr-preview',
+    OCR_CONFIRM: '/api/inventory/ocr-confirm',
     HISTORY: '/api/inventory/history',
   },
   REPORTS: {

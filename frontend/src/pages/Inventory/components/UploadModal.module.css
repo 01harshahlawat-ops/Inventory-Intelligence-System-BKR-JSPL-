@@ -171,3 +171,124 @@
   padding-top: var(--spacing-4);
   border-top: 1px solid var(--color-border);
 }
+
+.hintRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+
+.hintRow label {
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--color-neutral-700);
+}
+
+.metaBanner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-md);
+  background: rgba(37, 99, 235, 0.06);
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  font-size: var(--font-size-sm);
+  color: var(--color-neutral-800);
+}
+
+.questionsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--spacing-4);
+  background: var(--color-neutral-50);
+  padding: var(--spacing-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+}
+
+.tableWrapper {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.previewTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.previewTable th {
+  position: sticky;
+  top: 0;
+  background: var(--color-neutral-100, #f3f4f6);
+  text-align: left;
+  padding: 0.55rem 0.65rem;
+  font-weight: 600;
+  border-bottom: 1px solid var(--color-border);
+  z-index: 1;
+}
+
+.previewTable td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: middle;
+}
+
+.unmatchedRow {
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.duplicateRow {
+  background: rgba(59, 130, 246, 0.05);
+}
+
+.skuSelect {
+  width: 100%;
+  min-width: 190px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.82rem;
+}
+
+.qtyInput {
+  width: 78px;
+  padding: 0.35rem 0.45rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.85rem;
+  text-align: right;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.45rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.badgeOk {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.badgeWarn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+
+.badgeInfo {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+}
+
+.subtext {
+  display: block;
+  font-size: 0.74rem;
+  color: var(--color-neutral-500);
+  margin-top: 2px;
+}

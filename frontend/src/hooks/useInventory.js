@@ -166,3 +166,39 @@ export const useManualAdjustment = () => {
     }
   });
 };
+
+export const useOcrPreviewInventory = () => {
+  return useMutation({
+    mutationFn: ({ file, userHint }) => inventoryService.ocrPreviewInventory({ file, userHint }),
+    onError: (err) => {
+      handleApiError(err, 'Failed to scan uploaded file.');
+    }
+  });
+};
+
+export const useOcrConfirmInventory = () => {
+  const companyId = useCompanyStore((state) => state.companyId);
+  const queryClient = useQueryClient();
+  const { addNotification } = useNotificationStore.getState();
+
+  return useMutation({
+    mutationFn: (payload) => inventoryService.ocrConfirmInventory(payload),
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['warehouse'] });
+      queryClient.invalidateQueries({ queryKey: ['inventoryHistory', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard', 'metrics', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard', 'activity', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard', 'alerts', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['reports'] });
+      addNotification({
+        type: 'success',
+        title: 'Inventory Updated',
+        message: data.message || 'Inventory update saved and logged in Inventory History.'
+      });
+    },
+    onError: (err) => {
+      handleApiError(err, 'Failed to confirm inventory update.');
+    }
+  });
+};

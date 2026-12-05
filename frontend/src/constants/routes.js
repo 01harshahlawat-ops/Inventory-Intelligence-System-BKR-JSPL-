@@ -5,6 +5,7 @@ export const ROUTES = {
   DEFECTIVE_INVENTORY: '/inventory/defective',
   PRODUCTS: '/products',
   INVENTORY: '/inventory',
+  INVENTORY_BOT: '/inventory-bot',
   INVENTORY_HISTORY: '/inventory-history',
   REPORTS: '/reports',
   DOWNLOAD_CENTRE: '/download-centre',

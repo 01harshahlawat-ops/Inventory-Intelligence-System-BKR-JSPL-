@@ -149,6 +149,7 @@ const Inventory = () => {
       <UploadModal 
         isOpen={isUploadModalOpen} 
         onClose={() => setIsUploadModalOpen(false)} 
+        warehouses={warehouses || []}
       />
 
       <AdjustmentModal 

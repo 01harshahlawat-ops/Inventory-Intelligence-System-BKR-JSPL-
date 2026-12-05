@@ -7,7 +7,7 @@ import useCompanyStore from '../../stores/useCompanyStore';
 import { 
   FiHome, FiBox, FiLayers, FiList, FiClock, FiFileText, FiDownload, 
   FiSettings, FiShoppingCart, FiUsers, FiDollarSign, FiRefreshCw, FiRepeat,
-  FiChevronDown, FiChevronRight, FiBriefcase, FiTool, FiPieChart, FiTruck, FiGlobe
+  FiChevronDown, FiChevronRight, FiBriefcase, FiTool, FiPieChart, FiTruck, FiGlobe, FiUploadCloud
 } from 'react-icons/fi';
 import { FaAmazon } from 'react-icons/fa';
 import styles from './Sidebar.module.css';
@@ -73,6 +73,7 @@ const Sidebar = () => {
       items: [
         { path: ROUTES.PRODUCTS, label: 'Products', icon: FiBox },
         { path: ROUTES.INVENTORY, label: 'Inventory', icon: FiList },
+        { path: ROUTES.INVENTORY_BOT, label: 'Inventory Bot', icon: FiUploadCloud },
         { path: ROUTES.DEFECTIVE_INVENTORY, label: 'Defective Inventory', icon: FiBox },
         { path: ROUTES.INVENTORY_HISTORY, label: 'Inventory History', icon: FiClock },
         { path: ROUTES.INTER_COMPANY_HISTORY, label: 'Inter-Company History', icon: FiRepeat },

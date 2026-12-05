@@ -17,6 +17,7 @@ import POSPage from './pages/POS/POSPage';
 import PurchasesList from './pages/Purchases/PurchasesList';
 
 const AmazonReturns = lazy(() => import('./pages/Amazon/Returns'));
+const InventoryBotPage = lazy(() => import('./pages/InventoryBot/InventoryBotPage'));
 const DefectiveInventory = lazy(() => import('./pages/Inventory/DefectiveInventory'));
 const InventoryHistory = lazy(() => import('./pages/InventoryHistory/InventoryHistory'));
 const DownloadCentre = lazy(() => import('./pages/DownloadCentre/DownloadCentre'));
@@ -99,6 +100,7 @@ const App = () => {
                 <Route path={ROUTES.OVERVIEW} element={<Overview />} />
                 <Route path={ROUTES.PRODUCTS} element={<Products />} />
                 <Route path={ROUTES.INVENTORY} element={<Inventory />} />
+                <Route path={ROUTES.INVENTORY_BOT} element={<InventoryBotPage />} />
                 <Route path={ROUTES.DEFECTIVE_INVENTORY} element={<DefectiveInventory />} />
                 <Route path={ROUTES.AMAZON_RETURNS} element={<AmazonReturns />} />
                 <Route path={ROUTES.INVENTORY_HISTORY} element={<InventoryHistory />} />
