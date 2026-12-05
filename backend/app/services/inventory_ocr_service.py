@@ -142,7 +142,7 @@ class InventoryOCRService:
             "}"
         )
 
-        model = os.getenv("GEMINI_OCR_MODEL", "gemini-2.5-flash")
+        model = os.getenv("GEMINI_OCR_MODEL", "gemini-3.5-flash")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
             "contents": [{"parts": [{"text": prompt}] + parts}],
