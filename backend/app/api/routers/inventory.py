@@ -6,10 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime, timezone
 
 from app.models.db import get_db
-from app.models.schema import Inventory, InventoryMovement, Product, User
+from app.models.schema import Inventory, InventoryMovement, Product, User, Warehouse
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.services.inventory_validation import InventoryValidationService
 from app.services.inventory_adapter import InventoryAdapter
+from app.services.inventory_ocr_service import InventoryOCRService
 from app.services.audit_log_service import AuditLogService
 from app.api.dependencies import get_current_company_id, require_admin, get_current_user
 from app.api.routers.auth import verify_admin_action_password
@@ -233,6 +234,148 @@ async def upload_inventory(
     finally:
         if os.path.exists(temp_file):
             os.remove(temp_file)
+
+
+class OCRConfirmItem(BaseModel):
+    sku: str
+    quantity: int
+
+
+class OCRConfirmRequest(BaseModel):
+    warehouse_id: int
+    upload_type: str  # "ADD", "REPLACE", or "DEDUCT"
+    reference_id: Optional[str] = None
+    notes: Optional[str] = None
+    filename: Optional[str] = None
+    merge_duplicates: bool = True
+    items: List[OCRConfirmItem]
+
+
+@router.post("/ocr-preview")
+async def ocr_preview_inventory(
+    file: UploadFile = File(...),
+    user_hint: Optional[str] = Form(None),
+    company_id: int = Depends(get_current_company_id),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(file_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 20 MB).")
+    try:
+        return InventoryOCRService.parse_and_match(
+            db=db,
+            company_id=company_id,
+            file_bytes=file_bytes,
+            filename=file.filename or "upload",
+            user_hint=user_hint,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("OCR preview failed: %s", str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to scan file: {str(e)}")
+
+
+@router.post("/ocr-confirm")
+def ocr_confirm_inventory(
+    payload: OCRConfirmRequest,
+    company_id: int = Depends(get_current_company_id),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.upload_type not in ("ADD", "REPLACE", "DEDUCT"):
+        raise HTTPException(status_code=400, detail="upload_type must be ADD, REPLACE, or DEDUCT")
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="No inventory items selected for confirmation.")
+
+    wh = db.query(Warehouse).filter(
+        Warehouse.id == payload.warehouse_id,
+        Warehouse.company_id == company_id,
+    ).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Selected warehouse not found for this company.")
+
+    # Strict SKU lookup (case-insensitive exact match, never strips variant suffixes)
+    products = db.query(Product).filter(Product.company_id == company_id).all()
+    sku_lookup = {" ".join((p.sku or "").strip().upper().split()): p.sku for p in products if p.sku}
+
+    aggregated: List[tuple] = []
+    seen_idx: dict = {}
+    for item in payload.items:
+        norm = " ".join((item.sku or "").strip().upper().split())
+        canonical_sku = sku_lookup.get(norm)
+        if not canonical_sku:
+            raise HTTPException(status_code=400, detail=f"SKU '{item.sku}' does not exist in company product catalog.")
+        if payload.upload_type == "REPLACE" and item.quantity < 0:
+            raise HTTPException(status_code=400, detail=f"Quantity cannot be negative for REPLACE on SKU {canonical_sku}.")
+        if payload.upload_type in ("ADD", "DEDUCT") and item.quantity <= 0:
+            raise HTTPException(status_code=400, detail=f"Quantity must be > 0 for {payload.upload_type} on SKU {canonical_sku}.")
+
+        if norm in seen_idx:
+            if payload.upload_type == "REPLACE":
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate SKU '{canonical_sku}' in REPLACE mode. Please keep only one row per SKU before confirming.",
+                )
+            if payload.merge_duplicates:
+                prev_pos = seen_idx[norm]
+                aggregated[prev_pos] = (canonical_sku, aggregated[prev_pos][1] + item.quantity)
+                continue
+        seen_idx[norm] = len(aggregated)
+        aggregated.append((canonical_sku, int(item.quantity)))
+
+    ref_id = (payload.reference_id or "").strip() or f"OCR-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    try:
+        for idx, (sku_val, qty_val) in enumerate(aggregated):
+            InventoryEventEngine.process_event(
+                db=db,
+                company_id=company_id,
+                product_sku=sku_val,
+                warehouse_id=wh.id,
+                quantity=qty_val,
+                event_type=payload.upload_type,
+                source="OCR Upload",
+                reference_id=ref_id,
+                metadata_payload={
+                    "filename": payload.filename or "ocr-upload",
+                    "notes": payload.notes or "",
+                    "line_id": str(idx),
+                },
+            )
+
+        AuditLogService.log(
+            db,
+            company_id=company_id,
+            entity_type="Inventory",
+            entity_id=wh.id,
+            event_type="OCR_INVENTORY_UPLOAD",
+            message=f"Confirmed OCR inventory ({payload.upload_type}) for {len(aggregated)} SKUs in {wh.name}",
+            metadata={
+                "warehouse_id": wh.id,
+                "warehouse_name": wh.name,
+                "upload_type": payload.upload_type,
+                "reference_id": ref_id,
+                "records_processed": len(aggregated),
+            },
+        )
+        db.commit()
+        return {
+            "status": "success",
+            "message": f"Updated {len(aggregated)} SKUs in {wh.name} ({payload.upload_type}).",
+            "reference_id": ref_id,
+            "warehouse_id": wh.id,
+            "records_processed": len(aggregated),
+        }
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("OCR confirm failed: %s", str(e), exc_info=True)
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to apply inventory updates: {str(e)}")
 
 class ManualAdjustment(BaseModel):
     idempotency_key: Optional[str] = None
