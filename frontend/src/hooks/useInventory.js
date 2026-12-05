@@ -194,7 +194,7 @@ export const useOcrConfirmInventory = () => {
       addNotification({
         type: 'success',
         title: 'Inventory Updated',
-        message: data.message || 'Confirmed OCR inventory update successfully.'
+        message: data.message || 'Inventory update saved and logged in Inventory History.'
       });
     },
     onError: (err) => {

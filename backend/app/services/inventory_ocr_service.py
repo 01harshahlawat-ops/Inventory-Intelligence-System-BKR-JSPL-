@@ -109,7 +109,7 @@ class InventoryOCRService:
         api_key = _get_gemini_api_key()
         if not api_key:
             raise ValueError(
-                "GEMINI_API_KEY is not configured. Add GEMINI_API_KEY to your Render Environment / backend/.env to scan PDFs, images, handwritten notes, or unstructured sheets."
+                "Document scanner service is not configured on the server. Please contact your administrator."
             )
 
         hint_section = f"\nUser hint/context about this file: {user_hint.strip()}\n" if user_hint and user_hint.strip() else ""
@@ -156,36 +156,31 @@ class InventoryOCRService:
             with httpx.Client(timeout=90.0) as client:
                 resp = client.post(url, params={"key": api_key}, json=payload)
         except httpx.TimeoutException as exc:
-            raise ValueError("Gemini OCR request timed out while reading the file. Please try a clearer or smaller file.") from exc
+            raise ValueError("Document scan timed out while reading the file. Please try a clearer or smaller file.") from exc
         except httpx.RequestError as exc:
-            raise ValueError(f"Failed to reach Gemini API: {str(exc)}") from exc
+            raise ValueError("Document scanner service is temporarily unreachable. Please try again.") from exc
 
         if resp.status_code >= 400:
-            detail = resp.text[:400]
-            try:
-                err_json = resp.json()
-                detail = err_json.get("error", {}).get("message", detail)
-            except Exception:
-                pass
-            raise ValueError(f"Gemini API error ({resp.status_code}): {detail}")
+            logger.error("Document scanner upstream error (%s): %s", resp.status_code, resp.text[:400])
+            raise ValueError("Unable to extract data from this document. Please ensure the file is legible and try again.")
 
         data = resp.json()
         candidates = data.get("candidates") or []
         if not candidates:
-            raise ValueError("Gemini OCR returned no results for this file.")
+            raise ValueError("No readable inventory lines were detected in this file.")
         raw_parts = candidates[0].get("content", {}).get("parts") or []
         text_out = "".join(p.get("text", "") for p in raw_parts if "text" in p)
         if not text_out.strip():
-            raise ValueError("Gemini OCR returned an empty response.")
+            raise ValueError("No inventory data could be extracted from this file.")
 
         try:
             parsed = _extract_json_from_gemini_text(text_out)
         except json.JSONDecodeError as exc:
-            logger.warning("Failed to parse Gemini JSON output: %s", text_out[:500])
-            raise ValueError("Gemini OCR output was not valid JSON. Please retry.") from exc
+            logger.warning("Failed to parse structured JSON output: %s", text_out[:500])
+            raise ValueError("Could not parse structured line items from this document. Please retry.") from exc
 
         if not isinstance(parsed, dict) or not isinstance(parsed.get("items"), list):
-            raise ValueError("Gemini OCR response did not contain an items list.")
+            raise ValueError("Extracted document payload did not contain an items list.")
         return parsed
 
     @staticmethod
@@ -299,7 +294,7 @@ class InventoryOCRService:
         ext = os.path.splitext(filename or "")[1].lower()
         wh_list, sku_map, catalog = InventoryOCRService._load_company_context(db, company_id)
 
-        source_method = "gemini_ocr"
+        source_method = "document_scanner"
         doc_meta: Dict[str, Any] = {
             "detected_warehouse": None,
             "detected_mode_hint": None,
@@ -383,7 +378,7 @@ class InventoryOCRService:
                     f"Unsupported file format '{ext or 'unknown'}'. Supported formats: .xlsx, .xls, .csv, .pdf, and images (.png, .jpg, .jpeg, .webp)."
                 )
 
-            source_method = "gemini_ocr"
+            source_method = "document_scanner"
             doc_meta = {
                 "detected_warehouse": llm_res.get("detected_warehouse"),
                 "detected_mode_hint": llm_res.get("detected_mode_hint"),

@@ -327,7 +327,7 @@ def ocr_confirm_inventory(
         seen_idx[norm] = len(aggregated)
         aggregated.append((canonical_sku, int(item.quantity)))
 
-    ref_id = (payload.reference_id or "").strip() or f"OCR-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    ref_id = (payload.reference_id or "").strip() or f"BOT-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     try:
         for idx, (sku_val, qty_val) in enumerate(aggregated):
             InventoryEventEngine.process_event(
@@ -337,10 +337,12 @@ def ocr_confirm_inventory(
                 warehouse_id=wh.id,
                 quantity=qty_val,
                 event_type=payload.upload_type,
-                source="OCR Upload",
+                source="Upload",
                 reference_id=ref_id,
+                user_id=current_user.id,
                 metadata_payload={
-                    "filename": payload.filename or "ocr-upload",
+                    "upload_channel": "Inventory Bot",
+                    "filename": payload.filename or "inventory-bot-upload",
                     "notes": payload.notes or "",
                     "line_id": str(idx),
                 },
@@ -351,8 +353,8 @@ def ocr_confirm_inventory(
             company_id=company_id,
             entity_type="Inventory",
             entity_id=wh.id,
-            event_type="OCR_INVENTORY_UPLOAD",
-            message=f"Confirmed OCR inventory ({payload.upload_type}) for {len(aggregated)} SKUs in {wh.name}",
+            event_type="INVENTORY_BOT_UPLOAD",
+            message=f"Inventory Bot ({payload.upload_type}) updated {len(aggregated)} SKUs in {wh.name}",
             metadata={
                 "warehouse_id": wh.id,
                 "warehouse_name": wh.name,
