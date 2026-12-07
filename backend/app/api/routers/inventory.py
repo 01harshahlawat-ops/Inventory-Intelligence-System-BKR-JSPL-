@@ -239,6 +239,7 @@ async def upload_inventory(
 class OCRConfirmItem(BaseModel):
     sku: str
     quantity: int
+    notes: Optional[str] = None
 
 
 class OCRConfirmRequest(BaseModel):
@@ -322,14 +323,15 @@ def ocr_confirm_inventory(
                 )
             if payload.merge_duplicates:
                 prev_pos = seen_idx[norm]
-                aggregated[prev_pos] = (canonical_sku, aggregated[prev_pos][1] + item.quantity)
+                aggregated[prev_pos] = (canonical_sku, aggregated[prev_pos][1] + item.quantity, item.notes or aggregated[prev_pos][2])
                 continue
         seen_idx[norm] = len(aggregated)
-        aggregated.append((canonical_sku, int(item.quantity)))
+        aggregated.append((canonical_sku, int(item.quantity), item.notes))
 
     ref_id = (payload.reference_id or "").strip() or f"BOT-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     try:
-        for idx, (sku_val, qty_val) in enumerate(aggregated):
+        for idx, (sku_val, qty_val, item_note) in enumerate(aggregated):
+            combined_note = " | ".join(p for p in (item_note, payload.notes) if p and p.strip())
             InventoryEventEngine.process_event(
                 db=db,
                 company_id=company_id,
@@ -343,7 +345,7 @@ def ocr_confirm_inventory(
                 metadata_payload={
                     "upload_channel": "Inventory Bot",
                     "filename": payload.filename or "inventory-bot-upload",
-                    "notes": payload.notes or "",
+                    "notes": combined_note,
                     "line_id": str(idx),
                 },
             )

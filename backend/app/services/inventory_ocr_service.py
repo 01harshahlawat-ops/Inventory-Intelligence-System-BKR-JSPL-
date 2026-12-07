@@ -6,6 +6,7 @@ import logging
 import mimetypes
 import os
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -42,6 +43,23 @@ def _norm_sku(val: Optional[str]) -> str:
     if not val:
         return ""
     return " ".join(str(val).strip().upper().split())
+
+
+def _parse_row_date(val: Optional[str]) -> Optional[datetime]:
+    s = str(val or "").strip()
+    if not s or s.lower() in ("nan", "none", "null"):
+        return None
+    for fmt in (
+        "%d %b %y", "%d %b %Y", "%d %B %y", "%d %B %Y",
+        "%Y-%m-%d", "%Y-%m-%d %H:%M:%S",
+        "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y", "%d-%m-%y",
+        "%m/%d/%Y", "%m-%d-%Y",
+    ):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return None
 
 
 def _safe_int_qty(val: Any) -> Optional[int]:
@@ -135,6 +153,8 @@ class InventoryOCRService:
             '      "extracted_sku": string or null,\n'
             '      "product_name": string or null,\n'
             '      "quantity": integer or null,\n'
+            '      "row_date": string or null,\n'
+            '      "counted_by": string or null,\n'
             '      "confidence": "high" | "medium" | "low",\n'
             '      "notes": string or null\n'
             "    }\n"
@@ -251,6 +271,7 @@ class InventoryOCRService:
         qty_col = find_col(("quantity", "qty", "stock", "count", "current_qty", "closing stock", "opening stock"))
         wh_col = find_col(("godown", "warehouse", "location", "fc"))
         date_col = find_col(("date", "counted date"))
+        counted_col = find_col(("counted by", "counted_by", "user", "person"))
 
         if not qty_col or not (sku_col or code_col or desc_col):
             return [], {}
@@ -264,6 +285,8 @@ class InventoryOCRService:
             code_v = str(r.get(code_col) or "").strip() if code_col else ""
             desc_v = str(r.get(desc_col) or "").strip() if desc_col else ""
             brand_v = str(r.get(brand_col) or "").strip() if brand_col else ""
+            date_v = str(r.get(date_col) or "").strip() if date_col else ""
+            counted_v = str(r.get(counted_col) or "").strip() if counted_col else ""
             for v_name in ("nan", "none", "null"):
                 if sku_v.lower() == v_name:
                     sku_v = ""
@@ -273,6 +296,10 @@ class InventoryOCRService:
                     desc_v = ""
                 if brand_v.lower() == v_name:
                     brand_v = ""
+                if date_v.lower() == v_name:
+                    date_v = ""
+                if counted_v.lower() == v_name:
+                    counted_v = ""
 
             if not (sku_v or code_v or desc_v):
                 continue
@@ -281,10 +308,8 @@ class InventoryOCRService:
                 wv = str(r.get(wh_col) or "").strip()
                 if wv and wv.lower() not in ("nan", "none"):
                     detected_wh = wv
-            if not detected_date and date_col:
-                dv = str(r.get(date_col) or "").strip()
-                if dv and dv.lower() not in ("nan", "none"):
-                    detected_date = dv
+            if not detected_date and date_v:
+                detected_date = date_v
 
             raw_parts = [p for p in (brand_v, sku_v, code_v, desc_v) if p]
             items.append({
@@ -294,6 +319,8 @@ class InventoryOCRService:
                 "brand": brand_v,
                 "product_name": desc_v or (f"{brand_v} {code_v}".strip() if brand_v and code_v else None),
                 "quantity": _safe_int_qty(r.get(qty_col)),
+                "row_date": date_v or None,
+                "counted_by": counted_v or None,
                 "confidence": "high",
                 "notes": None,
             })
@@ -523,6 +550,8 @@ class InventoryOCRService:
                 "extracted_sku": detected_sku,
                 "product_name": prod_name or "",
                 "quantity": qty,
+                "row_date": raw.get("row_date"),
+                "counted_by": raw.get("counted_by"),
                 "matched_sku": match_entry["sku"] if match_entry else None,
                 "matched_product_id": match_entry["id"] if match_entry else None,
                 "matched_product_name": match_entry["name"] if match_entry else None,
@@ -534,9 +563,50 @@ class InventoryOCRService:
                 "has_duplicate": False,
             })
 
+        # Deduplicate repeated SKUs so the latest-date (or latest-row) entry wins (Z only, never Y+Z or Y-Z)
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        ordered_keys: List[str] = []
         for row in matched_rows:
-            if row["matched_sku"] and sku_occurrences.get(_norm_sku(row["matched_sku"]), 0) > 1:
-                row["has_duplicate"] = True
+            if row["matched_sku"]:
+                gkey = f"MATCH::{_norm_sku(row['matched_sku'])}"
+            elif row["extracted_sku"]:
+                gkey = f"RAW::{_norm_sku(row['extracted_sku'])}"
+            else:
+                gkey = f"IDX::{row['row_index']}"
+            if gkey not in grouped:
+                grouped[gkey] = []
+                ordered_keys.append(gkey)
+            grouped[gkey].append(row)
+
+        deduped_rows: List[Dict[str, Any]] = []
+        superseded_count = 0
+        for gkey in ordered_keys:
+            entries = grouped[gkey]
+            if len(entries) == 1:
+                deduped_rows.append(entries[0])
+                continue
+
+            def _sort_key(item):
+                dt = _parse_row_date(item.get("row_date"))
+                return (dt or datetime.min, item.get("row_index") or 0)
+
+            winner = max(entries, key=_sort_key)
+            superseded = [e for e in entries if e["row_index"] != winner["row_index"]]
+            superseded_count += len(superseded)
+
+            win_meta_parts = [p for p in (winner.get("row_date"), winner.get("counted_by"), f"row #{winner['row_index']}") if p]
+            sup_parts = []
+            for e in superseded:
+                e_meta = ", ".join(p for p in (e.get("row_date"), f"row #{e['row_index']}") if p)
+                sup_parts.append(f"{e.get('quantity')} ({e_meta})")
+            sup_desc = ", ".join(sup_parts)
+            reason = f"Latest count: {winner.get('quantity')} ({', '.join(win_meta_parts)}) — replaced earlier: {sup_desc}"
+            existing_note = (winner.get("notes") or "").strip()
+            winner["notes"] = f"{reason} · {existing_note}" if existing_note else reason
+            winner["has_duplicate"] = False
+            deduped_rows.append(winner)
+
+        matched_rows = deduped_rows
 
         matched_count = sum(1 for r in matched_rows if r["status"] == "MATCHED")
         unmatched_count = sum(1 for r in matched_rows if r["status"] == "UNMATCHED")
@@ -554,6 +624,7 @@ class InventoryOCRService:
                 "unmatched_count": unmatched_count,
                 "invalid_qty_count": invalid_qty_count,
                 "duplicate_count": duplicate_count,
+                "superseded_count": superseded_count,
             },
             "items": matched_rows,
             "warehouses": wh_list,
