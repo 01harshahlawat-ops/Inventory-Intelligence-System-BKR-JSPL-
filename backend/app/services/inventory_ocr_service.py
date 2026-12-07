@@ -148,6 +148,7 @@ class InventoryOCRService:
             "contents": [{"parts": [{"text": prompt}] + parts}],
             "generationConfig": {
                 "temperature": 0.1,
+                "maxOutputTokens": 65536,
                 "responseMimeType": "application/json",
             },
         }
@@ -221,6 +222,8 @@ class InventoryOCRService:
                 "id": p.id,
                 "sku": p.sku,
                 "name": p.name,
+                "brand": p.brand or "",
+                "barcode": p.barcode or "",
                 "stock_by_warehouse": stock_by_product.get(p.id, {}),
             }
             catalog.append(entry)
@@ -229,18 +232,95 @@ class InventoryOCRService:
         return wh_list, sku_map, catalog
 
     @staticmethod
+    def _parse_structured_table(rows: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        if not rows:
+            return [], {}
+        fieldnames = list(rows[0].keys())
+        col_map = {str(c).lower().strip(): c for c in fieldnames if c is not None}
+
+        def find_col(names):
+            for n in names:
+                if n in col_map:
+                    return col_map[n]
+            return None
+
+        sku_col = find_col(("sku", "item sku", "product sku", "seller sku", "item_sku"))
+        code_col = find_col(("item code", "item_code", "part no", "part code", "model", "code", "article", "product code"))
+        desc_col = find_col(("item name", "product name", "description", "title", "item description", "product"))
+        brand_col = find_col(("brand", "make", "company"))
+        qty_col = find_col(("quantity", "qty", "stock", "count", "current_qty", "closing stock", "opening stock"))
+        wh_col = find_col(("godown", "warehouse", "location", "fc"))
+        date_col = find_col(("date", "counted date"))
+
+        if not qty_col or not (sku_col or code_col or desc_col):
+            return [], {}
+
+        items: List[Dict[str, Any]] = []
+        detected_wh = None
+        detected_date = None
+
+        for r in rows:
+            sku_v = str(r.get(sku_col) or "").strip() if sku_col else ""
+            code_v = str(r.get(code_col) or "").strip() if code_col else ""
+            desc_v = str(r.get(desc_col) or "").strip() if desc_col else ""
+            brand_v = str(r.get(brand_col) or "").strip() if brand_col else ""
+            for v_name in ("nan", "none", "null"):
+                if sku_v.lower() == v_name:
+                    sku_v = ""
+                if code_v.lower() == v_name:
+                    code_v = ""
+                if desc_v.lower() == v_name:
+                    desc_v = ""
+                if brand_v.lower() == v_name:
+                    brand_v = ""
+
+            if not (sku_v or code_v or desc_v):
+                continue
+
+            if not detected_wh and wh_col:
+                wv = str(r.get(wh_col) or "").strip()
+                if wv and wv.lower() not in ("nan", "none"):
+                    detected_wh = wv
+            if not detected_date and date_col:
+                dv = str(r.get(date_col) or "").strip()
+                if dv and dv.lower() not in ("nan", "none"):
+                    detected_date = dv
+
+            raw_parts = [p for p in (brand_v, sku_v, code_v, desc_v) if p]
+            items.append({
+                "raw_text": " | ".join(raw_parts),
+                "extracted_sku": sku_v or code_v,
+                "item_code": code_v,
+                "brand": brand_v,
+                "product_name": desc_v or (f"{brand_v} {code_v}".strip() if brand_v and code_v else None),
+                "quantity": _safe_int_qty(r.get(qty_col)),
+                "confidence": "high",
+                "notes": None,
+            })
+
+        meta = {}
+        if detected_wh:
+            meta["detected_warehouse"] = detected_wh
+        if detected_date:
+            meta["detected_date"] = detected_date
+        return items, meta
+
+    @staticmethod
     def _match_item_strict(
         extracted_sku: Optional[str],
         raw_text: Optional[str],
         product_name: Optional[str],
         sku_map: Dict[str, Dict[str, Any]],
         catalog: List[Dict[str, Any]],
+        item_code: Optional[str] = None,
+        brand: Optional[str] = None,
     ) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, str]]]:
         """
         Strict SKU variant isolation (AGENTS.md):
         1. Exact normalized SKU match from extracted_sku.
         2. Regex SKU pattern match from raw_text / product_name against exact catalog SKUs.
-        3. Never silently collapse `-1` variant into base SKU. Provide manual suggestions instead.
+        3. Unique Item Code / Part Number lookup scoped by Brand when SKU column is absent/empty.
+        4. Never silently collapse `-1` variant into base SKU. Provide manual suggestions instead.
         """
         candidates: List[str] = []
         if extracted_sku:
@@ -258,10 +338,43 @@ class InventoryOCRService:
             if cand in sku_map:
                 return sku_map[cand], cand, []
 
-        # Build helpful manual suggestions without auto-selecting across variants
-        suggestions: List[Dict[str, str]] = []
+        # Part / Item-Code match (e.g. BRAND=GARDENA, ITEM CODE=18301 -> LG0735)
+        code_str = (item_code or "").strip()
+        if not code_str and extracted_sku and re.fullmatch(r"\d{2,8}", str(extracted_sku).strip()):
+            code_str = str(extracted_sku).strip()
+
+        part_matches: List[Dict[str, Any]] = []
+        if code_str:
+            part_pat = re.compile(rf"(?<!\d)0*{re.escape(code_str)}(?:-\d+)?(?!\d)", re.IGNORECASE)
+            brand_up = (brand or "").strip().upper()
+            for entry in catalog:
+                bc = (entry.get("barcode") or "").strip()
+                pname = entry.get("name") or ""
+                # Strip leading SKU prefix from product name so SKU digits don't collide with part codes
+                pname_body = re.sub(r"^[A-Za-z]{2}\d+[0-9A-Za-z\-]*\s+", "", pname)
+                if bc == code_str or part_pat.search(pname_body):
+                    if brand_up:
+                        ebrand = (entry.get("brand") or "").upper()
+                        ename_up = pname.upper()
+                        if brand_up not in ebrand and brand_up not in ename_up:
+                            continue
+                    part_matches.append(entry)
+
+            non_mrg = [m for m in part_matches if "-MRG-" not in (m.get("sku") or "").upper()]
+            if non_mrg:
+                part_matches = non_mrg
+
+            if len(part_matches) == 1:
+                return part_matches[0], code_str, []
+
+        # Build helpful manual suggestions without auto-selecting across variants or ambiguous codes
+        suggestions: List[Dict[str, Any]] = []
         seen_skus = set()
-        search_tokens = set(re.findall(r"[A-Za-z0-9]{2,}", f"{extracted_sku or ''} {product_name or ''} {raw_text or ''}".upper()))
+        for pm in part_matches[:5]:
+            seen_skus.add(pm["sku"])
+            suggestions.append({"sku": pm["sku"], "name": pm["name"], "_score": 100})
+
+        search_tokens = set(re.findall(r"[A-Za-z0-9]{2,}", f"{extracted_sku or ''} {code_str} {product_name or ''} {raw_text or ''}".upper()))
         for entry in catalog:
             c_norm = _norm_sku(entry["sku"])
             name_upper = (entry["name"] or "").upper()
@@ -272,7 +385,7 @@ class InventoryOCRService:
             for tok in search_tokens:
                 if tok in c_norm:
                     score += 3
-                elif len(tok) >= 4 and tok in name_upper:
+                elif len(tok) >= 3 and tok in name_upper:
                     score += 1
             if score > 0 and entry["sku"] not in seen_skus:
                 seen_skus.add(entry["sku"])
@@ -280,7 +393,7 @@ class InventoryOCRService:
 
         suggestions.sort(key=lambda x: x["_score"], reverse=True)
         clean_suggestions = [{"sku": s["sku"], "name": s["name"]} for s in suggestions[:5]]
-        detected_sku = candidates[0] if candidates else (extracted_sku or "")
+        detected_sku = candidates[0] if candidates else (code_str or extracted_sku or "")
         return None, detected_sku, clean_suggestions
 
     @staticmethod
@@ -306,49 +419,27 @@ class InventoryOCRService:
 
         if ext == ".csv" and not (user_hint and user_hint.strip()):
             try:
-                decoded = file_bytes.decode("utf-8", errors="replace")
+                decoded = file_bytes.decode("utf-8-sig", errors="replace")
                 reader = csv.DictReader(io.StringIO(decoded))
-                fieldnames = reader.fieldnames or []
-                sku_col = next((c for c in fieldnames if str(c).lower().strip() in ("sku", "item code", "product", "item_code", "item sku")), None)
-                qty_col = next((c for c in fieldnames if str(c).lower().strip() in ("quantity", "qty", "stock", "count", "current_qty")), None)
-                if sku_col and qty_col:
-                    parsed = [{"sku": r.get(sku_col), "quantity": r.get(qty_col)} for r in reader if str(r.get(sku_col) or "").strip()]
-                    if parsed:
-                        source_method = "structured_spreadsheet"
-                        for r in parsed:
-                            raw_items.append({
-                                "raw_text": str(r.get("sku") or ""),
-                                "extracted_sku": str(r.get("sku") or "").strip(),
-                                "product_name": None,
-                                "quantity": _safe_int_qty(r.get("quantity")),
-                                "confidence": "high",
-                                "notes": None,
-                            })
+                parsed_items, meta_clues = InventoryOCRService._parse_structured_table(list(reader))
+                if parsed_items:
+                    source_method = "structured_spreadsheet"
+                    raw_items = parsed_items
+                    doc_meta.update(meta_clues)
             except Exception as exc:
-                logger.info("Structured CSV parse fallback to Gemini OCR for %s: %s", filename, exc)
+                logger.info("Structured CSV parse fallback to document scanner for %s: %s", filename, exc)
                 raw_items = []
         elif ext in (".xlsx", ".xls") and not (user_hint and user_hint.strip()):
-            # Try clean structured spreadsheet parse first (no API call needed for standard sheets)
             try:
-                import tempfile
-                from app.services.inventory_adapter import InventoryAdapter
-                with tempfile.NamedTemporaryFile(suffix=ext, delete=True) as tmp:
-                    tmp.write(file_bytes)
-                    tmp.flush()
-                    parsed = InventoryAdapter.parse_inventory_file(tmp.name)
-                if parsed:
+                import pandas as pd
+                df = pd.read_excel(io.BytesIO(file_bytes), dtype=str)
+                parsed_items, meta_clues = InventoryOCRService._parse_structured_table(df.to_dict("records"))
+                if parsed_items:
                     source_method = "structured_spreadsheet"
-                    for r in parsed:
-                        raw_items.append({
-                            "raw_text": str(r.get("sku") or ""),
-                            "extracted_sku": str(r.get("sku") or "").strip(),
-                            "product_name": None,
-                            "quantity": _safe_int_qty(r.get("quantity")),
-                            "confidence": "high",
-                            "notes": None,
-                        })
+                    raw_items = parsed_items
+                    doc_meta.update(meta_clues)
             except Exception as exc:
-                logger.info("Structured parse fallback to Gemini OCR for %s: %s", filename, exc)
+                logger.info("Structured Excel parse fallback to document scanner for %s: %s", filename, exc)
                 raw_items = []
 
         if not raw_items:
@@ -408,7 +499,13 @@ class InventoryOCRService:
             qty = _safe_int_qty(raw.get("quantity"))
 
             match_entry, detected_sku, suggestions = InventoryOCRService._match_item_strict(
-                ext_sku, raw_txt, prod_name, sku_map, catalog
+                ext_sku,
+                raw_txt,
+                prod_name,
+                sku_map,
+                catalog,
+                item_code=raw.get("item_code"),
+                brand=raw.get("brand"),
             )
             if match_entry:
                 norm_m = _norm_sku(match_entry["sku"])
