@@ -19,6 +19,7 @@ const ISSUE_LABELS = {
 };
 
 const HalteReconciliationPage = () => {
+  const [activeTab, setActiveTab] = useState('sales');
   const [dateFrom, setDateFrom] = useState(daysAgoIso(30));
   const [dateTo, setDateTo] = useState(todayIso());
   const [channel, setChannel] = useState('ALL');
@@ -56,6 +57,38 @@ const HalteReconciliationPage = () => {
     },
     onError: (err) => {
       addNotification(err.response?.data?.detail || 'Failed to import missing Amazon orders', 'error');
+    },
+  });
+
+  const {
+    data: stockData,
+    isLoading: stockLoading,
+    isFetching: stockFetching,
+    refetch: refetchStock,
+  } = useQuery({
+    queryKey: ['halteStockAudit'],
+    queryFn: async () => {
+      const res = await api.get('/api/halte-reconciliation/stock-audit', { params: { cached: false } });
+      return res.data;
+    },
+    enabled: activeTab === 'stock',
+  });
+
+  const alignStockMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post('/api/halte-reconciliation/stock-align');
+      return res.data;
+    },
+    onSuccess: (res) => {
+      addNotification(
+        `Aligned ${res.updated_count + res.inserted_count} JSPL warehouse stock records with HalteDB (Ref: ${res.reference_id}).`,
+        'success'
+      );
+      queryClient.invalidateQueries({ queryKey: ['halteStockAudit'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+    },
+    onError: (err) => {
+      addNotification(err.response?.data?.detail || 'Failed to align stock with HalteDB', 'error');
     },
   });
 
@@ -153,6 +186,122 @@ const HalteReconciliationPage = () => {
         </div>
       </div>
 
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', borderBottom: '1px solid #e2e8f0', paddingBottom: '10px' }}>
+        <button
+          onClick={() => setActiveTab('sales')}
+          style={{
+            padding: '8px 16px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 600,
+            background: activeTab === 'sales' ? '#0f172a' : '#f1f5f9',
+            color: activeTab === 'sales' ? '#ffffff' : '#334155',
+          }}
+        >
+          Missing Sales Audit
+        </button>
+        <button
+          onClick={() => setActiveTab('stock')}
+          style={{
+            padding: '8px 16px', borderRadius: '8px', border: 'none', cursor: 'pointer', fontWeight: 600,
+            background: activeTab === 'stock' ? '#0f172a' : '#f1f5f9',
+            color: activeTab === 'stock' ? '#ffffff' : '#334155',
+          }}
+        >
+          Warehouse Stock Cross-Check (Evening 8 PM)
+        </button>
+      </div>
+
+      {activeTab === 'stock' ? (
+        <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
+            <div style={{ fontSize: '13px', color: '#475569' }}>
+              Cross-checks all JSPL warehouses against HalteDB daily at 8:00 PM IST.
+              {stockData?.checked_at && ` Last checked: ${formatDate(stockData.checked_at)}`}
+            </div>
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                onClick={() => refetchStock()}
+                disabled={stockFetching}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '6px',
+                  padding: '8px 14px', borderRadius: '8px', border: '1px solid #cbd5e1',
+                  background: '#ffffff', color: '#1e293b', fontWeight: 600, cursor: 'pointer',
+                }}
+              >
+                <FiRefreshCw /> {stockFetching ? 'Checking...' : 'Cross-Check Stock Now'}
+              </button>
+              <button
+                onClick={() => alignStockMutation.mutate()}
+                disabled={alignStockMutation.isPending || !(stockData?.mismatch_count > 0)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '6px',
+                  padding: '8px 16px', borderRadius: '8px', border: 'none',
+                  background: stockData?.mismatch_count > 0 ? '#2563eb' : '#94a3b8',
+                  color: '#ffffff', fontWeight: 600,
+                  cursor: stockData?.mismatch_count > 0 ? 'pointer' : 'not-allowed',
+                }}
+              >
+                <FiUploadCloud />
+                {alignStockMutation.isPending ? 'Aligning...' : `Align Stock with HalteDB (${stockData?.mismatch_count ?? 0})`}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ fontSize: '12px', color: '#64748b' }}>Warehouses Checked</div>
+              <div style={{ fontSize: '24px', fontWeight: 700, color: '#0f172a', marginTop: '4px' }}>{stockData?.warehouses_checked ?? '-'}</div>
+            </div>
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ fontSize: '12px', color: '#64748b' }}>Total ERP Stock</div>
+              <div style={{ fontSize: '24px', fontWeight: 700, color: '#0f172a', marginTop: '4px' }}>{stockData?.total_erp_qty ?? '-'}</div>
+            </div>
+            <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ fontSize: '12px', color: '#64748b' }}>Total HalteDB Stock</div>
+              <div style={{ fontSize: '24px', fontWeight: 700, color: '#0f172a', marginTop: '4px' }}>{stockData?.total_halte_qty ?? '-'}</div>
+            </div>
+            <div style={{ background: (stockData?.mismatch_count || 0) > 0 ? '#fef2f2' : '#ecfdf5', border: `1px solid ${(stockData?.mismatch_count || 0) > 0 ? '#fecaca' : '#a7f3d0'}`, borderRadius: '10px', padding: '14px' }}>
+              <div style={{ fontSize: '12px', color: (stockData?.mismatch_count || 0) > 0 ? '#b91c1c' : '#047857' }}>Mismatched SKU/WH Cells</div>
+              <div style={{ fontSize: '24px', fontWeight: 700, color: (stockData?.mismatch_count || 0) > 0 ? '#dc2626' : '#059669', marginTop: '4px' }}>{stockData?.mismatch_count ?? '-'}</div>
+            </div>
+            <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ fontSize: '12px', color: '#b45309' }}>Unmatched HalteDB SKUs</div>
+              <div style={{ fontSize: '24px', fontWeight: 700, color: '#d97706', marginTop: '4px' }}>{stockData?.unmatched_positive_skus_count ?? '-'}</div>
+            </div>
+          </div>
+
+          <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', overflowX: 'auto', marginBottom: '20px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', color: '#475569' }}>
+                  <th style={{ padding: '12px' }}>Warehouse</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>Matched SKUs</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>ERP Qty</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>HalteDB Qty</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>Difference</th>
+                  <th style={{ padding: '12px', textAlign: 'right' }}>Mismatched SKUs</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stockLoading ? (
+                  <tr><td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: '#64748b' }}>Comparing warehouse stock with HalteDB...</td></tr>
+                ) : (stockData?.warehouse_summary || []).map((w) => {
+                  const diff = (w.halte_qty || 0) - (w.erp_qty || 0);
+                  return (
+                    <tr key={w.warehouse_id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '10px 12px', fontWeight: 600 }}>{w.warehouse_code} — {w.warehouse_name}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right' }}>{w.matched_skus}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right' }}>{w.erp_qty}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right' }}>{w.halte_qty}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', color: diff === 0 ? '#059669' : '#dc2626', fontWeight: 600 }}>{diff > 0 ? `+${diff}` : diff}</td>
+                      <td style={{ padding: '10px 12px', textAlign: 'right', fontWeight: 600, color: w.mismatched_skus > 0 ? '#dc2626' : '#059669' }}>{w.mismatched_skus}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* KPI Summary Cards */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px', marginBottom: '20px' }}>
         <div style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
@@ -298,6 +447,8 @@ const HalteReconciliationPage = () => {
           </tbody>
         </table>
       </div>
+        </>
+      )}
     </div>
   );
 };
