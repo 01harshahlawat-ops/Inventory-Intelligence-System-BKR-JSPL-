@@ -548,6 +548,8 @@ class InventoryOCRService:
                 "row_index": idx,
                 "raw_text": raw_txt or ext_sku or prod_name or "",
                 "extracted_sku": detected_sku,
+                "item_code": raw.get("item_code"),
+                "brand": raw.get("brand"),
                 "product_name": prod_name or "",
                 "quantity": qty,
                 "row_date": raw.get("row_date"),

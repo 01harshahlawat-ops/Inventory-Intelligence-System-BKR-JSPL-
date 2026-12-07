@@ -1,10 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Modal } from '../../../components/Modal/Modal';
 import { ConfirmationDialog } from '../../../components/Modal/ConfirmationDialog';
 import Button from '../../../components/forms/Button';
 import { useOcrPreviewInventory, useOcrConfirmInventory } from '../../../hooks/useInventory';
 import { ROUTES } from '../../../constants/routes';
-import { FiUploadCloud, FiAlertCircle, FiCheckCircle, FiArrowLeft, FiClock } from 'react-icons/fi';
+import { useNotificationStore } from '../../../stores/notificationStore';
+import useCompanyStore from '../../../stores/useCompanyStore';
+import api from '../../../services/api';
+import { FiUploadCloud, FiAlertCircle, FiCheckCircle, FiArrowLeft, FiClock, FiPlus } from 'react-icons/fi';
 import styles from './UploadModal.module.css';
 
 const ACCEPTED_TYPES =
@@ -18,10 +23,15 @@ export const SmartInventoryUploader = ({
   inputId = 'inventory-bot-file-upload',
 }) => {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const companyId = useCompanyStore((state) => state.companyId);
+  const { addNotification } = useNotificationStore.getState();
+
   const [file, setFile] = useState(null);
   const [userHint, setUserHint] = useState('');
   const [previewData, setPreviewData] = useState(null);
   const [rows, setRows] = useState([]);
+  const [extraCatalog, setExtraCatalog] = useState([]);
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [uploadType, setUploadType] = useState('ADD');
   const [referenceId, setReferenceId] = useState('');
@@ -29,9 +39,66 @@ export const SmartInventoryUploader = ({
   const [mergeDuplicates, setMergeDuplicates] = useState(true);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
   const [completedResult, setCompletedResult] = useState(null);
+  const [createModalRowIdx, setCreateModalRowIdx] = useState(null);
+  const [newProdForm, setNewProdForm] = useState({
+    sku: '',
+    name: '',
+    brand: '',
+    barcode: '',
+    hsn: '',
+    item_rate: '0',
+    default_gst_rate: '18',
+    unit: 'PIECE',
+  });
 
   const previewMutation = useOcrPreviewInventory();
   const confirmMutation = useOcrConfirmInventory();
+
+  const createProductMutation = useMutation({
+    mutationFn: async (payload) => {
+      const response = await api.post('/api/products/', payload);
+      return response.data;
+    },
+    onSuccess: (created) => {
+      const newEntry = {
+        id: created.id,
+        sku: created.sku,
+        name: created.name,
+        stock_by_warehouse: {},
+      };
+      setExtraCatalog((prev) => [...prev, newEntry]);
+      setRows((prev) => {
+        const targetRow = createModalRowIdx !== null ? prev[createModalRowIdx] : null;
+        const targetExt = (targetRow?.extracted_sku || '').trim().toUpperCase();
+        return prev.map((r, i) => {
+          const sameUnmatched =
+            !r.selectedSku && targetExt && (r.extracted_sku || '').trim().toUpperCase() === targetExt;
+          if (i !== createModalRowIdx && !sameUnmatched) return r;
+          const q = Number(r.editedQty);
+          return {
+            ...r,
+            selectedSku: created.sku,
+            matched_sku: created.sku,
+            matched_product_id: created.id,
+            matched_product_name: created.name,
+            stock_by_warehouse: {},
+            included: r.editedQty !== '' && !Number.isNaN(q) && q >= 0,
+          };
+        });
+      });
+      queryClient.invalidateQueries({ queryKey: ['products', companyId] });
+      addNotification({
+        type: 'success',
+        title: 'Product Created',
+        message: `Created ${created.sku} — ${created.name} and linked to upload.`,
+      });
+      setCreateModalRowIdx(null);
+    },
+    onError: (err) => {
+      const detail = err?.response?.data?.detail || err.message || 'Failed to create product';
+      addNotification({ type: 'error', title: 'Create Product Failed', message: String(detail) });
+    },
+  });
 
   const availableWarehouses = useMemo(() => {
     const fromPreview = previewData?.warehouses;
@@ -39,8 +106,9 @@ export const SmartInventoryUploader = ({
   }, [previewData, warehouses]);
 
   const productCatalog = useMemo(() => {
-    return Array.isArray(previewData?.products_catalog) ? previewData.products_catalog : [];
-  }, [previewData]);
+    const base = Array.isArray(previewData?.products_catalog) ? previewData.products_catalog : [];
+    return [...extraCatalog, ...base];
+  }, [previewData, extraCatalog]);
 
   const productBySku = useMemo(() => {
     const map = new Map();
@@ -55,6 +123,8 @@ export const SmartInventoryUploader = ({
     setUserHint('');
     setPreviewData(null);
     setRows([]);
+    setExtraCatalog([]);
+    setCreateModalRowIdx(null);
     setSelectedWarehouseId('');
     setUploadType('ADD');
     setReferenceId('');
@@ -216,6 +286,44 @@ export const SmartInventoryUploader = ({
     else if (uploadType === 'REPLACE') next = q;
     else if (uploadType === 'DEDUCT') next = cur - q;
     return { current: cur, next };
+  };
+
+  const openCreateProductModal = (idx, row) => {
+    const extSku = (row.extracted_sku || '').trim().toUpperCase();
+    const looksLikeSku = /^[A-Z]{2}\d{4}/.test(extSku);
+    const defaultName =
+      row.product_name && row.product_name.trim()
+        ? row.product_name.trim()
+        : [row.brand, row.item_code || row.extracted_sku].filter(Boolean).join(' ') || extSku;
+    setNewProdForm({
+      sku: looksLikeSku ? extSku : '',
+      name: defaultName,
+      brand: row.brand || '',
+      barcode: row.item_code || (!looksLikeSku ? row.extracted_sku || '' : ''),
+      hsn: '',
+      item_rate: '0',
+      default_gst_rate: '18',
+      unit: 'PIECE',
+    });
+    setCreateModalRowIdx(idx);
+  };
+
+  const handleCreateProductSubmit = (e) => {
+    e.preventDefault();
+    const skuClean = newProdForm.sku.trim().toUpperCase();
+    const nameClean = newProdForm.name.trim();
+    if (!skuClean || !nameClean) return;
+    createProductMutation.mutate({
+      sku: skuClean,
+      name: nameClean,
+      brand: newProdForm.brand.trim() || null,
+      barcode: newProdForm.barcode.trim() || null,
+      hsn: newProdForm.hsn.trim() || null,
+      item_rate: Number(newProdForm.item_rate) || 0,
+      default_gst_rate: newProdForm.default_gst_rate !== '' ? Number(newProdForm.default_gst_rate) : null,
+      unit: newProdForm.unit.trim() || 'PIECE',
+      status: 'Active',
+    });
   };
 
   const selectedWarehouseObj = availableWarehouses.find((w) => String(w.id) === String(selectedWarehouseId));
@@ -433,29 +541,54 @@ export const SmartInventoryUploader = ({
                           )}
                         </td>
                         <td>
-                          <select
-                            value={row.selectedSku}
-                            onChange={(e) => updateRow(idx, { selectedSku: e.target.value })}
-                            className={styles.skuSelect}
-                          >
-                            <option value="">-- Select Product SKU --</option>
-                            {row.suggested_skus?.length > 0 && (
-                              <optgroup label="Suggested Matches">
-                                {row.suggested_skus.map((s) => (
-                                  <option key={`sug-${s.sku}`} value={s.sku}>
-                                    {s.sku} — {s.name}
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            <select
+                              value={row.selectedSku}
+                              onChange={(e) => updateRow(idx, { selectedSku: e.target.value })}
+                              className={styles.skuSelect}
+                            >
+                              <option value="">-- Select Product SKU --</option>
+                              {row.suggested_skus?.length > 0 && (
+                                <optgroup label="Suggested Matches">
+                                  {row.suggested_skus.map((s) => (
+                                    <option key={`sug-${s.sku}`} value={s.sku}>
+                                      {s.sku} — {s.name}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              )}
+                              <optgroup label="All Catalog SKUs">
+                                {productCatalog.map((p) => (
+                                  <option key={p.id} value={p.sku}>
+                                    {p.sku} — {p.name}
                                   </option>
                                 ))}
                               </optgroup>
+                            </select>
+                            {isUnmatched && (
+                              <button
+                                type="button"
+                                onClick={() => openCreateProductModal(idx, row)}
+                                title="Create new product with this SKU without leaving this page"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  whiteSpace: 'nowrap',
+                                  padding: '5px 9px',
+                                  borderRadius: '6px',
+                                  border: '1px solid #2563eb',
+                                  background: '#eff6ff',
+                                  color: '#1d4ed8',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <FiPlus /> Create
+                              </button>
                             )}
-                            <optgroup label="All Catalog SKUs">
-                              {productCatalog.map((p) => (
-                                <option key={p.id} value={p.sku}>
-                                  {p.sku} — {p.name}
-                                </option>
-                              ))}
-                            </optgroup>
-                          </select>
+                          </div>
                         </td>
                         <td>
                           <input
@@ -527,6 +660,127 @@ export const SmartInventoryUploader = ({
         confirmText="Yes, Update Stock"
         isDanger={true}
       />
+
+      <Modal
+        isOpen={createModalRowIdx !== null}
+        onClose={() => setCreateModalRowIdx(null)}
+        title="Create New Product Inline"
+        maxWidth="520px"
+      >
+        <form onSubmit={handleCreateProductSubmit} className={styles.container}>
+          <div className={styles.field}>
+            <label htmlFor="inline-prod-sku">SKU Code *</label>
+            <input
+              id="inline-prod-sku"
+              type="text"
+              required
+              value={newProdForm.sku}
+              onChange={(e) => setNewProdForm((f) => ({ ...f, sku: e.target.value }))}
+              placeholder="e.g., LG1195 or 18970"
+              className={styles.input}
+            />
+          </div>
+
+          <div className={styles.field}>
+            <label htmlFor="inline-prod-name">Product Name *</label>
+            <input
+              id="inline-prod-name"
+              type="text"
+              required
+              value={newProdForm.name}
+              onChange={(e) => setNewProdForm((f) => ({ ...f, name: e.target.value }))}
+              placeholder="e.g., GARDENA 18970 Hose Connector"
+              className={styles.input}
+            />
+          </div>
+
+          <div className={styles.options}>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-brand">Brand</label>
+              <input
+                id="inline-prod-brand"
+                type="text"
+                value={newProdForm.brand}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, brand: e.target.value }))}
+                placeholder="e.g., GARDENA"
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-barcode">Item Code / Barcode</label>
+              <input
+                id="inline-prod-barcode"
+                type="text"
+                value={newProdForm.barcode}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, barcode: e.target.value }))}
+                placeholder="Optional part/item code"
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-hsn">HSN Code</label>
+              <input
+                id="inline-prod-hsn"
+                type="text"
+                value={newProdForm.hsn}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, hsn: e.target.value }))}
+                placeholder="e.g., 84248200"
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-gst">GST Rate (%)</label>
+              <input
+                id="inline-prod-gst"
+                type="number"
+                step="0.01"
+                value={newProdForm.default_gst_rate}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, default_gst_rate: e.target.value }))}
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-rate">Item Rate</label>
+              <input
+                id="inline-prod-rate"
+                type="number"
+                step="0.01"
+                value={newProdForm.item_rate}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, item_rate: e.target.value }))}
+                className={styles.input}
+              />
+            </div>
+            <div className={styles.field}>
+              <label htmlFor="inline-prod-unit">Unit</label>
+              <input
+                id="inline-prod-unit"
+                type="text"
+                value={newProdForm.unit}
+                onChange={(e) => setNewProdForm((f) => ({ ...f, unit: e.target.value }))}
+                className={styles.input}
+              />
+            </div>
+          </div>
+
+          <div className={styles.actions}>
+            <Button
+              variant="secondary"
+              type="button"
+              onClick={() => setCreateModalRowIdx(null)}
+              disabled={createProductMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              type="submit"
+              isLoading={createProductMutation.isPending}
+            >
+              Create & Map to Upload
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </>
   );
 };
