@@ -226,6 +226,11 @@ def _orchestrate_daily_amazon_mtr_sync():
     default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
     execute_job_with_logging("Daily Amazon SP-API MTR Sync", daily_amazon_mtr_sync, company_id=default_co_id)
 
+def _orchestrate_daily_halte_stock_crosscheck():
+    from app.services.halte_inventory_sync_service import run_daily_halte_stock_crosscheck
+    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+    execute_job_with_logging("Daily Evening HalteDB Stock Cross-Check", run_daily_halte_stock_crosscheck, company_id=default_co_id)
+
 # ---------------------------------------------------------
 # Scheduler Setup
 # ---------------------------------------------------------
@@ -291,6 +296,14 @@ def start_scheduler() -> bool:
         _orchestrate_daily_amazon_mtr_sync,
         CronTrigger(hour=14, minute=0),
         id="daily_amazon_mtr_sync",
+        replace_existing=True
+    )
+
+    # Daily Evening HalteDB Warehouse Stock Cross-Check (14:30 UTC / 20:00 IST)
+    scheduler.add_job(
+        _orchestrate_daily_halte_stock_crosscheck,
+        CronTrigger(hour=14, minute=30),
+        id="daily_halte_stock_crosscheck",
         replace_existing=True
     )
 

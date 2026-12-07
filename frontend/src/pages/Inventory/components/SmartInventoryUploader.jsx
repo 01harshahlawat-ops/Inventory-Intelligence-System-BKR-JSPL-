@@ -174,6 +174,7 @@ export const SmartInventoryUploader = ({
         items: selectedRows.map((r) => ({
           sku: r.selectedSku,
           quantity: Math.round(Number(r.editedQty)),
+          notes: r.notes || undefined,
         })),
       },
       {

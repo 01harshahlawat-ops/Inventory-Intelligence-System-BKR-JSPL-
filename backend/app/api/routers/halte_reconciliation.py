@@ -9,6 +9,10 @@ from app.api.dependencies import get_current_company_id, get_current_user
 from app.models.db import get_db
 from app.models.schema import User
 from app.services.halte_reconciliation_service import HalteReconciliationService
+from app.services.halte_inventory_sync_service import (
+    HalteInventorySyncService,
+    get_latest_stock_crosscheck,
+)
 from app.utils.date_utils import parse_date_param
 
 router = APIRouter(prefix="/halte-reconciliation", tags=["HalteDB Reconciliation"])
@@ -120,3 +124,42 @@ def export_discrepancies_csv(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Export failed: {str(e)}")
+
+
+@router.get("/stock-audit")
+def get_halte_stock_audit(
+    cached: bool = Query(False, description="Return latest scheduled cross-check snapshot if available"),
+    company_id: int = Depends(get_current_company_id),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        if cached:
+            latest = get_latest_stock_crosscheck(db=db, company_id=company_id)
+            if latest:
+                return {"cached": True, **latest}
+        res = HalteInventorySyncService.compare_warehouse_stock(company_id=company_id)
+        return {"cached": False, **res}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"HalteDB stock cross-check failed: {str(e)}")
+
+
+@router.post("/stock-align")
+def align_halte_stock(
+    dry_run: bool = Query(False),
+    company_id: int = Depends(get_current_company_id),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return HalteInventorySyncService.align_warehouse_stock(
+            company_id=company_id,
+            dry_run=dry_run,
+            user_id=current_user.id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"HalteDB stock alignment failed: {str(e)}")

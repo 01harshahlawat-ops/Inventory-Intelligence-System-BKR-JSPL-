@@ -3,6 +3,7 @@ import io
 import csv
 import re
 from datetime import datetime, date
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List, Dict, Any, Tuple, Union
 from sqlalchemy.orm import Session, selectinload, joinedload
 from sqlalchemy import or_, and_, func, case
@@ -20,6 +21,36 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
 REPORTS_DIR = os.path.join(OUTPUT_DIR, "reports")
 os.makedirs(REPORTS_DIR, exist_ok=True)
+
+
+def _round_whole(val: Any) -> int:
+    """Round any numeric value to the nearest whole integer (half-up), removing decimal points."""
+    return int(Decimal(str(float(val))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _write_csv_rows_whole(writer, data_rows, amount_cols) -> None:
+    """Format every numeric/amount cell as a whole integer string with no decimal point."""
+    for r in data_rows:
+        formatted_r = list(r)
+        for idx, val in enumerate(formatted_r):
+            if val is not None and val != "":
+                if (idx + 1) in amount_cols or isinstance(val, float):
+                    try:
+                        formatted_r[idx] = str(_round_whole(val))
+                    except (ValueError, TypeError):
+                        pass
+        writer.writerow(formatted_r)
+
+
+def _format_excel_cell_whole(cell) -> None:
+    """Set Excel numeric cell value to nearest whole integer with '0' number format."""
+    if cell.value is None or cell.value == "":
+        return
+    try:
+        cell.value = _round_whole(cell.value)
+        cell.number_format = "0"
+    except (ValueError, TypeError):
+        pass
 
 REPORT_COLUMNS = [
     "SNO.",
@@ -561,20 +592,7 @@ class SeriesReportService:
             # Row 3: Column Headers
             writer.writerow(REPORT_COLUMNS)
             # Data & Subtotals & Grand Total Rows
-            for r in data_rows:
-                formatted_r = list(r)
-                for idx in range(len(formatted_r)):
-                    c_idx = idx + 1
-                    val = formatted_r[idx]
-                    if val is not None and val != "":
-                        if c_idx in amount_col_indices:
-                            try:
-                                formatted_r[idx] = f"{round(float(val), 2):.2f}"
-                            except (ValueError, TypeError):
-                                pass
-                        elif isinstance(val, float):
-                            formatted_r[idx] = f"{round(val, 2):.2f}"
-                writer.writerow(formatted_r)
+            _write_csv_rows_whole(writer, data_rows, amount_col_indices)
 
             content = output.getvalue()
             filename = f"{filename_base}.csv"
@@ -661,25 +679,9 @@ class SeriesReportService:
                     if c_idx in (12, 13, 14, 15, 16, 17, 20, 21, 22, 23, 24, 26, 36, 37, 38):
                         cell.alignment = Alignment(horizontal="right")
 
-                    # Set fixed 2 decimal places for amounts/rates, integer format for quantity
-                    if c_idx in amount_col_indices and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            cell.value = round(fval, 2)
-                            cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
-                    elif c_idx == 12 and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            if fval.is_integer():
-                                cell.value = int(fval)
-                                cell.number_format = "0"
-                            else:
-                                cell.value = round(fval, 2)
-                                cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
+                    # Set nearest whole number format (no decimal points) for amounts, rates, and quantities
+                    if c_idx in amount_col_indices or c_idx == 12:
+                        _format_excel_cell_whole(cell)
 
                     val_len = len(str(r[c_idx-1] or ''))
                     if val_len > col_widths.get(c_idx, 0):
@@ -1039,60 +1041,60 @@ class SeriesReportService:
                 if gst_rate == 0:
                     group_tax = "GST TAXFREE"
                 else:
-                    group_tax = f"GST {gst_rate:.2f}%"
+                    group_tax = f"GST {_round_whole(gst_rate)}%"
 
-                rate_unit = round(float(it.selling_price or 0.0), 2)
-                if rate_unit == 0.0 and it.taxable_amount and qty > 0:
-                    rate_unit = round(float(it.taxable_amount) / qty, 2)
-                gross_amt = round(rate_unit * qty, 2)
+                rate_unit = _round_whole(float(it.selling_price or 0.0))
+                if rate_unit == 0 and it.taxable_amount and qty > 0:
+                    rate_unit = _round_whole(float(it.taxable_amount) / qty)
+                gross_amt = round(float(it.selling_price or 0.0) * qty, 2) if float(it.selling_price or 0.0) > 0 else round(float(it.taxable_amount or 0.0), 2)
 
-                disc_amt = round(float(it.discount or 0.0), 2)
+                disc_amt = float(it.discount or 0.0)
                 cd_pct_str = ""
                 cd_val_str = ""
                 if disc_amt > 0:
-                    cd_val_str = round(disc_amt, 2)
+                    cd_val_str = _round_whole(disc_amt)
                     if gross_amt > 0:
-                        cd_pct = round((disc_amt / gross_amt) * 100.0, 2)
-                        cd_pct_str = f"{cd_pct:.2f}"
+                        cd_pct = (disc_amt / gross_amt) * 100.0
+                        cd_pct_str = str(_round_whole(cd_pct))
 
-                taxable_amt = round(max(0.0, gross_amt - disc_amt), 2) if it.taxable_amount is None else round(float(it.taxable_amount), 2)
+                taxable_amt = max(0.0, gross_amt - disc_amt) if it.taxable_amount is None else float(it.taxable_amount)
 
-                sgst = round(float(it.sgst or 0.0), 2)
-                cgst = round(float(it.cgst or 0.0), 2)
-                igst = round(float(it.igst or 0.0), 2)
+                sgst = float(it.sgst or 0.0)
+                cgst = float(it.cgst or 0.0)
+                igst = float(it.igst or 0.0)
 
                 if igst > 0:
                     tax_region = "IGST"
-                    tax_3 = f"{gst_rate:.2f}"
+                    tax_3 = str(_round_whole(gst_rate))
                 elif sgst > 0 or cgst > 0:
                     tax_region = "CGST/SGST"
                     half_rate = gst_rate / 2.0
-                    tax_3 = f"{half_rate:.2f}"
+                    tax_3 = str(_round_whole(half_rate))
                 else:
                     is_interstate = bool(sale.customer_state and sale.customer_state.lower() != "chandigarh" and sale.customer_state_code and str(sale.customer_state_code).strip() != "04")
                     if is_interstate and gst_rate > 0:
                         tax_region = "IGST"
-                        igst = round(taxable_amt * (gst_rate / 100.0), 2)
-                        tax_3 = f"{gst_rate:.2f}"
+                        igst = taxable_amt * (gst_rate / 100.0)
+                        tax_3 = str(_round_whole(gst_rate))
                     elif gst_rate > 0:
                         tax_region = "CGST/SGST"
                         half_rate = gst_rate / 2.0
-                        cgst = round(taxable_amt * (half_rate / 100.0), 2)
-                        sgst = round(taxable_amt * (half_rate / 100.0), 2)
-                        tax_3 = f"{half_rate:.2f}"
+                        cgst = taxable_amt * (half_rate / 100.0)
+                        sgst = taxable_amt * (half_rate / 100.0)
+                        tax_3 = str(_round_whole(half_rate))
                     else:
                         tax_region = "CGST/SGST"
-                        tax_3 = "0.00"
+                        tax_3 = "0"
 
                 if it.line_total is not None and float(it.line_total) >= 0:
-                    net_amt = round(float(it.line_total), 2)
+                    net_amt = float(it.line_total)
                 else:
-                    net_amt = round(taxable_amt + sgst + cgst + igst, 2)
+                    net_amt = taxable_amt + sgst + cgst + igst
 
                 pur_rate = float(prod.item_rate if prod and prod.item_rate else 0.0)
-                pur_rate_str = f"{round(pur_rate, 2):g}" if pur_rate > 0 else ""
-                rate_1_str = f"{pur_rate:.4f}" if pur_rate > 0 else ""
-                cost_amt = round(pur_rate * qty, 2) if pur_rate > 0 else ""
+                pur_rate_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
+                rate_1_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
+                cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
                 is_credit = bool(sale.customer_gstin) or sale.invoice_type == "B2B" or \
                             (sale.payment_method or "").lower() in ["credit", "unpaid", "bank transfer", "cheque", "neft", "rtgs"]
@@ -1327,8 +1329,8 @@ class SeriesReportService:
                         if (prod and prod.item_rate and float(prod.item_rate) > 0)
                         else (float(base_prod.item_rate) if (base_prod and base_prod.item_rate and float(base_prod.item_rate) > 0) else 0.0)
                     )
-                    pur_rate_str = f"{round(pur_rate, 2):g}" if pur_rate > 0 else ""
-                    rate_1_str = f"{pur_rate:.4f}" if pur_rate > 0 else ""
+                    pur_rate_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
+                    rate_1_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
 
                     cust_gstin = (alloc.customer_gstin or "").strip()
                     dest_state, _, default_b2c_party = resolve_state_info(
@@ -1353,29 +1355,29 @@ class SeriesReportService:
                     if abs(gst_rate) <= 0.005:
                         group_tax = "GST TAXFREE"
                     else:
-                        group_tax = f"GST {gst_rate:.2f}%"
+                        group_tax = f"GST {_round_whole(gst_rate)}%"
 
                     if abs(total_tax) <= 0.005:
                         sgst = 0.0
                         cgst = 0.0
                         igst = 0.0
-                        tax_3 = "0.00"
+                        tax_3 = "0"
                         tax_region = "CGST/SGST" if is_intra else "IGST"
                     elif is_intra:
                         sgst = round(total_tax / 2.0, 2)
                         cgst = round(total_tax - sgst, 2)
                         igst = 0.0
                         half_rate = gst_rate / 2.0
-                        tax_3 = f"{half_rate:.2f}"
+                        tax_3 = str(_round_whole(half_rate))
                         tax_region = "CGST/SGST"
                     else:
                         sgst = 0.0
                         cgst = 0.0
                         igst = round(total_tax, 2)
-                        tax_3 = f"{gst_rate:.2f}"
+                        tax_3 = str(_round_whole(gst_rate))
                         tax_region = "IGST"
 
-                    cost_amt = round(pur_rate * qty, 2) if pur_rate > 0 else ""
+                    cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
                     if is_in_series:
                         actual_dt = alloc.invoice_date or alloc.shipment_date or alloc.order_date or alloc.updated_at or alloc.created_at
@@ -1498,20 +1500,7 @@ class SeriesReportService:
             writer.writerow([""] * num_cols)
             writer.writerow([title_str] * num_cols)
             writer.writerow(PURCHASE_REPORT_COLUMNS)
-            for r in data_rows:
-                formatted_r = list(r)
-                for idx in range(len(formatted_r)):
-                    c_idx = idx + 1
-                    val = formatted_r[idx]
-                    if val is not None and val != "":
-                        if c_idx in purchase_amount_cols:
-                            try:
-                                formatted_r[idx] = f"{round(float(val), 2):.2f}"
-                            except (ValueError, TypeError):
-                                pass
-                        elif isinstance(val, float):
-                            formatted_r[idx] = f"{round(val, 2):.2f}"
-                writer.writerow(formatted_r)
+            _write_csv_rows_whole(writer, data_rows, purchase_amount_cols)
             content = output.getvalue()
             filename = f"{filename_base}.csv"
             media_type = "text/csv"
@@ -1580,24 +1569,8 @@ class SeriesReportService:
                     if c_idx in (10, 11, 12, 14):
                         cell.alignment = Alignment(horizontal="right")
 
-                    if c_idx in purchase_amount_cols and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            cell.value = round(fval, 2)
-                            cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
-                    elif c_idx == 10 and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            if fval.is_integer():
-                                cell.value = int(fval)
-                                cell.number_format = "0"
-                            else:
-                                cell.value = round(fval, 2)
-                                cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
+                    if c_idx in purchase_amount_cols or c_idx == 10:
+                        _format_excel_cell_whole(cell)
 
                     val_len = len(str(r[c_idx-1] or ''))
                     if val_len > col_widths.get(c_idx, 0):
@@ -1647,20 +1620,7 @@ class SeriesReportService:
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow(INVENTORY_REGISTER_COLUMNS)
-            for r in data_rows:
-                formatted_r = list(r)
-                for idx in range(len(formatted_r)):
-                    c_idx = idx + 1
-                    val = formatted_r[idx]
-                    if val is not None and val != "":
-                        if c_idx in inv_amount_cols:
-                            try:
-                                formatted_r[idx] = f"{round(float(val), 2):.2f}"
-                            except (ValueError, TypeError):
-                                pass
-                        elif isinstance(val, float):
-                            formatted_r[idx] = f"{round(val, 2):.2f}"
-                writer.writerow(formatted_r)
+            _write_csv_rows_whole(writer, data_rows, inv_amount_cols)
             content = output.getvalue()
             filename = f"{filename_base}.csv"
             media_type = "text/csv"
@@ -1721,24 +1681,8 @@ class SeriesReportService:
                     if c_idx in (6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21):
                         cell.alignment = Alignment(horizontal="right")
 
-                    if c_idx in inv_amount_cols and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            cell.value = round(fval, 2)
-                            cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
-                    elif c_idx in inv_qty_cols and cell.value is not None and cell.value != "":
-                        try:
-                            fval = float(cell.value)
-                            if fval.is_integer():
-                                cell.value = int(fval)
-                                cell.number_format = "0"
-                            else:
-                                cell.value = round(fval, 2)
-                                cell.number_format = "0.00"
-                        except (ValueError, TypeError):
-                            pass
+                    if c_idx in inv_amount_cols or c_idx in inv_qty_cols:
+                        _format_excel_cell_whole(cell)
 
                     val_len = len(str(r[c_idx-1] or ''))
                     if val_len > col_widths[c_idx]:
@@ -2030,20 +1974,7 @@ class SeriesReportService:
             writer.writerow([""] * num_cols)
             writer.writerow([title_str] * num_cols)
             writer.writerow(ACCOUNTANT_SALES_RETURN_COLUMNS)
-            for r in data_rows:
-                formatted_r = list(r)
-                for idx in range(len(formatted_r)):
-                    c_idx = idx + 1
-                    val = formatted_r[idx]
-                    if val is not None and val != "":
-                        if c_idx in sales_return_amount_cols:
-                            try:
-                                formatted_r[idx] = f"{round(float(val), 2):.2f}"
-                            except (ValueError, TypeError):
-                                pass
-                        elif isinstance(val, float):
-                            formatted_r[idx] = f"{round(val, 2):.2f}"
-                writer.writerow(formatted_r)
+            _write_csv_rows_whole(writer, data_rows, sales_return_amount_cols)
             content = output.getvalue()
             filename = f"{filename_base}.csv"
             media_type = "text/csv"
@@ -2132,24 +2063,8 @@ class SeriesReportService:
                 else:
                     cell.alignment = Alignment(horizontal="left", vertical="center")
 
-                if c_idx in sales_return_amount_cols and cell.value is not None and cell.value != "":
-                    try:
-                        fval = float(cell.value)
-                        cell.value = round(fval, 2)
-                        cell.number_format = "0.00"
-                    except (ValueError, TypeError):
-                        pass
-                elif c_idx == 14 and cell.value is not None and cell.value != "":
-                    try:
-                        fval = float(cell.value)
-                        if fval.is_integer():
-                            cell.value = int(fval)
-                            cell.number_format = "0"
-                        else:
-                            cell.value = round(fval, 2)
-                            cell.number_format = "0.00"
-                    except (ValueError, TypeError):
-                        pass
+                if c_idx in sales_return_amount_cols or c_idx == 14:
+                    _format_excel_cell_whole(cell)
 
                 val_len = len(str(r[c_idx-1] or ""))
                 if val_len > col_widths.get(c_idx, 0):
@@ -2338,13 +2253,13 @@ class SeriesReportService:
                         -abs(tax_amt),                                  # 11: TAX (RS)
                         "1",                                            # 12: LOT NUMBER
                         -abs(qty),                                      # 13: TOTAL QUANTITY
-                        round(rate_unit, 2),                            # 14: RATE/UNIT
+                        _round_whole(rate_unit),                            # 14: RATE/UNIT
                         -abs(gross_amt),                                # 15: GROSS AMOUNT
                         None,                                           # 16: CD(%)
                         None,                                           # 17: FREIGHT
                         None,                                           # 18: ADJUSTMENT
                         None,                                           # 19: ADJUST/UNIT
-                        f"{gst_rate:.2f}",                              # 20: TAX (%)
+                        str(_round_whole(gst_rate)),                    # 20: TAX (%)
                         -abs(net_amt),                                  # 21: NET AMOUNT
                         None,                                           # 22: CD VALUE
                         -abs(gross_amt),                                # 23: AMOUNT W/O TAX
@@ -2727,13 +2642,13 @@ class SeriesReportService:
                     -abs(tax_amt),                                  # 11: TAX (RS)
                     "1",                                            # 12: LOT NUMBER
                     -abs(qty),                                      # 13: TOTAL QUANTITY
-                    round(abs(rate_unit), 2),                       # 14: RATE/UNIT
+                    _round_whole(abs(rate_unit)),                       # 14: RATE/UNIT
                     -abs(gross_amt),                                # 15: GROSS AMOUNT
                     None,                                           # 16: CD(%)
                     None,                                           # 17: FREIGHT
                     None,                                           # 18: ADJUSTMENT
                     None,                                           # 19: ADJUST/UNIT
-                    f"{gst_rate:.2f}",                              # 20: TAX (%)
+                    str(_round_whole(gst_rate)),                    # 20: TAX (%)
                     -abs(net_amt),                                  # 21: NET AMOUNT
                     None,                                           # 22: CD VALUE
                     -abs(gross_amt),                                # 23: AMOUNT W/O TAX
@@ -3142,9 +3057,9 @@ class SeriesReportService:
                     credit_note_no = None
                     credit_note_date = None
 
-            cgst_rate = round(tax_rate / 2.0, 2) if (cgst_amt != 0.0) else 0.0
-            sgst_rate = round(tax_rate / 2.0, 2) if (sgst_amt != 0.0) else 0.0
-            igst_rate = tax_rate if (igst_amt != 0.0) else 0.0
+            cgst_rate = _round_whole(tax_rate / 2.0) if (cgst_amt != 0.0) else 0
+            sgst_rate = _round_whole(tax_rate / 2.0) if (sgst_amt != 0.0) else 0
+            igst_rate = _round_whole(tax_rate) if (igst_amt != 0.0) else 0
 
             # 86-column official Logic ERP MTR Row
             row = [
@@ -3273,20 +3188,7 @@ class SeriesReportService:
             output = io.StringIO()
             writer = csv.writer(output)
             writer.writerow(MTR_HEADERS)
-            for r in data_rows:
-                formatted_r = list(r)
-                for idx in range(len(formatted_r)):
-                    c_idx = idx + 1
-                    val = formatted_r[idx]
-                    if val is not None and val != "":
-                        if c_idx in mtr_amount_cols:
-                            try:
-                                formatted_r[idx] = f"{round(float(val), 2):.2f}"
-                            except (ValueError, TypeError):
-                                pass
-                        elif isinstance(val, float):
-                            formatted_r[idx] = f"{round(val, 2):.2f}"
-                writer.writerow(formatted_r)
+            _write_csv_rows_whole(writer, data_rows, mtr_amount_cols)
             content = output.getvalue()
             filename = f"{filename_base}.csv"
             media_type = "text/csv"
@@ -3317,26 +3219,10 @@ class SeriesReportService:
         for row_idx in range(2, ws.max_row + 1):
             for c_idx in range(1, len(MTR_HEADERS) + 1):
                 cell = ws.cell(row=row_idx, column=c_idx)
-                if c_idx in mtr_amount_cols and cell.value is not None and cell.value != "":
-                    try:
-                        fval = float(cell.value)
-                        cell.value = round(fval, 2)
-                        cell.number_format = "0.00"
+                if c_idx in mtr_amount_cols or c_idx == 10:
+                    if cell.value is not None and cell.value != "":
+                        _format_excel_cell_whole(cell)
                         cell.alignment = Alignment(horizontal="right")
-                    except (ValueError, TypeError):
-                        pass
-                elif c_idx == 10 and cell.value is not None and cell.value != "":
-                    try:
-                        fval = float(cell.value)
-                        if fval.is_integer():
-                            cell.value = int(fval)
-                            cell.number_format = "0"
-                        else:
-                            cell.value = round(fval, 2)
-                            cell.number_format = "0.00"
-                        cell.alignment = Alignment(horizontal="right")
-                    except (ValueError, TypeError):
-                        pass
 
         out = io.BytesIO()
         wb.save(out)
