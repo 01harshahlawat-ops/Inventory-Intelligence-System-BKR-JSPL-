@@ -283,11 +283,21 @@ def start_scheduler() -> bool:
     # Amazon Returns Sync
     register_amazon_returns_jobs(scheduler)
 
-    # Daily HalteDB Cross-Platform Sync & Missing Sales Verification (13:30 UTC / 19:00 IST)
+    # Daily HalteDB Cross-Platform Sync & Missing Sales Verification
+    # Run every 4 hours + 19:00 IST so Render dyno sleeps never skip December/daily Amazon orders
     scheduler.add_job(
         _orchestrate_daily_halte_reconciliation,
         CronTrigger(hour=13, minute=30),
         id="daily_halte_reconciliation",
+        misfire_grace_time=43200,
+        coalesce=True,
+        replace_existing=True
+    )
+    scheduler.add_job(
+        _orchestrate_daily_halte_reconciliation,
+        IntervalTrigger(hours=4),
+        id="periodic_halte_reconciliation",
+        coalesce=True,
         replace_existing=True
     )
 
@@ -296,6 +306,8 @@ def start_scheduler() -> bool:
         _orchestrate_daily_amazon_mtr_sync,
         CronTrigger(hour=14, minute=0),
         id="daily_amazon_mtr_sync",
+        misfire_grace_time=43200,
+        coalesce=True,
         replace_existing=True
     )
 
@@ -304,6 +316,8 @@ def start_scheduler() -> bool:
         _orchestrate_daily_halte_stock_crosscheck,
         CronTrigger(hour=14, minute=30),
         id="daily_halte_stock_crosscheck",
+        misfire_grace_time=43200,
+        coalesce=True,
         replace_existing=True
     )
 

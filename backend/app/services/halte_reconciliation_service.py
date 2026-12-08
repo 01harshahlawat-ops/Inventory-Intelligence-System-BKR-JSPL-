@@ -41,11 +41,29 @@ _HALTE_STATUS_MAP = {
     "PartiallyShipped": AllocationStatus.UNSHIPPED,
     "Shipping": AllocationStatus.UNSHIPPED,
     "Shipped": AllocationStatus.SHIPPED,
+    "Shipped - Delivered to Buyer": AllocationStatus.SHIPPED,
+    "Shipped - Picked Up": AllocationStatus.SHIPPED,
+    "Shipped - In Transit": AllocationStatus.SHIPPED,
+    "Shipped - Out for Delivery": AllocationStatus.SHIPPED,
     "Delivered": AllocationStatus.SHIPPED,
     "Canceled": AllocationStatus.CANCELLED,
     "Cancelled": AllocationStatus.CANCELLED,
     "InvoiceUnconfirmed": AllocationStatus.UNSHIPPED,
 }
+
+
+def _map_halte_status(raw_status: Optional[str]) -> AllocationStatus:
+    s = (raw_status or "").strip()
+    if s in _HALTE_STATUS_MAP:
+        return _HALTE_STATUS_MAP[s]
+    low = s.lower()
+    if low.startswith("shipped") or low == "delivered":
+        return AllocationStatus.SHIPPED
+    if "cancel" in low:
+        return AllocationStatus.CANCELLED
+    if "unshipped" in low or "shipping" in low or "partial" in low:
+        return AllocationStatus.UNSHIPPED
+    return AllocationStatus.PENDING
 
 
 def get_halte_db_url() -> Optional[str]:
@@ -215,7 +233,7 @@ class HalteReconciliationService:
         for h in halte_orders:
             oid = h["order_id"]
             h_status = h["order_status"]
-            mapped_expected = _HALTE_STATUS_MAP.get(h_status, AllocationStatus.PENDING)
+            mapped_expected = _map_halte_status(h_status)
             sku_summary = ", ".join(f"{it['sku']} x{it['quantity']}" for it in h["items"][:4])
             if len(h["items"]) > 4:
                 sku_summary += f" (+{len(h['items']) - 4} more)"
@@ -315,33 +333,40 @@ class HalteReconciliationService:
         )
         target_set = set(order_ids) if order_ids else None
 
-        # Resolve AFN & MFN warehouses for company
-        afn_wh = db.query(Warehouse).join(
-            WarehouseExternalMapping, Warehouse.id == WarehouseExternalMapping.warehouse_id
-        ).filter(
+        # Resolve AFN & MFN warehouses for company (prefer VSHB for AFN so VSHB invoices match VSHB warehouse reports)
+        afn_wh = db.query(Warehouse).filter(
             Warehouse.company_id == company_id,
-            WarehouseExternalMapping.amazon_network == AmazonNetworkType.AFN,
+            Warehouse.code == "VSHB",
             Warehouse.status == "ACTIVE",
         ).first()
-        mfn_wh = db.query(Warehouse).join(
-            WarehouseExternalMapping, Warehouse.id == WarehouseExternalMapping.warehouse_id
-        ).filter(
+        if not afn_wh:
+            afn_wh = db.query(Warehouse).join(
+                WarehouseExternalMapping, Warehouse.id == WarehouseExternalMapping.warehouse_id
+            ).filter(
+                Warehouse.company_id == company_id,
+                WarehouseExternalMapping.amazon_network == AmazonNetworkType.AFN,
+                Warehouse.status == "ACTIVE",
+            ).first()
+        mfn_wh = db.query(Warehouse).filter(
             Warehouse.company_id == company_id,
-            WarehouseExternalMapping.amazon_network == AmazonNetworkType.MFN,
+            Warehouse.code.in_(("IN", "BKR_CENTRAL")),
             Warehouse.status == "ACTIVE",
         ).first()
         if not mfn_wh:
-            mfn_wh = db.query(Warehouse).filter(
+            mfn_wh = db.query(Warehouse).join(
+                WarehouseExternalMapping, Warehouse.id == WarehouseExternalMapping.warehouse_id
+            ).filter(
                 Warehouse.company_id == company_id,
-                Warehouse.code.in_(("IN", "VSHB", "BKR_CENTRAL")),
+                WarehouseExternalMapping.amazon_network == AmazonNetworkType.MFN,
                 Warehouse.status == "ACTIVE",
             ).first()
         afn_wh_id = afn_wh.id if afn_wh else (mfn_wh.id if mfn_wh else None)
         mfn_wh_id = mfn_wh.id if mfn_wh else afn_wh_id
 
-        products = db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all()
+        products = db.query(Product.sku, Product.name, Product.default_gst_rate).filter(Product.company_id == company_id).all()
         known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
         name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
+        gst_by_sku = {p.sku.strip().upper(): float(p.default_gst_rate) for p in products if p.sku and p.default_gst_rate is not None}
 
         imported_orders = 0
         imported_items = 0
@@ -353,7 +378,7 @@ class HalteReconciliationService:
             if target_set is not None and oid not in target_set:
                 continue
 
-            mapped_status = _HALTE_STATUS_MAP.get(d["halte_status"], AllocationStatus.PENDING)
+            mapped_status = _map_halte_status(d["halte_status"])
             if d["issue"] == "STATUS_MISMATCH":
                 existing_rows = db.query(AmazonLiveAllocation).filter(
                     AmazonLiveAllocation.company_id == company_id,
@@ -366,12 +391,15 @@ class HalteReconciliationService:
                         er.updated_at = datetime.utcnow()
                         if mapped_status == AllocationStatus.CANCELLED:
                             er.closed = True
-                        elif mapped_status == AllocationStatus.SHIPPED and not er.invoice_number:
-                            pfx = "AFN" if er.amazon_network_at_allocation == AmazonNetworkType.AFN else "IN"
-                            inv_pfx = "VSHB" if pfx == "AFN" else "IN"
-                            er.invoice_number = HalteReconciliationService._next_amazon_invoice_number(db, company_id, inv_pfx)
+                        elif mapped_status == AllocationStatus.SHIPPED:
+                            if not er.invoice_number:
+                                pfx = "AFN" if er.amazon_network_at_allocation == AmazonNetworkType.AFN else "IN"
+                                inv_pfx = "VSHB" if pfx == "AFN" else "IN"
+                                er.invoice_number = HalteReconciliationService._next_amazon_invoice_number(db, company_id, inv_pfx)
                             if not er.invoice_date:
                                 er.invoice_date = er.order_date or datetime.utcnow()
+                            if not er.shipment_date:
+                                er.shipment_date = er.invoice_date or er.order_date or datetime.utcnow()
                         db.add(AmazonOrderEventLog(
                             allocation_id=er.id,
                             previous_status=prev,
@@ -411,9 +439,20 @@ class HalteReconciliationService:
 
                 closed = mapped_status in (AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED)
                 qty = 0 if closed else max(1, int(it["quantity"] or 1))
-                gross_amt = round(float(it["item_price"] or 0.0), 2)
-                tax_amt = round(float(it["item_tax"] or 0.0), 2)
-                net_amt = round(gross_amt + tax_amt, 2)
+                raw_price = round(float(it["item_price"] or 0.0), 2)
+                raw_tax = round(float(it["item_tax"] or 0.0), 2)
+                if raw_tax == 0.0 and raw_price > 0:
+                    gst_pct = gst_by_sku.get(norm_sku.strip().upper(), 18.0)
+                    if gst_pct > 0:
+                        gross_amt = round(raw_price / (1.0 + (gst_pct / 100.0)), 2)
+                        tax_amt = round(raw_price - gross_amt, 2)
+                        net_amt = round(raw_price, 2)
+                    else:
+                        gross_amt, tax_amt, net_amt = raw_price, 0.0, raw_price
+                else:
+                    gross_amt = raw_price
+                    tax_amt = raw_tax
+                    net_amt = round(gross_amt + tax_amt, 2)
 
                 alloc = AmazonLiveAllocation(
                     company_id=company_id,
@@ -428,6 +467,7 @@ class HalteReconciliationService:
                     order_date=p_dt,
                     invoice_number=order_inv_no,
                     invoice_date=p_dt,
+                    shipment_date=p_dt if mapped_status == AllocationStatus.SHIPPED else None,
                     gross_amount=gross_amt,
                     tax_amount=tax_amt,
                     net_amount=net_amt,
@@ -464,6 +504,7 @@ class HalteReconciliationService:
 
         seq = db.query(DocumentSequence).filter(
             DocumentSequence.company_id == company_id,
+            DocumentSequence.document_type == "SALE",
             DocumentSequence.prefix == prefix,
         ).with_for_update().first()
         if not seq:
@@ -475,7 +516,13 @@ class HalteReconciliationService:
                 ),
                 {"pat": f"^{prefix}-([0-9]+)$", "cid": company_id, "reg": f"^{prefix}-[0-9]+$"},
             ).scalar()
-            seq = DocumentSequence(company_id=company_id, prefix=prefix, last_number=int(max_row or 0))
+            seq = DocumentSequence(
+                company_id=company_id,
+                document_type="SALE",
+                fiscal_year="26-27",
+                prefix=prefix,
+                last_number=int(max_row or 0),
+            )
             db.add(seq)
             db.flush()
         seq.last_number = (seq.last_number or 0) + 1
