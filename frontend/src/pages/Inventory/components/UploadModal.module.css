@@ -292,3 +292,96 @@
   color: var(--color-neutral-500);
   margin-top: 2px;
 }
+
+.skuSearchWrap {
+  position: relative;
+  flex: 1;
+  min-width: 230px;
+}
+
+.skuSearchInputWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.skuSearchIcon {
+  position: absolute;
+  left: 8px;
+  color: var(--color-neutral-400, #9ca3af);
+  pointer-events: none;
+  font-size: 0.85rem;
+}
+
+.skuSearchInput {
+  width: 100%;
+  padding: 0.38rem 1.75rem 0.38rem 1.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm, 4px);
+  font-size: 0.82rem;
+  outline: none;
+  background: #ffffff;
+}
+
+.skuSearchInput:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+}
+
+.skuClearBtn {
+  position: absolute;
+  right: 6px;
+  background: none;
+  border: none;
+  color: var(--color-neutral-500);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.skuDropdown {
+  position: fixed;
+  background: #ffffff;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.16);
+  max-height: 260px;
+  overflow-y: auto;
+  z-index: 2000;
+}
+
+.skuDropdownGroup {
+  padding: 0.3rem 0.65rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--color-neutral-500);
+  background: var(--color-neutral-50);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.skuDropdownOption {
+  padding: 0.45rem 0.65rem;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.5);
+  font-size: 0.8rem;
+}
+
+.skuDropdownOption:hover {
+  background: rgba(37, 99, 235, 0.08);
+}
+
+.skuDropdownEmpty {
+  padding: 0.65rem;
+  font-size: 0.8rem;
+  color: var(--color-neutral-500);
+  text-align: center;
+}
+
+.tableFilterBar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '../../../components/Modal/Modal';
@@ -9,11 +9,165 @@ import { ROUTES } from '../../../constants/routes';
 import { useNotificationStore } from '../../../stores/notificationStore';
 import useCompanyStore from '../../../stores/useCompanyStore';
 import api from '../../../services/api';
-import { FiUploadCloud, FiAlertCircle, FiCheckCircle, FiArrowLeft, FiClock, FiPlus } from 'react-icons/fi';
+import { FiUploadCloud, FiAlertCircle, FiCheckCircle, FiArrowLeft, FiClock, FiPlus, FiSearch, FiX } from 'react-icons/fi';
 import styles from './UploadModal.module.css';
 
 const ACCEPTED_TYPES =
   '.csv, .xlsx, .xls, .pdf, .png, .jpg, .jpeg, .webp, .gif, .bmp, .tif, .tiff, application/pdf, text/csv, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/vnd.ms-excel, image/*';
+
+const SkuSearchSelect = ({ value, selectedLabel, suggestions = [], catalog = [], onChange }) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 320 });
+  const wrapRef = useRef(null);
+  const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const updatePosition = () => {
+      if (!inputRef.current) return;
+      const rect = inputRef.current.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const top = spaceBelow < 220 ? Math.max(8, rect.top - 264) : rect.bottom + 4;
+      setCoords({ top, left: rect.left, width: Math.max(rect.width, 320) });
+    };
+    updatePosition();
+    const handleOutside = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setOpen(false);
+      }
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return catalog.slice(0, 50);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const out = [];
+    for (let i = 0; i < catalog.length && out.length < 50; i += 1) {
+      const p = catalog[i];
+      const hay = `${p.sku || ''} ${p.name || ''} ${p.brand || ''} ${p.barcode || ''}`.toLowerCase();
+      if (tokens.every((t) => hay.includes(t))) {
+        out.push(p);
+      }
+    }
+    return out;
+  }, [catalog, query]);
+
+  const filteredSuggestions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return suggestions;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return suggestions.filter((s) => {
+      const hay = `${s.sku || ''} ${s.name || ''}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }, [suggestions, query]);
+
+  const displayText = open ? query : selectedLabel || '';
+
+  return (
+    <div ref={wrapRef} className={styles.skuSearchWrap}>
+      <div className={styles.skuSearchInputWrap}>
+        <FiSearch className={styles.skuSearchIcon} />
+        <input
+          ref={inputRef}
+          type="text"
+          value={displayText}
+          placeholder="Search SKU, name, brand, code..."
+          onFocus={() => {
+            setQuery('');
+            setOpen(true);
+          }}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            if (!open) setOpen(true);
+          }}
+          className={styles.skuSearchInput}
+        />
+        {value && !open && (
+          <button
+            type="button"
+            title="Clear SKU mapping"
+            onClick={() => {
+              onChange('');
+              setQuery('');
+              setOpen(true);
+              inputRef.current?.focus();
+            }}
+            className={styles.skuClearBtn}
+          >
+            <FiX />
+          </button>
+        )}
+      </div>
+
+      {open && (
+        <div
+          className={styles.skuDropdown}
+          style={{ top: `${coords.top}px`, left: `${coords.left}px`, width: `${coords.width}px` }}
+        >
+          {filteredSuggestions.length > 0 && (
+            <>
+              <div className={styles.skuDropdownGroup}>Suggested Matches</div>
+              {filteredSuggestions.map((s) => (
+                <div
+                  key={`sug-${s.sku}`}
+                  className={styles.skuDropdownOption}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onChange(s.sku);
+                    setQuery('');
+                    setOpen(false);
+                  }}
+                >
+                  <strong>{s.sku}</strong> — {s.name}
+                </div>
+              ))}
+            </>
+          )}
+          <div className={styles.skuDropdownGroup}>
+            {query.trim() ? `Search Results (${filteredCatalog.length})` : 'Catalog Products (type to filter)'}
+          </div>
+          {filteredCatalog.length === 0 ? (
+            <div className={styles.skuDropdownEmpty}>No matching products found. Click "+ Create" to add one.</div>
+          ) : (
+            filteredCatalog.map((p) => (
+              <div
+                key={`cat-${p.id}-${p.sku}`}
+                className={styles.skuDropdownOption}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(p.sku);
+                  setQuery('');
+                  setOpen(false);
+                }}
+              >
+                <strong>{p.sku}</strong> — {p.name}
+                {(p.brand || p.barcode) && (
+                  <span className={styles.subtext}>
+                    {[p.brand, p.barcode ? `Code: ${p.barcode}` : ''].filter(Boolean).join(' · ')}
+                  </span>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const SmartInventoryUploader = ({
   warehouses = [],
@@ -39,6 +193,8 @@ export const SmartInventoryUploader = ({
   const [mergeDuplicates, setMergeDuplicates] = useState(true);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
   const [completedResult, setCompletedResult] = useState(null);
+  const [rowSearch, setRowSearch] = useState('');
+  const [rowStatusFilter, setRowStatusFilter] = useState('ALL');
   const [createModalRowIdx, setCreateModalRowIdx] = useState(null);
   const [newProdForm, setNewProdForm] = useState({
     sku: '',
@@ -124,6 +280,8 @@ export const SmartInventoryUploader = ({
     setPreviewData(null);
     setRows([]);
     setExtraCatalog([]);
+    setRowSearch('');
+    setRowStatusFilter('ALL');
     setCreateModalRowIdx(null);
     setSelectedWarehouseId('');
     setUploadType('ADD');
@@ -502,6 +660,26 @@ export const SmartInventoryUploader = ({
               </div>
             )}
 
+            <div className={styles.tableFilterBar}>
+              <input
+                type="text"
+                value={rowSearch}
+                onChange={(e) => setRowSearch(e.target.value)}
+                placeholder="Search extracted rows by SKU, item code, name, or notes..."
+                className={styles.input}
+                style={{ flex: 1, minWidth: '220px' }}
+              />
+              <select
+                value={rowStatusFilter}
+                onChange={(e) => setRowStatusFilter(e.target.value)}
+                className={styles.input}
+              >
+                <option value="ALL">All Rows ({rows.length})</option>
+                <option value="UNMATCHED">Needs SKU Mapping ({unmatchedCount})</option>
+                <option value="MATCHED">Ready / Mapped ({rows.length - unmatchedCount})</option>
+              </select>
+            </div>
+
             <div className={styles.tableWrapper}>
               <table className={styles.previewTable}>
                 <thead>
@@ -516,9 +694,20 @@ export const SmartInventoryUploader = ({
                 </thead>
                 <tbody>
                   {rows.map((row, idx) => {
+                    if (rowStatusFilter === 'UNMATCHED' && row.selectedSku) return null;
+                    if (rowStatusFilter === 'MATCHED' && !row.selectedSku) return null;
+                    if (rowSearch.trim()) {
+                      const q = rowSearch.trim().toLowerCase();
+                      const hay = `${row.raw_text || ''} ${row.extracted_sku || ''} ${row.selectedSku || ''} ${row.matched_product_name || ''} ${row.product_name || ''} ${row.notes || ''}`.toLowerCase();
+                      if (!hay.includes(q)) return null;
+                    }
                     const isUnmatched = !row.selectedSku;
                     const isDup = row.selectedSku && duplicateSelectedSkus.includes(row.selectedSku.trim().toUpperCase());
                     const { current, next } = getStockNumbers(row);
+                    const matchedProd = row.selectedSku ? productBySku.get(row.selectedSku.trim().toUpperCase()) : null;
+                    const selectedLabel = matchedProd
+                      ? `${matchedProd.sku} — ${matchedProd.name}`
+                      : row.selectedSku || '';
                     return (
                       <tr
                         key={row.row_index || idx}
@@ -542,29 +731,13 @@ export const SmartInventoryUploader = ({
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                            <select
+                            <SkuSearchSelect
                               value={row.selectedSku}
-                              onChange={(e) => updateRow(idx, { selectedSku: e.target.value })}
-                              className={styles.skuSelect}
-                            >
-                              <option value="">-- Select Product SKU --</option>
-                              {row.suggested_skus?.length > 0 && (
-                                <optgroup label="Suggested Matches">
-                                  {row.suggested_skus.map((s) => (
-                                    <option key={`sug-${s.sku}`} value={s.sku}>
-                                      {s.sku} — {s.name}
-                                    </option>
-                                  ))}
-                                </optgroup>
-                              )}
-                              <optgroup label="All Catalog SKUs">
-                                {productCatalog.map((p) => (
-                                  <option key={p.id} value={p.sku}>
-                                    {p.sku} — {p.name}
-                                  </option>
-                                ))}
-                              </optgroup>
-                            </select>
+                              selectedLabel={selectedLabel}
+                              suggestions={row.suggested_skus || []}
+                              catalog={productCatalog}
+                              onChange={(sku) => updateRow(idx, { selectedSku: sku })}
+                            />
                             {isUnmatched && (
                               <button
                                 type="button"
