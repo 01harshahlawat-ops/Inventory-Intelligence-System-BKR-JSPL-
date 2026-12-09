@@ -214,7 +214,7 @@ class DocumentNumberService:
                 DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                 DocumentSequence.prefix == prefix
             ).order_by(DocumentSequence.last_number.desc()).first()
-            floor_min = 18 if prefix == "SR" else 0
+            floor_min = 18 if prefix == "SR" else (260 if prefix == "GGSR" else 0)
             current_max = max(seq.last_number if seq else 0, last_return_num, floor_min)
             next_num = current_max + 1
             pad_len = 0 if prefix == "SR" else max(3, digits_len)
@@ -335,8 +335,20 @@ class DocumentNumberService:
                     seq.last_number = current_max + 1
                     next_num = seq.last_number
 
+            from app.models.schema import Sale
+            from sqlalchemy import or_
             db.flush()
-            return DocumentNumberService._format_sale_number(prefix, next_num, digits_len)
+            candidate = DocumentNumberService._format_sale_number(prefix, next_num, digits_len)
+            while db.query(Sale.id).filter(
+                Sale.company_id == company_id,
+                Sale.status != "Cancelled",
+                or_(Sale.invoice_number == candidate, Sale.bill_number == candidate)
+            ).first():
+                next_num += 1
+                seq.last_number = next_num
+                candidate = DocumentNumberService._format_sale_number(prefix, next_num, digits_len)
+                db.flush()
+            return candidate
 
         # Handling for DISPATCH: always base on MAX(existing dispatches, seq.last_number) + 1
         if document_type == DocumentTypeEnum.DISPATCH:
@@ -444,7 +456,7 @@ class DocumentNumberService:
             from app.models.schema import SalesReturn
             prefix = (prefix_override or "SR").strip().upper()
             last_return_num, digits_len = DocumentNumberService.get_last_return_number(db, company_id, prefix)
-            floor_min = 18 if prefix == "SR" else 0
+            floor_min = 18 if prefix == "SR" else (260 if prefix == "GGSR" else 0)
 
             seq = db.query(DocumentSequence).filter(
                 DocumentSequence.company_id == company_id,

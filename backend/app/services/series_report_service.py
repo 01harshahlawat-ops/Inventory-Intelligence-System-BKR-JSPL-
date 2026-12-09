@@ -2185,9 +2185,13 @@ class SeriesReportService:
         include_pos = returns_filter in ("all", "pos", "billing", "sr", "offline", "website")
         include_amazon = returns_filter in ("all", "amazon")
 
-        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Combined SR Series: SR-19+)
+        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Confirmed only, SR series: SR-19+)
         if include_pos:
-            pos_q = db.query(SalesReturn).filter(SalesReturn.status != "Cancelled")
+            pos_q = db.query(SalesReturn).filter(
+                SalesReturn.status == "Completed",
+                ~SalesReturn.return_type.ilike("%AMAZON%"),
+                ~SalesReturn.return_type.ilike("%GGSR%"),
+            )
             if returns_filter == "website":
                 pos_q = pos_q.filter(or_(SalesReturn.return_type.ilike("%WEBSITE%"), SalesReturn.return_type.ilike("%HALTE%")))
             elif returns_filter == "offline":
@@ -2541,27 +2545,27 @@ class SeriesReportService:
 
             all_consolidated = list(grouped_map.values())
 
-            # Assign permanent GGSR bill numbers across full timeline from 2026-10-01 starting at GGSR-261
-            new_post_oct = sorted(
+            # Assign permanent GGSR bill numbers chronologically from November 1, 2026 starting at GGSR-261
+            new_nov_onwards = sorted(
                 [
                     e for e in all_consolidated
                     if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
-                    and e["r_dt"] >= datetime(2026, 10, 1)
+                    and e["r_dt"] >= datetime(2026, 11, 1)
                 ],
                 key=lambda e: (e["r_dt"], e["sort_id"])
             )
-            pre_oct_legacy = sorted(
+            pre_nov_legacy = sorted(
                 [
                     e for e in all_consolidated
                     if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
-                    and e["r_dt"] < datetime(2026, 10, 1)
+                    and e["r_dt"] < datetime(2026, 11, 1)
                 ],
                 key=lambda e: (e["r_dt"], e["sort_id"])
             )
 
             bill_no_by_inv: Dict[Tuple[str, date], int] = {}
             ggsr_counter = 260
-            for e in new_post_oct:
+            for e in new_nov_onwards:
                 inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
                 if inv_day_key not in bill_no_by_inv:
                     ggsr_counter += 1
@@ -2569,7 +2573,7 @@ class SeriesReportService:
                 e["bill_num_int"] = bill_no_by_inv[inv_day_key]
 
             legacy_counter = 200
-            for e in pre_oct_legacy:
+            for e in pre_nov_legacy:
                 inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
                 if inv_day_key not in bill_no_by_inv:
                     legacy_counter += 1

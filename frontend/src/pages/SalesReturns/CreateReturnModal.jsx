@@ -122,11 +122,12 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
     }));
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (confirmImmediately = false) => {
     setCreating(true);
     setError('');
 
     try {
+      let createdRes = null;
       if (returnType === 'OFFLINE') {
         if (!selectedSaleId) {
           setError('Please select an invoice to return against.');
@@ -148,10 +149,9 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           return;
         }
 
-        await api.post('/api/sales-returns/draft', {
+        createdRes = await api.post('/api/sales-returns/draft', {
           sale_id: parseInt(selectedSaleId),
           return_type: 'OFFLINE',
-          return_number: nextNumber || undefined,
           return_date: returnDate ? `${returnDate}T12:00:00` : undefined,
           items: itemsToReturn
         });
@@ -185,10 +185,9 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
             return;
           }
 
-          await api.post('/api/sales-returns/draft', {
+          createdRes = await api.post('/api/sales-returns/draft', {
             halte_order_id: parseInt(selectedHalteOrder.order_id),
             return_type: 'WEBSITE',
-            return_number: nextNumber || undefined,
             return_date: returnDate ? `${returnDate}T12:00:00` : undefined,
             customer_name: selectedHalteOrder.customer_name || `Halte.in Customer (#${selectedHalteOrder.order_id})`,
             items: itemsToReturn
@@ -203,9 +202,8 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           const gst = parseFloat(amazonGstRate) || 18;
           const taxable = parseFloat((price * parseInt(amazonQty || 1)).toFixed(2));
           const taxAmt = parseFloat((taxable * (gst / 100)).toFixed(2));
-          await api.post('/api/sales-returns/draft', {
+          createdRes = await api.post('/api/sales-returns/draft', {
             return_type: 'WEBSITE',
-            return_number: nextNumber || undefined,
             return_date: returnDate ? `${returnDate}T12:00:00` : undefined,
             customer_name: `${amazonCustomerName === 'Amazon Seller Portal Customer' ? 'Halte.in Website Customer' : amazonCustomerName}${amazonOrderId ? ` - Order #${amazonOrderId}` : ''}`,
             items: [{
@@ -239,9 +237,8 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
         const taxAmt = parseFloat((taxable * (gst / 100)).toFixed(2));
         const grand = parseFloat((taxable + taxAmt).toFixed(2));
 
-        await api.post('/api/sales-returns/draft', {
+        createdRes = await api.post('/api/sales-returns/draft', {
           return_type: 'AMAZON',
-          return_number: nextNumber || undefined,
           return_date: returnDate ? `${returnDate}T12:00:00` : undefined,
           customer_name: `${amazonCustomerName} (${amazonCustomerState}) - Order: ${amazonOrderId || 'Direct'}`,
           total_taxable_amount: taxable,
@@ -258,6 +255,10 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
             total_price: taxable + taxAmt
           }]
         });
+      }
+
+      if (confirmImmediately && createdRes?.data?.id) {
+        await api.post(`/api/sales-returns/${createdRes.data.id}/complete`, {});
       }
 
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
@@ -668,11 +669,19 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           </button>
           <button 
             type="button"
+            onClick={() => handleSubmit(false)}
+            disabled={creating}
+            style={{ padding: '8px 16px', background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e40af', borderRadius: '5px', cursor: 'pointer', fontWeight: 600 }}
+          >
+            {creating ? 'Saving...' : 'Save Draft'}
+          </button>
+          <button 
+            type="button"
             className={styles.primaryButton}
-            onClick={handleSubmit}
+            onClick={() => handleSubmit(true)}
             disabled={creating}
           >
-            {creating ? 'Saving Return...' : `Create ${returnType === 'AMAZON' ? 'GGSR' : 'SR'} Return Draft`}
+            {creating ? 'Confirming...' : `Confirm & Generate ${returnType === 'AMAZON' ? 'GGSR' : 'SR'} No.`}
           </button>
         </div>
       </div>

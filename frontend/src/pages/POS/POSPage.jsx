@@ -233,6 +233,8 @@ const POSPage = ({ serviceMode = false }) => {
     queryKey: ['nextInvoiceNumber', currentCompany?.id, invoicePrefix],
     queryFn: () => posService.getNextInvoiceNumber(invoicePrefix),
     enabled: !!invoicePrefix,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
   const autoBillNumber = nextInvData?.formatted_next_number || '';
 
@@ -681,7 +683,7 @@ const POSPage = ({ serviceMode = false }) => {
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || checkoutMutation.isPending) return;
     if (!isServiceSeries && cart.some(i => i.sku === 'SERVICE CHARGE' || i.hsn_sac === '9987')) {
       setError("Service Charge can only be charged on Service series bills (SERVICE- or SERV-). Please change Bill Series or remove Service Charge.");
       return;
