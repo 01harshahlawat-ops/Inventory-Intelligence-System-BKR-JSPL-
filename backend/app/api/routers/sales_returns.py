@@ -96,16 +96,11 @@ def create_draft_return(
 
         payload = data.model_dump()
         halte_order_id = payload.pop("halte_order_id", None)
-        if halte_order_id and not payload.get("sale_id"):
+        if halte_order_id and not payload.get("customer_name"):
             from app.models.schema import HalteWebsiteOrder
-            from app.api.routers.halte_orders import ensure_halte_website_sale
             h_order = db.query(HalteWebsiteOrder).filter(HalteWebsiteOrder.order_id == halte_order_id).first()
             if h_order:
-                h_sale = ensure_halte_website_sale(db, h_order, user_id=user.id)
-                if h_sale:
-                    payload["sale_id"] = h_sale.id
-                    if not payload.get("customer_name"):
-                        payload["customer_name"] = h_sale.customer_name
+                payload["customer_name"] = h_order.customer_name or f"Halte.in Customer (#{halte_order_id})"
 
         rtn = SalesReturnService.create_draft(db, company_id, payload, user.id)
         db.commit()

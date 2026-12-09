@@ -494,8 +494,7 @@ class SeriesReportService:
                 {"id": "JGST", "label": "JSPL GST Series (JGST-)"},
                 {"id": "IN", "label": "IN Series (JSPL IN / MFN)"},
                 {"id": "SERVICE", "label": "Service Series (SERVICE-)"},
-                {"id": "HALTE", "label": "Halte.in Website Bills (HALTE-)"},
-                {"id": "ALL", "label": "All Series Combined (GST, JGST, SERVICE, HALTE)"},
+                {"id": "ALL", "label": "All Series Combined (GST, JGST, SERVICE)"},
                 {"id": "AMAZON", "label": "Amazon All Series (AFN & MFN Combined)"},
                 {"id": "AFN", "label": "Amazon AFN Series (FBA Orders)"},
                 {"id": "MFN", "label": "Amazon MFN Series (Merchant Orders)"}
@@ -813,14 +812,6 @@ class SeriesReportService:
                     ),
                     ~Sale.bill_number.ilike("GST%"),
                     ~Sale.invoice_number.ilike("GST%")
-                )
-            )
-        elif series_clean in ("HALTE", "WEBSITE"):
-            sales_query = sales_query.filter(
-                or_(
-                    Sale.transaction_origin == "HALTE_WEBSITE",
-                    Sale.bill_number.ilike("HALTE%"),
-                    Sale.invoice_number.ilike("HALTE%"),
                 )
             )
         elif series_clean in ("SERVICE", "SERV"):

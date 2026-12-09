@@ -4,9 +4,11 @@ import { salesReturnsService } from '../../services/salesReturns';
 import { useQueryClient } from '@tanstack/react-query';
 import styles from './SalesReturnsPage.module.css';
 
-export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrderId = '' }) {
+export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrderId = '', initialReturnType = '' }) {
   const queryClient = useQueryClient();
-  const [returnType, setReturnType] = useState(initialHalteOrderId ? 'WEBSITE' : 'OFFLINE'); // OFFLINE | WEBSITE | AMAZON
+  const [returnType, setReturnType] = useState(
+    initialReturnType || (initialHalteOrderId ? 'WEBSITE' : 'OFFLINE')
+  ); // OFFLINE | WEBSITE | AMAZON
   const [nextNumber, setNextNumber] = useState('');
   const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
   

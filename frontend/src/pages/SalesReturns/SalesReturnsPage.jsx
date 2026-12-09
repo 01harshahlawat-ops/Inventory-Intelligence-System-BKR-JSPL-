@@ -21,9 +21,17 @@ export default function SalesReturnsPage() {
   const initialHalteOrderId = searchParams.get('halteOrderId');
   const [showCreateModal, setShowCreateModal] = useState(Boolean(initialHalteOrderId));
   const [preselectedHalteOrderId, setPreselectedHalteOrderId] = useState(initialHalteOrderId || '');
-  const [seriesFilter, setSeriesFilter] = useState('ALL');
+  const [seriesFilter, setSeriesFilter] = useState('SR');
   const [resequencing, setResequencing] = useState(false);
   const [viewReturn, setViewReturn] = useState(null);
+
+  const returnTabs = [
+    { id: 'SR', label: 'Combined SR Series (Offline + Website)' },
+    { id: 'OFFLINE', label: 'Offline Returns (SR)' },
+    { id: 'WEBSITE', label: 'Website Returns - Halte India (SR)' },
+    { id: 'GGSR', label: 'Amazon Returns (GGSR)' },
+    { id: 'ALL', label: 'All Returns' },
+  ];
 
   useEffect(() => {
     if (returnId) {
@@ -102,17 +110,6 @@ export default function SalesReturnsPage() {
           </span>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <select
-            value={seriesFilter}
-            onChange={(e) => setSeriesFilter(e.target.value)}
-            style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', background: '#fff' }}
-          >
-            <option value="ALL">All Series</option>
-            <option value="SR">SR Series (Offline + Website)</option>
-            <option value="OFFLINE">Offline Only (SR)</option>
-            <option value="WEBSITE">Website Only (Halte.in - SR)</option>
-            <option value="GGSR">Amazon Only (GGSR)</option>
-          </select>
           <button
             type="button"
             onClick={handleResequenceSR}
@@ -136,6 +133,35 @@ export default function SalesReturnsPage() {
             <FiPlus /> New Return
           </button>
         </div>
+      </div>
+
+      {/* Clear Sales Returns Tabs: Combined SR Series + Separate Views */}
+      <div style={{
+        display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px',
+        borderBottom: '2px solid #e2e8f0', paddingBottom: '10px'
+      }}>
+        {returnTabs.map((tab) => {
+          const active = seriesFilter === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSeriesFilter(tab.id)}
+              style={{
+                padding: '8px 16px',
+                borderRadius: '6px',
+                border: active ? '1px solid #2563eb' : '1px solid #cbd5e1',
+                background: active ? '#2563eb' : '#ffffff',
+                color: active ? '#ffffff' : '#334155',
+                fontWeight: 600,
+                fontSize: '13px',
+                cursor: 'pointer'
+              }}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
       </div>
 
       {returnsError && <div className={styles.errorText} style={{color: 'red', marginBottom: '16px'}}>Failed to load sales returns.</div>}
@@ -226,6 +252,7 @@ export default function SalesReturnsPage() {
       {showCreateModal && (
         <CreateReturnModal 
           initialHalteOrderId={preselectedHalteOrderId}
+          initialReturnType={preselectedHalteOrderId || seriesFilter === 'WEBSITE' ? 'WEBSITE' : (seriesFilter === 'GGSR' ? 'AMAZON' : 'OFFLINE')}
           onClose={() => {
             setShowCreateModal(false);
             setPreselectedHalteOrderId('');

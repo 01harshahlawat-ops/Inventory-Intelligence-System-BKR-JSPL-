@@ -474,11 +474,10 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
                 setSkip(0);
               }}
             >
-              <option value="">All Series (Offline + Website)</option>
+              <option value="">All Series</option>
               <option value="GST">GST Series (GST-)</option>
               <option value="JGST">JGST Series (JGST-)</option>
               <option value="SERVICE">Service Series (SERVICE- / SERV-)</option>
-              <option value="HALTE">Website Orders (HALTE-)</option>
               <option value="BKR">BKR Series (BKR-)</option>
             </select>
           )}

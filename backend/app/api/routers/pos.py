@@ -917,12 +917,6 @@ def get_sales_history(
                 ~Sale.invoice_number.ilike("GST%") &
                 ~Sale.bill_number.ilike("GST%")
             )
-        elif s_clean == "HALTE":
-            query = query.filter(
-                (Sale.transaction_origin == "HALTE_WEBSITE") |
-                (Sale.invoice_number.ilike("HALTE%")) |
-                (Sale.bill_number.ilike("HALTE%"))
-            )
         elif s_clean == "BKR":
             query = query.filter(
                 (Sale.invoice_number.ilike("BKR%") | Sale.bill_number.ilike("BKR%")) &
