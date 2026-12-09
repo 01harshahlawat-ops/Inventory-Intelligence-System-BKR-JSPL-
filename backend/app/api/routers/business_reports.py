@@ -701,6 +701,7 @@ def get_sales_returns_report(
     date_from: Optional[str] = Query(None, description="Start date filter (YYYY-MM-DD)"),
     date_to: Optional[str] = Query(None, description="End date filter (YYYY-MM-DD)"),
     status: Optional[str] = Query(None, description="Return status filter (Draft, Completed, Cancelled)"),
+    series: Optional[str] = Query(None, description="Series filter (SR, GGSR, OFFLINE, WEBSITE)"),
     search: Optional[str] = Query(None, description="Search by return number, bill number, customer name, SKU"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(20, ge=1, le=100, description="Items per page"),
@@ -720,6 +721,16 @@ def get_sales_returns_report(
 
     if status and status.upper() != "ALL":
         query = query.filter(func.lower(SalesReturn.status) == status.lower())
+    if series and series.upper() != "ALL":
+        s_clean = series.strip().upper()
+        if s_clean == "SR":
+            query = query.filter(~SalesReturn.return_type.ilike("%AMAZON%"), ~SalesReturn.return_type.ilike("%GGSR%"))
+        elif s_clean == "GGSR":
+            query = query.filter((SalesReturn.return_type.ilike("%AMAZON%")) | (SalesReturn.return_type.ilike("%GGSR%")))
+        elif s_clean == "WEBSITE":
+            query = query.filter((SalesReturn.return_type.ilike("%WEBSITE%")) | (SalesReturn.return_type.ilike("%HALTE%")))
+        elif s_clean == "OFFLINE":
+            query = query.filter(SalesReturn.return_type == "OFFLINE")
     if parsed_date_from:
         query = query.filter(date_col >= datetime.combine(parsed_date_from, datetime.min.time()))
     if parsed_date_to:
@@ -783,6 +794,7 @@ def get_sales_returns_report(
         data.append({
             "id": r.id,
             "return_number": r.return_number,
+            "return_type": r.return_type,
             "return_date": r_dt.isoformat() if r_dt else None,
             "sale_id": r.sale_id,
             "bill_number": (r.sale.bill_number if r.sale else (r.sale.invoice_number if r.sale else None)),
@@ -1357,16 +1369,19 @@ def export_returns(
 def export_sales_returns(
     date_from: Optional[str] = Query(None, description="Start date filter"),
     date_to: Optional[str] = Query(None, description="End date filter"),
+    series: Optional[str] = Query("all", description="Return series filter: all, sr, offline, website, amazon"),
     format: str = Query("csv", pattern="^(csv|excel)$"),
     company_id: int = Depends(get_current_company_id),
     db: Session = Depends(get_db)
 ):
     from app.services.series_report_service import SeriesReportService
-    content, filename, media_type, row_count = SeriesReportService.generate_sales_returns_report(
+    r_filter = (series or "all").strip().lower()
+    content, filename, media_type, row_count = SeriesReportService.generate_accountant_sales_returns_report(
         db=db,
         company_id=company_id,
         date_from=date_from,
         date_to=date_to,
+        returns_filter=r_filter,
         file_format=format
     )
     if format.lower() == "excel":

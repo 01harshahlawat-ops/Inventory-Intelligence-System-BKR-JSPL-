@@ -215,9 +215,9 @@ const Overview = () => {
                 <FiRefreshCcw className={styles.actionIcon} />
                 <span>New Return</span>
               </button>
-              <button className={styles.actionBtn} onClick={() => navigate(ROUTES.SERVICE_CREATE)}>
+              <button className={styles.actionBtn} onClick={() => navigate(ROUTES.SERVICE_BILL_CREATE)}>
                 <FiTool className={styles.actionIcon} />
-                <span>New Service</span>
+                <span>New Service Bill</span>
               </button>
               {isBkr && (
                 <button className={styles.actionBtn} onClick={() => navigate(ROUTES.ACCOUNTING_EXPORT_CENTER)}>

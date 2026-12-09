@@ -28,8 +28,10 @@ class SalesReturnItemCreate(BaseModel):
 class SalesReturnCreate(BaseModel):
     idempotency_key: Optional[str] = None
     sale_id: Optional[int] = None
+    halte_order_id: Optional[int] = None
     return_number: Optional[str] = None
     return_type: str = "OFFLINE"
+    return_date: Optional[datetime] = None
     customer_name: Optional[str] = None
     total_taxable_amount: float = 0.0
     total_tax: float = 0.0
@@ -92,7 +94,20 @@ def create_draft_return(
             if existing:
                 return existing
 
-        rtn = SalesReturnService.create_draft(db, company_id, data.model_dump(), user.id)
+        payload = data.model_dump()
+        halte_order_id = payload.pop("halte_order_id", None)
+        if halte_order_id and not payload.get("sale_id"):
+            from app.models.schema import HalteWebsiteOrder
+            from app.api.routers.halte_orders import ensure_halte_website_sale
+            h_order = db.query(HalteWebsiteOrder).filter(HalteWebsiteOrder.order_id == halte_order_id).first()
+            if h_order:
+                h_sale = ensure_halte_website_sale(db, h_order, user_id=user.id)
+                if h_sale:
+                    payload["sale_id"] = h_sale.id
+                    if not payload.get("customer_name"):
+                        payload["customer_name"] = h_sale.customer_name
+
+        rtn = SalesReturnService.create_draft(db, company_id, payload, user.id)
         db.commit()
         db.refresh(rtn)
         return rtn
@@ -186,11 +201,12 @@ def get_return_detail(
         "declaration": company_settings.declaration if company_settings else None
     }
 
+    is_b2c_sale = not sale or (sale.invoice_type or "B2C").strip().upper() == "B2C"
     buyer = {
         "name": ret.customer_name or (sale.customer_name if sale else "Walk-in Customer"),
         "mobile": sale.customer_mobile if sale else "",
         "phone": sale.customer_phone if sale else "",
-        "gstin": sale.customer_gstin if sale else "",
+        "gstin": "" if is_b2c_sale else (sale.customer_gstin or ""),
         "address": sale.customer_address if sale else "",
         "state": sale.customer_state if sale else "",
         "state_code": sale.customer_state_code if sale else "",
@@ -308,10 +324,40 @@ def get_return_detail(
         "totals": totals
     }
 
-@router.get("/", response_model=List[SalesReturnResponse])
-def list_returns(
+@router.post("/resequence-sr")
+def resequence_sr_returns(
     company_id: int = Depends(get_current_company_id),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
-    return db.query(SalesReturn).filter(SalesReturn.company_id == company_id).order_by(SalesReturn.id.desc()).all()
+    """Re-number all active combined Offline + Halte Website SR returns chronologically by date starting at SR-19."""
+    try:
+        count = SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+        db.commit()
+        return {"success": True, "resequenced_count": count, "start_number": 19}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/", response_model=List[SalesReturnResponse])
+def list_returns(
+    series_filter: Optional[str] = None,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    from sqlalchemy import func
+    query = db.query(SalesReturn).filter(SalesReturn.company_id == company_id)
+    if series_filter:
+        sf = series_filter.strip().upper()
+        if sf == "SR":
+            query = query.filter(~SalesReturn.return_type.ilike("%AMAZON%"), ~SalesReturn.return_type.ilike("%GGSR%"))
+        elif sf == "GGSR":
+            query = query.filter((SalesReturn.return_type.ilike("%AMAZON%")) | (SalesReturn.return_type.ilike("%GGSR%")))
+        elif sf == "WEBSITE":
+            query = query.filter((SalesReturn.return_type.ilike("%WEBSITE%")) | (SalesReturn.return_type.ilike("%HALTE%")))
+        elif sf == "OFFLINE":
+            query = query.filter(SalesReturn.return_type == "OFFLINE")
+    date_col = func.coalesce(SalesReturn.return_date, SalesReturn.created_at)
+    return query.order_by(date_col.desc(), SalesReturn.id.desc()).all()

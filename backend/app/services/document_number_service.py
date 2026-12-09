@@ -124,7 +124,9 @@ class DocumentNumberService:
     @staticmethod
     def _format_sale_number(prefix: str, num: int, digits_len: int = 0) -> str:
         pref = prefix.strip().upper()
-        if pref in ['SERVICE', 'SERV', 'BKR', 'JSPL', 'GST', 'JGST', 'SR', 'GGSR']:
+        if pref == 'SR':
+            return f"SR-{num}"
+        if pref in ['SERVICE', 'SERV', 'BKR', 'JSPL', 'GST', 'JGST', 'GGSR']:
             pad = max(3, digits_len)
             return f"{pref}-{num:0{pad}d}" if num < (10 ** pad) else f"{pref}-{num}"
         elif digits_len >= 3:
@@ -209,12 +211,14 @@ class DocumentNumberService:
             seq = db.query(DocumentSequence).filter(
                 DocumentSequence.company_id == company_id,
                 DocumentSequence.document_type == document_type,
-                DocumentSequence.fiscal_year == fiscal_year,
+                DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                 DocumentSequence.prefix == prefix
-            ).first()
-            current_max = max(seq.last_number if seq else 0, last_return_num)
+            ).order_by(DocumentSequence.last_number.desc()).first()
+            floor_min = 18 if prefix == "SR" else 0
+            current_max = max(seq.last_number if seq else 0, last_return_num, floor_min)
             next_num = current_max + 1
-            formatted = DocumentNumberService._format_sale_number(prefix, next_num, max(3, digits_len))
+            pad_len = 0 if prefix == "SR" else max(3, digits_len)
+            formatted = DocumentNumberService._format_sale_number(prefix, next_num, pad_len)
             return {
                 "prefix": prefix,
                 "last_number": current_max,
@@ -435,25 +439,26 @@ class DocumentNumberService:
 
             return candidate
 
-        # Handling for RETURN: always base on MAX(existing returns, seq.last_number) + 1
+        # Handling for RETURN: always base on MAX(existing returns, seq.last_number, floor) + 1
         if document_type == DocumentTypeEnum.RETURN:
             from app.models.schema import SalesReturn
             prefix = (prefix_override or "SR").strip().upper()
             last_return_num, digits_len = DocumentNumberService.get_last_return_number(db, company_id, prefix)
+            floor_min = 18 if prefix == "SR" else 0
 
             seq = db.query(DocumentSequence).filter(
                 DocumentSequence.company_id == company_id,
                 DocumentSequence.document_type == document_type,
-                DocumentSequence.fiscal_year == fiscal_year,
+                DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                 DocumentSequence.prefix == prefix
-            ).with_for_update().first()
+            ).order_by(DocumentSequence.last_number.desc()).with_for_update().first()
 
             if seq:
-                current_max = max(seq.last_number, last_return_num)
+                current_max = max(seq.last_number, last_return_num, floor_min)
                 seq.last_number = current_max + 1
                 next_num = seq.last_number
             else:
-                next_num = last_return_num + 1
+                next_num = max(last_return_num, floor_min) + 1
                 seq = DocumentSequence(
                     company_id=company_id,
                     document_type=document_type,
@@ -469,15 +474,15 @@ class DocumentNumberService:
                     seq = db.query(DocumentSequence).filter(
                         DocumentSequence.company_id == company_id,
                         DocumentSequence.document_type == document_type,
-                        DocumentSequence.fiscal_year == fiscal_year,
+                        DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                         DocumentSequence.prefix == prefix
-                    ).with_for_update().first()
-                    current_max = max(seq.last_number, last_return_num)
+                    ).order_by(DocumentSequence.last_number.desc()).with_for_update().first()
+                    current_max = max(seq.last_number, last_return_num, floor_min)
                     seq.last_number = current_max + 1
                     next_num = seq.last_number
 
             db.flush()
-            pad_len = max(3, digits_len)
+            pad_len = 0 if prefix == "SR" else max(3, digits_len)
             candidate = DocumentNumberService._format_sale_number(prefix, next_num, pad_len)
             while db.query(SalesReturn.id).filter(SalesReturn.return_number == candidate).first():
                 next_num += 1

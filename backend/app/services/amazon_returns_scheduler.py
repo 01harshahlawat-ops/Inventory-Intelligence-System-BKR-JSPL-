@@ -62,20 +62,22 @@ def run_amazon_returns_sync_job(company_id: int):
 
 def _orchestrate_amazon_returns_sync():
     """
-    Orchestrator: fetches all active companies that have amazon returns sync enabled,
-    and runs the sync job for each one.
+    Orchestrator: fetches all active companies that have amazon returns sync enabled
+    OR SP-API credentials configured, and runs the sync job for each one.
     """
+    from app.services.amazon_client import get_amazon_connection_status
     db = SessionLocal()
     try:
-        # Join Company and CompanySettings to fetch enabled active companies in one query
-        companies = db.query(Company).join(
+        companies = db.query(Company).outerjoin(
             CompanySettings, Company.id == CompanySettings.company_id
         ).filter(
-            CompanySettings.amazon_returns_sync_enabled == True,
             Company.status.in_(["ACTIVE", "Active"])
         ).all()
 
         for company in companies:
+            conn = get_amazon_connection_status(company_id=company.id, company_code=company.code)
+            if not conn["configured"]:
+                continue
             logger.info(f"Triggering Amazon Returns Sync for company {company.code} (ID: {company.id})")
             run_amazon_returns_sync_job(company_id=company.id)
     finally:

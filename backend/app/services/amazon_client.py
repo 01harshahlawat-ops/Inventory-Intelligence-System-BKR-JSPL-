@@ -1,7 +1,7 @@
 import abc
 import os
 import logging
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ class MockAmazonClient(AmazonClient):
         return ""
 
 class SPAPIAmazonClient(AmazonClient):
-    def __init__(self):
+    def __init__(self, credentials_config: Optional[Dict[str, Any]] = None):
         try:
             from sp_api.api import Orders, Reports
             self.Orders = Orders
@@ -36,19 +36,21 @@ class SPAPIAmazonClient(AmazonClient):
             logger.error("sp-api-python package is not installed. Run: pip install python-amazon-sp-api")
             self.Orders = None
             self.Reports = None
-            
+
+        cfg = credentials_config or get_amazon_credentials()
         self.credentials = dict(
-            refresh_token=os.getenv("LWA_REFRESH_TOKEN"),
-            lwa_app_id=os.getenv("LWA_CLIENT_ID"),
-            lwa_client_secret=os.getenv("LWA_CLIENT_SECRET"),
+            refresh_token=cfg.get("refresh_token"),
+            lwa_app_id=cfg.get("lwa_app_id"),
+            lwa_client_secret=cfg.get("lwa_client_secret"),
         )
-        if os.getenv("SP_API_USE_IAM", "false").lower() == "true":
+        if cfg.get("use_iam"):
             self.credentials.update(
-                aws_secret_key=os.getenv("AWS_SECRET_KEY"),
-                aws_access_key=os.getenv("AWS_ACCESS_KEY"),
-                role_arn=os.getenv("AWS_IAM_ROLE_ARN"),
+                aws_secret_key=cfg.get("aws_secret_key"),
+                aws_access_key=cfg.get("aws_access_key"),
+                role_arn=cfg.get("role_arn"),
             )
-        self.marketplace = os.getenv("MARKETPLACE_ID", "IN")
+        self.marketplace = cfg.get("marketplace_id") or "IN"
+        self.seller_id = cfg.get("seller_id")
         
     def fetch_orders(
         self, 
@@ -262,8 +264,122 @@ class SPAPIAmazonClient(AmazonClient):
         raise TimeoutError(f"Timed out waiting for Amazon MTR report {report_type}.")
 
 
-def get_amazon_client() -> AmazonClient:
-    client_type = os.getenv("AMAZON_CLIENT", "mock").lower()
-    if client_type == "spapi":
-        return SPAPIAmazonClient()
+def _resolve_company_code(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> str:
+    if company_code:
+        return company_code.strip().upper()
+    if company_id is not None and db is not None:
+        try:
+            from app.models.schema import Company
+            comp = db.query(Company).filter(Company.id == company_id).first()
+            if comp and comp.code:
+                return comp.code.strip().upper()
+        except Exception:
+            pass
+    if company_id == 2:
+        return "BKR"
+    if company_id == 3:
+        return "JSPL"
+    return "JSPL"
+
+
+def get_amazon_credentials(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> Dict[str, Any]:
+    """
+    Resolve company-scoped Amazon SP-API credentials.
+    - Prefers `{CODE}_*` env vars (e.g. `BKR_LWA_REFRESH_TOKEN`, `BKR_LWA_CLIENT_ID`, `BKR_LWA_CLIENT_SECRET`).
+    - Only JSPL (`company_id == 3` / `JSPL`) falls back to legacy global unprefixed env vars (`LWA_*`),
+      preventing BKR from accidentally pulling JSPL Amazon orders before BKR credentials are added.
+    """
+    code = _resolve_company_code(company_id=company_id, company_code=company_code, db=db)
+    allow_global_fallback = (code == "JSPL")
+
+    def _env(key: str, default: Optional[str] = None) -> Optional[str]:
+        val = os.getenv(f"{code}_{key}")
+        if val is not None and str(val).strip() != "":
+            return str(val).strip()
+        if allow_global_fallback:
+            gval = os.getenv(key)
+            if gval is not None and str(gval).strip() != "":
+                return str(gval).strip()
+        return default
+
+    refresh_token = _env("LWA_REFRESH_TOKEN") or _env("SP_API_REFRESH_TOKEN")
+    lwa_app_id = _env("LWA_CLIENT_ID") or _env("SP_API_LWA_APP_ID")
+    lwa_client_secret = _env("LWA_CLIENT_SECRET") or _env("SP_API_LWA_CLIENT_SECRET")
+    seller_id = _env("SELLER_ID")
+    marketplace_id = _env("MARKETPLACE_ID", "IN")
+    use_iam = (_env("SP_API_USE_IAM", "false") or "false").lower() in ("true", "1", "yes")
+    aws_access_key = _env("AWS_ACCESS_KEY") or _env("SP_API_AWS_ACCESS_KEY")
+    aws_secret_key = _env("AWS_SECRET_KEY") or _env("SP_API_AWS_SECRET_KEY")
+    role_arn = _env("AWS_IAM_ROLE_ARN") or _env("SP_API_ROLE_ARN")
+
+    explicit_client = (_env("AMAZON_CLIENT") or "").lower()
+    has_lwa = bool(refresh_token and lwa_app_id and lwa_client_secret)
+    if explicit_client in ("mock", "disabled", "false"):
+        client_type = "mock"
+    elif explicit_client == "spapi" or has_lwa:
+        client_type = "spapi" if has_lwa else "mock"
+    else:
+        client_type = "mock"
+
+    return {
+        "company_code": code,
+        "client_type": client_type,
+        "configured": has_lwa and client_type == "spapi",
+        "refresh_token": refresh_token,
+        "lwa_app_id": lwa_app_id,
+        "lwa_client_secret": lwa_client_secret,
+        "seller_id": seller_id,
+        "marketplace_id": marketplace_id,
+        "use_iam": use_iam,
+        "aws_access_key": aws_access_key,
+        "aws_secret_key": aws_secret_key,
+        "role_arn": role_arn,
+    }
+
+
+def get_amazon_connection_status(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> Dict[str, Any]:
+    cfg = get_amazon_credentials(company_id=company_id, company_code=company_code, db=db)
+    code = cfg["company_code"]
+    prefix = f"{code}_" if code != "JSPL" else ""
+    missing = []
+    if not cfg.get("lwa_app_id"):
+        missing.append(f"{prefix}LWA_CLIENT_ID")
+    if not cfg.get("lwa_client_secret"):
+        missing.append(f"{prefix}LWA_CLIENT_SECRET")
+    if not cfg.get("refresh_token"):
+        missing.append(f"{prefix}LWA_REFRESH_TOKEN")
+    if not cfg.get("seller_id"):
+        missing.append(f"{prefix}SELLER_ID")
+
+    required_env_vars = [
+        f"{code}_AMAZON_CLIENT=spapi",
+        f"{code}_LWA_CLIENT_ID",
+        f"{code}_LWA_CLIENT_SECRET",
+        f"{code}_LWA_REFRESH_TOKEN",
+        f"{code}_SELLER_ID",
+        f"{code}_MARKETPLACE_ID=IN",
+    ] if code != "JSPL" else [
+        "AMAZON_CLIENT=spapi",
+        "LWA_CLIENT_ID",
+        "LWA_CLIENT_SECRET",
+        "LWA_REFRESH_TOKEN",
+        "SELLER_ID",
+        "MARKETPLACE_ID=IN",
+    ]
+
+    return {
+        "company_code": code,
+        "configured": bool(cfg.get("configured")),
+        "client_type": cfg.get("client_type"),
+        "seller_id": cfg.get("seller_id"),
+        "marketplace_id": cfg.get("marketplace_id"),
+        "missing_fields": missing,
+        "required_env_vars": required_env_vars,
+    }
+
+
+def get_amazon_client(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> AmazonClient:
+    cfg = get_amazon_credentials(company_id=company_id, company_code=company_code, db=db)
+    if cfg.get("configured"):
+        return SPAPIAmazonClient(credentials_config=cfg)
     return MockAmazonClient()

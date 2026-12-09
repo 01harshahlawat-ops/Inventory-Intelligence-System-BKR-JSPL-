@@ -1,19 +1,22 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import halteOrdersService from '../../services/halteOrdersService';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { 
   FiRefreshCw, FiGlobe, FiSearch, FiCheckCircle, FiAlertCircle, 
-  FiClock, FiBox, FiX, FiEye, FiDownload, FiCheck 
+  FiClock, FiBox, FiX, FiEye, FiDownload, FiCheck, FiRotateCcw, FiFileText 
 } from 'react-icons/fi';
 import styles from './HalteOrdersSync.module.css';
 
 const HalteOrdersSync = () => {
+  const navigate = useNavigate();
   const { addNotification } = useNotificationStore();
 
   const [orders, setOrders] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncingSales, setSyncingSales] = useState(false);
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   // Filters & Pagination
@@ -154,6 +157,25 @@ const HalteOrdersSync = () => {
     }
   };
 
+  const handleSyncToOfflineBills = async () => {
+    setSyncingSales(true);
+    try {
+      const res = await halteOrdersService.syncToSales();
+      addNotification({
+        type: 'success',
+        message: `Synced ${res.synced_sales || 0} Halte.in website orders into Offline Bills (Sales History).`
+      });
+      await fetchOrders();
+    } catch (err) {
+      addNotification({
+        type: 'error',
+        message: err.response?.data?.detail || 'Failed to sync website orders to Offline Bills.'
+      });
+    } finally {
+      setSyncingSales(false);
+    }
+  };
+
   const formatCurrency = (amt) => {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
@@ -225,6 +247,16 @@ const HalteOrdersSync = () => {
           >
             <FiRefreshCw className={syncing ? 'spin-icon' : ''} />
             {syncing ? 'Syncing Halte.in...' : 'Sync Latest Orders'}
+          </button>
+
+          <button
+            className={styles.actionViewBtn}
+            style={{ padding: '8px 14px', fontSize: '13px', fontWeight: 600 }}
+            onClick={handleSyncToOfflineBills}
+            disabled={syncingSales || syncing}
+            title="Sync fulfilled Halte.in website orders into Offline Sales History"
+          >
+            <FiFileText /> {syncingSales ? 'Syncing Bills...' : 'Sync to Offline Bills'}
           </button>
 
           {stats?.pending_deduction > 0 && (
@@ -454,6 +486,29 @@ const HalteOrdersSync = () => {
                                 Skip
                               </button>
                             </>
+                          )}
+                          {ord.sale_id && (
+                            <button
+                              className={styles.actionViewBtn}
+                              onClick={() => navigate(`/sales/${ord.sale_id}/invoice`)}
+                              title={`View Offline Bill ${ord.invoice_number}`}
+                            >
+                              <FiFileText />
+                            </button>
+                          )}
+                          {ord.return_number ? (
+                            <span style={{ fontSize: '11px', fontWeight: 700, color: '#166534', background: '#dcfce7', padding: '3px 7px', borderRadius: '4px' }}>
+                              {ord.return_number}
+                            </span>
+                          ) : isPaid && (
+                            <button
+                              className={styles.actionViewBtn}
+                              style={{ color: '#b45309', borderColor: '#fcd34d' }}
+                              onClick={() => navigate(`/sales-returns?halteOrderId=${ord.order_id}`)}
+                              title="Create SR Series Website Return"
+                            >
+                              <FiRotateCcw />
+                            </button>
                           )}
                           <button 
                             className={styles.actionViewBtn}

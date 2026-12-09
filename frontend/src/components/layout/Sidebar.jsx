@@ -51,6 +51,7 @@ const Sidebar = () => {
       items: [
         { path: ROUTES.POS, label: 'Offline Sales', icon: FiShoppingCart },
         { path: ROUTES.POS_HISTORY, label: 'Sales History', icon: FiDollarSign },
+        { path: ROUTES.SERVICE_BILLS, label: 'Service Series Bills', icon: FiTool },
         { path: ROUTES.HALTE_ORDERS, label: 'Halte Orders Sync', icon: FiGlobe },
         { path: ROUTES.SALES_RETURNS, label: 'Sales Returns', icon: FiRefreshCw },
         { path: ROUTES.DELIVERY_CHALLANS, label: 'Delivery Challans', icon: FiFileText },
@@ -95,7 +96,7 @@ const Sidebar = () => {
         { path: ROUTES.WAREHOUSE_DASHBOARD, label: 'Warehouse Dashboard', icon: FiPieChart },
       ]
     },
-    ...(!isBkr ? [{
+    {
       id: 'amazon',
       label: 'Amazon',
       icon: FaAmazon,
@@ -104,7 +105,7 @@ const Sidebar = () => {
         { path: '/amazon/live-inventory', label: 'Live Inventory (SP-API)', icon: FiLayers },
         { path: ROUTES.HALTE_RECONCILIATION, label: 'Missing Sales Audit', icon: FiFileText },
       ]
-    }] : []),
+    },
     ...(isBkr ? [{
       id: 'accounting',
       label: 'Accounting',
@@ -122,13 +123,9 @@ const Sidebar = () => {
       label: 'Service',
       icon: FiTool,
       items: [
-        { path: ROUTES.SERVICE_DASHBOARD, label: 'Service Dashboard', icon: FiPieChart },
-        { path: '/service?tab=halte', label: 'Halte Web Portal', icon: FiGlobe },
-        { path: ROUTES.BKR_JOB_CARDS, label: 'BKR Job Cards', icon: FiFileText },
-        { path: ROUTES.SERVICE_CREATE, label: 'New Service', icon: FiFileText },
-        { path: ROUTES.SERVICE_RECORDS, label: 'Service Records', icon: FiList },
-        { path: ROUTES.SERVICE_HISTORY, label: 'Service History', icon: FiClock },
-        { path: ROUTES.SERVICE_REMINDERS, label: 'Service Reminders', icon: FiClock },
+        { path: ROUTES.SERVICE_BILLS, label: 'Service Series Bills', icon: FiFileText },
+        { path: ROUTES.SERVICE_BILL_CREATE, label: 'New Service Bill', icon: FiTool },
+        { path: ROUTES.SERVICE_DASHBOARD, label: 'Halte Web Portal', icon: FiGlobe },
       ]
     },
     {

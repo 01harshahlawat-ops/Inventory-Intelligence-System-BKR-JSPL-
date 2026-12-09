@@ -52,7 +52,8 @@ export const SalesReport = () => {
         { value: 'LKO1', label: 'LKO1 Series (JSPL LKO1 FC)' },
         { value: 'AMD2', label: 'AMD2 Series (JSPL AMD2 FC)' },
         { value: 'SERVICE', label: 'Service Series (SERVICE-)' },
-        { value: 'ALL', label: 'All Series (GST, JGST, SERVICE)' },
+        { value: 'HALTE', label: 'Halte.in Website Bills (HALTE-)' },
+        { value: 'ALL', label: 'All Series (GST, JGST, SERVICE, HALTE)' },
         { value: 'AMAZON', label: 'Amazon All (AFN & MFN)' },
         { value: 'MFN', label: 'Amazon MFN (Merchant Orders)' },
         { value: 'AFN', label: 'Amazon AFN (FBA Orders)' }

@@ -185,8 +185,24 @@ def _orchestrate_daily_replenishment():
     _run_for_all_companies("Daily Replenishment Report", daily_replenishment_report)
 
 def _orchestrate_amazon_polling():
-    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
-    execute_job_with_logging("Amazon Polling", poll_amazon_orders, company_id=default_co_id)
+    from app.services.amazon_client import get_amazon_connection_status
+    db = SessionLocal()
+    try:
+        companies = db.query(Company).filter(Company.status.in_(["ACTIVE", "Active"])).all()
+        targets = [
+            (c.id, c.code)
+            for c in companies
+            if get_amazon_connection_status(company_id=c.id, company_code=c.code)["configured"]
+        ]
+    finally:
+        db.close()
+
+    if not targets:
+        default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+        targets = [(default_co_id, f"Co#{default_co_id}")]
+
+    for cid, ccode in targets:
+        execute_job_with_logging(f"Amazon Polling ({ccode})", poll_amazon_orders, company_id=cid)
 
 def daily_service_reminders(db, company_id: int):
     count = ServiceReminderService.generate_reminders(db, company_id)
@@ -204,7 +220,7 @@ def daily_amazon_mtr_sync(db, company_id: int):
     from datetime import datetime, timedelta
     from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
     from app.services.amazon_mtr_ingestion_service import ingest_amazon_mtr
-    client = get_amazon_client()
+    client = get_amazon_client(company_id=company_id, db=db)
     if not isinstance(client, SPAPIAmazonClient):
         return {"skipped": True, "reason": "SP-API client not enabled"}
     end_dt = datetime.utcnow()
@@ -223,8 +239,24 @@ def daily_amazon_mtr_sync(db, company_id: int):
     return results
 
 def _orchestrate_daily_amazon_mtr_sync():
-    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
-    execute_job_with_logging("Daily Amazon SP-API MTR Sync", daily_amazon_mtr_sync, company_id=default_co_id)
+    from app.services.amazon_client import get_amazon_connection_status
+    db = SessionLocal()
+    try:
+        companies = db.query(Company).filter(Company.status.in_(["ACTIVE", "Active"])).all()
+        targets = [
+            (c.id, c.code)
+            for c in companies
+            if get_amazon_connection_status(company_id=c.id, company_code=c.code)["configured"]
+        ]
+    finally:
+        db.close()
+
+    if not targets:
+        default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+        targets = [(default_co_id, f"Co#{default_co_id}")]
+
+    for cid, ccode in targets:
+        execute_job_with_logging(f"Daily Amazon SP-API MTR Sync ({ccode})", daily_amazon_mtr_sync, company_id=cid)
 
 def _orchestrate_daily_halte_stock_crosscheck():
     from app.services.halte_inventory_sync_service import run_daily_halte_stock_crosscheck

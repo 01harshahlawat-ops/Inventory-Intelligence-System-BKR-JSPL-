@@ -13,7 +13,7 @@ from app.models.schema import (
     Warehouse, WarehouseExternalMapping, AmazonNetworkType, Inventory, Product
 )
 from app.services.amazon_service import AmazonService
-from app.services.amazon_client import get_amazon_client
+from app.services.amazon_client import get_amazon_client, get_amazon_connection_status
 from app.services.amazon_reconciliation_service import AmazonReconciliationService
 
 logger = logging.getLogger(__name__)
@@ -108,8 +108,16 @@ def get_sync_status(company_id: int = Depends(get_current_company_id), db: Sessi
         except Exception:
             unknown_skus = []
 
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+
     return {
-        "status": latest_log.status if latest_log else "NEVER_RUN",
+        "status": latest_log.status if latest_log else ("NOT_CONFIGURED" if not conn_status["configured"] else "NEVER_RUN"),
+        "configured": conn_status["configured"],
+        "company_code": conn_status["company_code"],
+        "seller_id": conn_status["seller_id"],
+        "marketplace_id": conn_status["marketplace_id"],
+        "missing_fields": conn_status["missing_fields"],
+        "required_env_vars": conn_status["required_env_vars"],
         "last_sync_start": latest_log.sync_start_time.isoformat() if latest_log and latest_log.sync_start_time else None,
         "last_sync_end": latest_log.sync_end_time.isoformat() if latest_log and latest_log.sync_end_time else None,
         "orders_processed": latest_log.orders_processed if latest_log else 0,
@@ -157,7 +165,14 @@ def trigger_amazon_sync(
     Triggers an Amazon SP-API Order synchronization (runs asynchronously in background by default).
     """
     from datetime import timedelta
-    
+
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn_status["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amazon SP-API credentials are not configured for {conn_status['company_code']}. Set {', '.join(conn_status['missing_fields'])} in environment variables."
+        )
+
     # Check if a sync is already actively running in the last 20 minutes
     active_sync = db.query(AmazonSyncLog).filter(
         AmazonSyncLog.company_id == company_id,
@@ -178,6 +193,13 @@ def trigger_amazon_sync(
             since_dt = datetime.fromisoformat(since)
         except Exception:
             raise HTTPException(status_code=400, detail="Invalid 'since' date format. Use ISO format (YYYY-MM-DD).")
+
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn_status["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amazon SP-API credentials are not configured for {conn_status['company_code']}. Set {', '.join(conn_status['missing_fields'])} in environment variables."
+        )
 
     if async_mode:
         background_tasks.add_task(run_background_sync, company_id, since_dt, backfill, max_pages)
@@ -234,7 +256,7 @@ def run_background_fc_shipment_reconciliation(company_id: int, start_date: datet
     sync_db = SessionLocal()
     try:
         logger.info(f"Starting automated SP-API shipment report pull for company {company_id}...")
-        client = get_amazon_client()
+        client = get_amazon_client(company_id=company_id, db=sync_db)
         if not hasattr(client, "request_and_download_shipment_report"):
             logger.error("Client does not support request_and_download_shipment_report")
             return
@@ -270,6 +292,13 @@ def request_fc_shipments(
     start_dt = datetime.utcnow() - timedelta(days=days_back)
     end_dt = datetime.utcnow()
 
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn_status["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amazon SP-API credentials are not configured for {conn_status['company_code']}. Set {', '.join(conn_status['missing_fields'])} in environment variables."
+        )
+
     if async_mode:
         background_tasks.add_task(run_background_fc_shipment_reconciliation, company_id, start_dt, end_dt)
         return {
@@ -278,7 +307,7 @@ def request_fc_shipments(
         }
 
     try:
-        client = get_amazon_client()
+        client = get_amazon_client(company_id=company_id, db=db)
         doc_content = client.request_and_download_shipment_report(start_date=start_dt, end_date=end_dt)
         res = AmazonReconciliationService.reconcile_fc_shipment_report(
             db=db,

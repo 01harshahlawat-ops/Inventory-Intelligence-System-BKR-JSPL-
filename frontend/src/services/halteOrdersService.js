@@ -29,6 +29,11 @@ export const halteOrdersService = {
   skipOrder: async (orderId) => {
     const res = await api.post(`/api/halte-orders/${orderId}/skip`);
     return res.data;
+  },
+
+  syncToSales: async () => {
+    const res = await api.post('/api/halte-orders/sync-to-sales');
+    return res.data;
   }
 };
 

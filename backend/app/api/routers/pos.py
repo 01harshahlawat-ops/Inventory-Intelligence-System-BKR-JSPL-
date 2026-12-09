@@ -838,6 +838,7 @@ def get_sales_history(
     limit: int = 50,
     search: Optional[str] = None,
     status: Optional[str] = None,
+    series: Optional[str] = None,
     invoice_type: Optional[str] = None,
     tally_status: Optional[str] = None,
     einvoice_status: Optional[str] = None,
@@ -889,6 +890,50 @@ def get_sales_history(
         
     if status:
         query = query.filter(Sale.status == status)
+
+    if series:
+        s_clean = series.strip().upper()
+        if s_clean in ("SERVICE", "SERV"):
+            query = query.filter(
+                (Sale.invoice_number.ilike("SERVICE%")) |
+                (Sale.bill_number.ilike("SERVICE%")) |
+                (Sale.invoice_number.ilike("SERV%")) |
+                (Sale.bill_number.ilike("SERV%"))
+            )
+        elif s_clean == "GST":
+            query = query.filter(
+                (
+                    Sale.invoice_number.ilike("GST%") |
+                    Sale.bill_number.ilike("GST%") |
+                    Sale.invoice_number.ilike("BKR-GST%") |
+                    Sale.bill_number.ilike("BKR-GST%")
+                ) &
+                ~Sale.invoice_number.ilike("JGST%") &
+                ~Sale.bill_number.ilike("JGST%")
+            )
+        elif s_clean == "JGST":
+            query = query.filter(
+                (Sale.invoice_number.ilike("JGST%") | Sale.bill_number.ilike("JGST%")) &
+                ~Sale.invoice_number.ilike("GST%") &
+                ~Sale.bill_number.ilike("GST%")
+            )
+        elif s_clean == "HALTE":
+            query = query.filter(
+                (Sale.transaction_origin == "HALTE_WEBSITE") |
+                (Sale.invoice_number.ilike("HALTE%")) |
+                (Sale.bill_number.ilike("HALTE%"))
+            )
+        elif s_clean == "BKR":
+            query = query.filter(
+                (Sale.invoice_number.ilike("BKR%") | Sale.bill_number.ilike("BKR%")) &
+                ~Sale.invoice_number.ilike("%GST%") &
+                ~Sale.bill_number.ilike("%GST%")
+            )
+        else:
+            query = query.filter(
+                (Sale.invoice_number.ilike(f"{s_clean}%")) |
+                (Sale.bill_number.ilike(f"{s_clean}%"))
+            )
 
     if invoice_type:
         query = query.filter(Sale.invoice_type == invoice_type.upper())

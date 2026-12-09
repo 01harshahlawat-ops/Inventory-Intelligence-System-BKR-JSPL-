@@ -494,7 +494,8 @@ class SeriesReportService:
                 {"id": "JGST", "label": "JSPL GST Series (JGST-)"},
                 {"id": "IN", "label": "IN Series (JSPL IN / MFN)"},
                 {"id": "SERVICE", "label": "Service Series (SERVICE-)"},
-                {"id": "ALL", "label": "All Series Combined (GST, JGST, SERVICE)"},
+                {"id": "HALTE", "label": "Halte.in Website Bills (HALTE-)"},
+                {"id": "ALL", "label": "All Series Combined (GST, JGST, SERVICE, HALTE)"},
                 {"id": "AMAZON", "label": "Amazon All Series (AFN & MFN Combined)"},
                 {"id": "AFN", "label": "Amazon AFN Series (FBA Orders)"},
                 {"id": "MFN", "label": "Amazon MFN Series (Merchant Orders)"}
@@ -812,6 +813,14 @@ class SeriesReportService:
                     ),
                     ~Sale.bill_number.ilike("GST%"),
                     ~Sale.invoice_number.ilike("GST%")
+                )
+            )
+        elif series_clean in ("HALTE", "WEBSITE"):
+            sales_query = sales_query.filter(
+                or_(
+                    Sale.transaction_origin == "HALTE_WEBSITE",
+                    Sale.bill_number.ilike("HALTE%"),
+                    Sale.invoice_number.ilike("HALTE%"),
                 )
             )
         elif series_clean in ("SERVICE", "SERV"):
@@ -2182,12 +2191,16 @@ class SeriesReportService:
         grand_gross = 0.0
         grand_net = 0.0
 
-        include_pos = returns_filter in ("all", "pos", "billing")
+        include_pos = returns_filter in ("all", "pos", "billing", "sr", "offline", "website")
         include_amazon = returns_filter in ("all", "amazon")
 
-        # 1. POS SALES RETURNS
+        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Combined SR Series: SR-19+)
         if include_pos:
-            pos_q = db.query(SalesReturn)
+            pos_q = db.query(SalesReturn).filter(SalesReturn.status != "Cancelled")
+            if returns_filter == "website":
+                pos_q = pos_q.filter(or_(SalesReturn.return_type.ilike("%WEBSITE%"), SalesReturn.return_type.ilike("%HALTE%")))
+            elif returns_filter == "offline":
+                pos_q = pos_q.filter(SalesReturn.return_type == "OFFLINE")
             if company_id:
                 pos_q = pos_q.filter(SalesReturn.company_id == company_id)
             if date_from:
@@ -2209,8 +2222,12 @@ class SeriesReportService:
                 bill_no = ret.return_number or f"SR-{ret.id}"
                 r_date = ret.return_date or ret.created_at
                 bill_date = r_date.strftime("%d/%m/%Y") if r_date else ""
-                party_name = (ret.customer_name or "Retail Customer A/C").ljust(70)
-                original_bill = ret.sale.bill_number if (ret.sale and ret.sale.bill_number) else (f"JGST-{ret.sale_id}" if ret.sale_id else "")
+                party_name = (ret.customer_name or (ret.sale.customer_name if ret.sale else None) or "Retail Customer A/C").ljust(70)
+                original_bill = (
+                    (ret.sale.invoice_number or ret.sale.bill_number)
+                    if ret.sale and (ret.sale.invoice_number or ret.sale.bill_number)
+                    else (f"JGST-{ret.sale_id}" if ret.sale_id else "")
+                )
 
                 # State
                 sale_state = ret.sale.customer_state if (ret.sale and ret.sale.customer_state) else "Chandigarh"

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc, func, or_
 
 from app.models.db import get_db
-from app.models.schema import HalteWebsiteOrder, Inventory, InventoryMovement, Product, Company, Warehouse
+from app.models.schema import HalteWebsiteOrder, Inventory, InventoryMovement, Product, Company, Warehouse, Sale, SaleItem, SalesReturn
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.api.dependencies import get_current_user
 
@@ -104,9 +104,134 @@ def execute_order_deduction(db: Session, order: HalteWebsiteOrder, user_id: Opti
     order.deducted_at = datetime.utcnow()
     order.deducted_movement_ids = [m["movement_id"] for m in movements_created]
     order.error_message = None
+    ensure_halte_website_sale(db, order, user_id=user_id)
     db.commit()
 
     return movements_created
+
+
+def ensure_halte_website_sale(db: Session, order: HalteWebsiteOrder, user_id: Optional[int] = None) -> Optional[Sale]:
+    """
+    Create or retrieve the corresponding B2C Offline/Website Sale record (`HALTE-<order_id>`)
+    so paid/shipped/delivered Halte.in website orders appear in Offline Bills (Sales History)
+    and can be linked cleanly to SR-series Sales Returns.
+    """
+    state_lower = (order.order_state or "").strip().lower()
+    if state_lower not in ("paid", "shipped", "delivered", "processing") and order.inventory_status != "DEDUCTED":
+        return None
+
+    bill_no = f"HALTE-{order.order_id}"
+    existing = db.query(Sale).filter(
+        Sale.company_id == JSPL_COMPANY_ID,
+        or_(Sale.bill_number == bill_no, Sale.invoice_number == bill_no),
+    ).first()
+    if existing:
+        return existing
+
+    items = order.items or []
+    if not items:
+        return None
+
+    ship_addr = order.shipping_address if isinstance(order.shipping_address, dict) else {}
+    addr_parts = [
+        ship_addr.get("address1") or ship_addr.get("address") or ship_addr.get("street") or "",
+        order.ship_city or ship_addr.get("city") or "",
+        order.ship_state or ship_addr.get("state") or "",
+        order.ship_postal_code or ship_addr.get("postalCode") or ship_addr.get("pincode") or "",
+    ]
+    full_addr = ", ".join([str(p).strip() for p in addr_parts if p and str(p).strip()])
+
+    sale_dt = order.order_time.replace(tzinfo=None) if getattr(order.order_time, "tzinfo", None) else (order.order_time or datetime.utcnow())
+    sale = Sale(
+        company_id=JSPL_COMPANY_ID,
+        idempotency_key=f"HALTE_SALE_{order.order_id}",
+        bill_number=bill_no,
+        invoice_number=bill_no,
+        invoice_type="B2C",
+        transaction_origin="HALTE_WEBSITE",
+        customer_name=order.customer_name or "Website Customer",
+        customer_mobile=order.customer_phone,
+        customer_email=order.customer_email,
+        customer_gstin=None,
+        customer_address=full_addr or None,
+        customer_state=order.ship_state or "Chandigarh",
+        place_of_supply=order.ship_state or "Chandigarh",
+        buyer_order_no=str(order.order_id),
+        sale_date=sale_dt,
+        payment_method="Website",
+        payment_reference=f"HALTE-{order.order_id}",
+        payment_remarks="Halte.in Website Order",
+        status="Completed",
+        created_by=user_id,
+    )
+    db.add(sale)
+    db.flush()
+
+    seller_state = "chandigarh"
+    cust_state = (order.ship_state or "").strip().lower()
+    is_interstate = bool(cust_state and cust_state != seller_state)
+
+    tot_taxable = 0.0
+    tot_tax = 0.0
+    tot_grand = 0.0
+
+    for it in items:
+        raw_sku = str(it.get("sku") or "").strip().upper()
+        if not raw_sku:
+            continue
+        qty = max(1, int(it.get("quantity") or 1))
+        prod = db.query(Product).filter(Product.company_id == JSPL_COMPANY_ID, func.upper(Product.sku) == raw_sku).first()
+        if not prod:
+            prod = db.query(Product).filter(func.upper(Product.sku) == raw_sku).first()
+        if not prod:
+            prod = Product(
+                company_id=JSPL_COMPANY_ID,
+                sku=raw_sku,
+                name=it.get("product_title") or raw_sku,
+                category="HALTE_WEB",
+                default_gst_rate=18.0,
+                item_rate=float(it.get("price_at_purchase") or 0.0),
+                unit="PCS",
+                status="Active",
+            )
+            db.add(prod)
+            db.flush()
+
+        gst_rate = float(prod.default_gst_rate if prod.default_gst_rate is not None else 18.0)
+        incl_price = float(it.get("price_at_purchase") or prod.item_rate or 0.0)
+        unit_excl = round(incl_price / (1.0 + gst_rate / 100.0), 2) if gst_rate > 0 else incl_price
+        line_taxable = round(unit_excl * qty, 2)
+        line_total = round(incl_price * qty, 2)
+        line_tax = round(max(0.0, line_total - line_taxable), 2)
+        cgst = 0.0 if is_interstate else round(line_tax / 2.0, 2)
+        sgst = 0.0 if is_interstate else round(line_tax - cgst, 2)
+        igst = line_tax if is_interstate else 0.0
+
+        db.add(SaleItem(
+            sale_id=sale.id,
+            product_id=prod.id,
+            sku=prod.sku,
+            product_name=it.get("product_title") or prod.name or prod.sku,
+            hsn_sac=prod.hsn or "84248200",
+            unit=prod.unit or "PCS",
+            quantity=qty,
+            selling_price=unit_excl,
+            gst_rate=gst_rate,
+            taxable_amount=line_taxable,
+            cgst=cgst,
+            sgst=sgst,
+            igst=igst,
+            line_total=line_total,
+        ))
+        tot_taxable += line_taxable
+        tot_tax += line_tax
+        tot_grand += line_total
+
+    sale.total_taxable_amount = round(tot_taxable, 2)
+    sale.total_tax = round(tot_tax, 2)
+    sale.grand_total = round(float(order.total_amount or tot_grand), 2)
+    db.flush()
+    return sale
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +310,24 @@ def list_halte_orders(
     offset = (page - 1) * limit
     orders = query.order_by(desc(HalteWebsiteOrder.order_time), desc(HalteWebsiteOrder.order_id)).offset(offset).limit(limit).all()
 
+    bill_nos = [f"HALTE-{o.order_id}" for o in orders]
+    sale_by_bill = {}
+    return_by_sale = {}
+    if bill_nos:
+        linked_sales = db.query(Sale.id, Sale.bill_number).filter(
+            Sale.company_id == JSPL_COMPANY_ID,
+            Sale.bill_number.in_(bill_nos)
+        ).all()
+        sale_by_bill = {b: sid for sid, b in linked_sales}
+        sids = list(sale_by_bill.values())
+        if sids:
+            linked_rets = db.query(SalesReturn.sale_id, SalesReturn.return_number).filter(
+                SalesReturn.sale_id.in_(sids),
+                SalesReturn.status != "Cancelled"
+            ).all()
+            for sid, rno in linked_rets:
+                return_by_sale[sid] = rno
+
     return {
         "success": True,
         "total": total,
@@ -208,7 +351,10 @@ def list_halte_orders(
                 "item_count": sum(int(it.get("quantity", 1)) for it in (o.items or [])),
                 "inventory_status": o.inventory_status,
                 "deducted_at": o.deducted_at.isoformat() if o.deducted_at else None,
-                "error_message": o.error_message
+                "error_message": o.error_message,
+                "sale_id": sale_by_bill.get(f"HALTE-{o.order_id}"),
+                "invoice_number": f"HALTE-{o.order_id}" if sale_by_bill.get(f"HALTE-{o.order_id}") else None,
+                "return_number": return_by_sale.get(sale_by_bill.get(f"HALTE-{o.order_id}")),
             }
             for o in orders
         ]
@@ -324,6 +470,20 @@ def sync_orders_from_halte(
             execute_values(cur, query, rows)
         db.commit()
 
+    # Ensure fulfilled Halte.in website orders are visible in Offline Bills / Sales History
+    synced_sales_count = 0
+    fulfilled_orders = db.query(HalteWebsiteOrder).filter(
+        func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered", "processing"])
+    ).all()
+    uid = getattr(current_user, "id", None)
+    for ord_obj in fulfilled_orders:
+        try:
+            if ensure_halte_website_sale(db, ord_obj, user_id=uid):
+                synced_sales_count += 1
+        except Exception as e:
+            logger.error(f"Halte sale link error on order #{ord_obj.order_id}: {e}")
+    db.commit()
+
     # Optional auto-deduction for paid orders
     auto_deducted_count = 0
     if req.auto_deduct_paid:
@@ -333,7 +493,7 @@ def sync_orders_from_halte(
         ).all()
         for ord_obj in pending_orders:
             try:
-                execute_order_deduction(db, ord_obj, user_id=getattr(current_user, "id", None))
+                execute_order_deduction(db, ord_obj, user_id=uid)
                 auto_deducted_count += 1
             except Exception as e:
                 logger.error(f"Auto-deduction error on order #{ord_obj.order_id}: {e}")
@@ -342,8 +502,27 @@ def sync_orders_from_halte(
         "success": True,
         "message": f"Halte orders sync completed. Synced {len(rows)} orders into database.",
         "total_fetched": len(raw_orders),
-        "auto_deducted": auto_deducted_count
+        "auto_deducted": auto_deducted_count,
+        "synced_sales": synced_sales_count,
     }
+
+
+@router.post("/sync-to-sales")
+def sync_halte_orders_to_sales(
+    db: Session = Depends(get_db),
+    current_user: Optional[Any] = Depends(get_current_user)
+):
+    """Ensure all paid/shipped/delivered Halte.in website orders are registered in Offline Bills / Sales History."""
+    uid = getattr(current_user, "id", None)
+    orders = db.query(HalteWebsiteOrder).filter(
+        func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered", "processing"])
+    ).order_by(HalteWebsiteOrder.order_time.asc()).all()
+    created_or_linked = 0
+    for ord_obj in orders:
+        if ensure_halte_website_sale(db, ord_obj, user_id=uid):
+            created_or_linked += 1
+    db.commit()
+    return {"success": True, "synced_sales": created_or_linked}
 
 
 @router.post("/{order_id}/deduct", response_model=DeductResponse)

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { amazonReturnsService } from '../../services/amazonReturnsService';
 import { warehouseService } from '../../services/warehouse';
 import { useNotificationStore } from '../../stores/notificationStore';
+import useCompanyStore from '../../stores/useCompanyStore';
 import { DataTable, TableHeader, TableRow } from '../../components/DataTable';
 import Button from '../../components/forms/Button';
 import { formatDate } from '../../utils/dateUtils';
@@ -18,12 +19,13 @@ const AmazonReturns = () => {
     const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
     const [inspectionNotes, setInspectionNotes] = useState('');
     
+    const { companyId } = useCompanyStore();
     const queryClient = useQueryClient();
     const addNotification = useNotificationStore(state => state.addNotification);
 
     // Fetch active warehouses
     const { data: warehouses = [] } = useQuery({
-        queryKey: ['warehouses'],
+        queryKey: ['warehouses', companyId],
         queryFn: async () => {
             const data = await warehouseService.getWarehouses();
             return Array.isArray(data) ? data : (data?.items || []);
@@ -31,7 +33,7 @@ const AmazonReturns = () => {
     });
 
     const { data: returns = [], isLoading } = useQuery({
-        queryKey: ['amazonReturns', statusFilter, verificationFilter, seriesFilter, search],
+        queryKey: ['amazonReturns', companyId, statusFilter, verificationFilter, seriesFilter, search],
         queryFn: async () => {
             const params = {};
             if (statusFilter) params.status = statusFilter;
@@ -48,7 +50,7 @@ const AmazonReturns = () => {
     });
 
     const { data: syncStatus } = useQuery({
-        queryKey: ['amazonReturnsSyncStatus'],
+        queryKey: ['amazonReturnsSyncStatus', companyId],
         queryFn: async () => {
             const data = await amazonReturnsService.getSyncStatus();
             return data;
@@ -201,6 +203,17 @@ const AmazonReturns = () => {
                     </Button>
                 </div>
             </div>
+
+            {/* Not Configured Notice for Company (e.g. BKR prior to credentials) */}
+            {syncStatus && syncStatus.configured === false && (
+                <div style={{
+                    background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px',
+                    padding: '12px 16px', marginBottom: '12px', color: '#92400e', fontSize: '13px'
+                }}>
+                    <strong>Amazon SP-API Not Connected ({syncStatus.company_code || 'Company'}):</strong>{' '}
+                    Missing environment variables: {(syncStatus.missing_fields || []).join(', ')}. Once inserted in Render, Amazon returns sync activates automatically.
+                </div>
+            )}
 
             {/* Inventory Verification Guardrail Banner */}
             <div className={styles.guardrailBanner}>
