@@ -9,17 +9,82 @@ from app.models.schema import Warehouse, InventoryMovement
 class SalesReturnService:
 
     @staticmethod
+    def resequence_sr_series(db: Session, company_id: int, start_number: int = 19) -> int:
+        """
+        Combine all active SR-series returns (Offline + Halte Website returns, excluding closed historical Oct SR-001)
+        and assign sequential SR-19, SR-20, SR-21... numbers chronologically by return_date.
+        """
+        from sqlalchemy import func
+        from app.models.schema import DocumentSequence, DocumentTypeEnum
+
+        sr_returns = (
+            db.query(SalesReturn)
+            .filter(
+                SalesReturn.company_id == company_id,
+                SalesReturn.status != "Cancelled",
+                ~SalesReturn.return_type.ilike("%AMAZON%"),
+                ~SalesReturn.return_type.ilike("%GGSR%"),
+                SalesReturn.return_number != "SR-001",
+            )
+            .order_by(func.coalesce(SalesReturn.return_date, SalesReturn.created_at).asc(), SalesReturn.id.asc())
+            .all()
+        )
+        if not sr_returns:
+            return 0
+
+        updates = []
+        seq_num = start_number
+        for ret in sr_returns:
+            target_no = f"SR-{seq_num}"
+            seq_num += 1
+            if ret.return_number != target_no:
+                updates.append((ret, ret.return_number, target_no))
+
+        if updates:
+            # Pass 1: Move changed rows to unique temporary numbers to satisfy UNIQUE(return_number)
+            for ret, _old_no, _target_no in updates:
+                ret.return_number = f"TMP-SR-{ret.id}-{uuid.uuid4().hex[:6]}"
+            db.flush()
+
+            # Pass 2: Assign final chronological SR-19, SR-20... numbers and sync movement refs
+            for ret, old_no, target_no in updates:
+                ret.return_number = target_no
+                if old_no:
+                    db.query(InventoryMovement).filter(
+                        InventoryMovement.company_id == company_id,
+                        InventoryMovement.reference_id == old_no,
+                        InventoryMovement.source == "Customer Return",
+                    ).update({InventoryMovement.reference_id: target_no}, synchronize_session=False)
+            db.flush()
+
+        max_assigned = start_number + len(sr_returns) - 1
+        seqs = (
+            db.query(DocumentSequence)
+            .filter(
+                DocumentSequence.company_id == company_id,
+                DocumentSequence.document_type == DocumentTypeEnum.RETURN,
+                DocumentSequence.prefix == "SR",
+            )
+            .all()
+        )
+        for s in seqs:
+            s.last_number = max_assigned
+        db.flush()
+        return len(sr_returns)
+
+    @staticmethod
     def create_draft(db: Session, company_id: int, return_data: dict, user_id: int = None) -> SalesReturn:
+        from app.models.schema import Sale
+        from datetime import datetime as dt
         return_type = (return_data.get("return_type") or "OFFLINE").strip().upper()
         return_number = return_data.get("return_number")
-        is_offline = "AMAZON" not in return_type and "GGSR" not in return_type
-        if not return_number or return_number.startswith("RTN-") or (is_offline and not return_number.startswith("SR-")):
+        is_offline_or_website = "AMAZON" not in return_type and "GGSR" not in return_type
+        if not return_number or return_number.startswith("RTN-") or (is_offline_or_website and not return_number.startswith("SR-")):
             from app.services.document_number_service import DocumentNumberService
             from app.models.schema import DocumentTypeEnum
             from app.services.invoice_number_service import _get_fiscal_year_string
-            from datetime import datetime as dt
             fy = _get_fiscal_year_string(dt.today().date())
-            prefix = "SR" if is_offline else "GGSR"
+            prefix = "SR" if is_offline_or_website else "GGSR"
             return_number = DocumentNumberService.generate_number(
                 db=db,
                 company_id=company_id,
@@ -28,13 +93,31 @@ class SalesReturnService:
                 prefix_override=prefix
             )
 
+        raw_rdate = return_data.get("return_date")
+        parsed_rdate = dt.utcnow()
+        if isinstance(raw_rdate, dt):
+            parsed_rdate = raw_rdate
+        elif isinstance(raw_rdate, str) and raw_rdate.strip():
+            try:
+                parsed_rdate = dt.fromisoformat(raw_rdate.strip().replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                pass
+
+        sale_id = return_data.get("sale_id")
+        cust_name = return_data.get("customer_name")
+        if not cust_name and sale_id:
+            linked_sale = db.query(Sale).filter(Sale.id == sale_id, Sale.company_id == company_id).first()
+            if linked_sale:
+                cust_name = linked_sale.customer_name
+
         sales_return = SalesReturn(
             company_id=company_id,
             idempotency_key=return_data.get("idempotency_key"),
-            sale_id=return_data.get("sale_id"),
+            sale_id=sale_id,
             return_number=return_number,
             return_type=return_type,
-            customer_name=return_data.get("customer_name"),
+            return_date=parsed_rdate,
+            customer_name=cust_name,
             total_taxable_amount=return_data.get("total_taxable_amount", 0.0),
             total_tax=return_data.get("total_tax", 0.0),
             grand_total=return_data.get("grand_total", 0.0),
@@ -102,8 +185,10 @@ class SalesReturnService:
                 prod = db.query(Product).filter(Product.id == item.get("product_id")).first()
 
             returned_qty = int(item.get("returned_quantity", 1))
-            unit_price = float(item.get("unit_price") or (prod.selling_price if prod and prod.selling_price else 0.0))
-            tax_rate = float(item.get("tax_rate") or (prod.gst_rate if prod and prod.gst_rate is not None else 18.0))
+            default_rate = getattr(prod, "item_rate", 0.0) if prod else 0.0
+            default_gst = getattr(prod, "default_gst_rate", None) if prod else None
+            unit_price = float(item.get("unit_price") if item.get("unit_price") is not None else (default_rate or 0.0))
+            tax_rate = float(item.get("tax_rate") if item.get("tax_rate") is not None else (default_gst if default_gst is not None else 18.0))
             taxable_val = unit_price * returned_qty
             tax_amount = taxable_val * (tax_rate / 100.0)
             total_price = taxable_val + tax_amount
@@ -114,7 +199,7 @@ class SalesReturnService:
                 product_id=prod.id if prod else item.get("product_id"),
                 sku_snapshot=sku or (prod.sku if prod else "ITEM"),
                 product_name_snapshot=item.get("product_name_snapshot") or item.get("product_name") or (prod.name if prod else sku),
-                hsn_snapshot=item.get("hsn_snapshot") or (prod.hsn_code if prod else "9503"),
+                hsn_snapshot=item.get("hsn_snapshot") or (getattr(prod, "hsn", None) if prod else None) or "9503",
                 unit_snapshot=item.get("unit_snapshot") or (prod.unit if prod else "PCS"),
                 returned_quantity=returned_qty,
                 return_reason=item.get("return_reason") or "Customer Return",
@@ -144,6 +229,11 @@ class SalesReturnService:
         )
         
         db.flush()
+
+        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
+        if is_offline_or_website:
+            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+
         logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return
 
@@ -159,15 +249,18 @@ class SalesReturnService:
         
         # 1. Try to find the originating warehouse from the original Sale's inventory movements
         if not target_warehouse_id and sales_return.sale_id:
+            mov_refs = [sales_return.sale.bill_number]
+            if (sales_return.sale.bill_number or "").startswith("HALTE-"):
+                mov_refs.append(f"HALTE-ORD-{sales_return.sale.bill_number.replace('HALTE-', '')}")
             movement = db.query(InventoryMovement).filter(
-                InventoryMovement.reference_id == sales_return.sale.bill_number,
-                InventoryMovement.source.in_(["POS_SALE", "OFFLINE_POS", "B2B_SALE"])
+                InventoryMovement.reference_id.in_(mov_refs),
+                InventoryMovement.source.in_(["POS_SALE", "OFFLINE_POS", "B2B_SALE", "WEBSITE_HALTE"])
             ).first()
             if movement:
                 target_warehouse_id = movement.warehouse_id
                 print(f"[SALES RETURN] Found original warehouse: {target_warehouse_id} via movement source: {movement.source}")
 
-        # 2. Fallback to the company's default active warehouse
+        # 2. Fallback to the company's default active warehouse (VSHB for JSPL / BKR_CENTRAL for BKR)
         if not target_warehouse_id:
             warehouses = db.query(Warehouse).filter(
                 Warehouse.company_id == company_id,
@@ -180,7 +273,7 @@ class SalesReturnService:
             for w in warehouses:
                 code = (w.code or "").strip().upper()
                 name = (w.name or "").strip().lower()
-                if code in ["DEFAULT", "MAIN", "POS"] or "default" in name or "main" in name:
+                if code in ["VSHB", "BKR_CENTRAL", "DEFAULT", "MAIN", "POS"] or "default" in name or "main" in name:
                     target_warehouse_id = w.id
                     break
 
@@ -212,6 +305,11 @@ class SalesReturnService:
         )
         
         db.flush()
+
+        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
+        if is_offline_or_website:
+            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+
         logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return
 
@@ -235,5 +333,10 @@ class SalesReturnService:
         )
         
         db.flush()
+
+        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
+        if is_offline_or_website:
+            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+
         logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return

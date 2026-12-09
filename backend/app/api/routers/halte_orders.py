@@ -208,7 +208,7 @@ def list_halte_orders(
                 "item_count": sum(int(it.get("quantity", 1)) for it in (o.items or [])),
                 "inventory_status": o.inventory_status,
                 "deducted_at": o.deducted_at.isoformat() if o.deducted_at else None,
-                "error_message": o.error_message
+                "error_message": o.error_message,
             }
             for o in orders
         ]

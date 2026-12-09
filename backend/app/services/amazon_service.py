@@ -7,7 +7,7 @@ from typing import Tuple, Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from app.services.amazon_client import get_amazon_client
+from app.services.amazon_client import get_amazon_client, MockAmazonClient, get_amazon_connection_status
 from app.models.schema import (
     Product, Warehouse, WarehouseType, WarehouseExternalMapping, AmazonSyncLog,
     AmazonLiveAllocation, AmazonOrderEventLog, AmazonDLQ, AmazonNetworkType, AllocationStatus, DLQType
@@ -88,7 +88,19 @@ class AmazonService:
         - Records status in AmazonSyncLog.
         """
         start_time = datetime.utcnow()
-        client = get_amazon_client()
+        client = get_amazon_client(company_id=company_id, db=db)
+        if isinstance(client, MockAmazonClient):
+            status_info = get_amazon_connection_status(company_id=company_id, db=db)
+            logger.info(f"Amazon SP-API credentials not configured for {status_info['company_code']} (company_id={company_id}); skipping live order sync.")
+            return {
+                "status": "NOT_CONFIGURED",
+                "company_code": status_info["company_code"],
+                "missing_fields": status_info["missing_fields"],
+                "orders_processed": 0,
+                "skipped_duplicates": 0,
+                "failed_items": 0,
+                "unknown_skus": [],
+            }
 
         # 1. Determine sync start date
         if since is None:

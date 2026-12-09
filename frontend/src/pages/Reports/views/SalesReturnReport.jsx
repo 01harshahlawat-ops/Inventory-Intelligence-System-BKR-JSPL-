@@ -17,18 +17,20 @@ export const SalesReturnReport = () => {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [status, setStatus] = useState('ALL');
+  const [series, setSeries] = useState('ALL');
   const [isExporting, setIsExporting] = useState(false);
   const [selectedReturn, setSelectedReturn] = useState(null);
   const limit = 20;
 
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
-    queryKey: ['salesReturnsReport', { page, search, dateFrom, dateTo, status, companyId }],
+    queryKey: ['salesReturnsReport', { page, search, dateFrom, dateTo, status, series, companyId }],
     queryFn: async () => {
       const params = { page, limit };
       if (search?.trim()) params.search = search.trim();
       if (dateFrom?.trim()) params.date_from = dateFrom.trim();
       if (dateTo?.trim()) params.date_to = dateTo.trim();
       if (status && status !== 'ALL') params.status = status;
+      if (series && series !== 'ALL') params.series = series;
 
       return reportsService.getSalesReturnsReport(params);
     }
@@ -51,6 +53,7 @@ export const SalesReturnReport = () => {
       const response = await reportsService.downloadSalesReturnsReport({
         dateFrom,
         dateTo,
+        series: series === 'ALL' ? 'all' : series.toLowerCase(),
         format
       });
 
@@ -252,6 +255,18 @@ export const SalesReturnReport = () => {
         onEndDateChange={(val) => { setDateTo(val); setPage(1); }}
         customFilters={[
           {
+            label: 'Series',
+            value: series,
+            onChange: (val) => { setSeries(val); setPage(1); },
+            options: [
+              { value: 'ALL', label: 'All Returns (SR + GGSR)' },
+              { value: 'SR', label: 'SR Series (Offline + Halte Website)' },
+              { value: 'OFFLINE', label: 'Offline Returns (SR)' },
+              { value: 'WEBSITE', label: 'Website Returns - Halte.in (SR)' },
+              { value: 'GGSR', label: 'Amazon Returns (GGSR)' }
+            ]
+          },
+          {
             label: 'Status',
             value: status,
             onChange: (val) => { setStatus(val); setPage(1); },
@@ -266,7 +281,7 @@ export const SalesReturnReport = () => {
         onRefresh={() => refetch()}
         isRefreshing={isFetching}
         exportEndpoint="/api/business-reports/sales-returns/export"
-        exportParams={{ date_from: dateFrom, date_to: dateTo, format: 'csv' }}
+        exportParams={{ date_from: dateFrom, date_to: dateTo, series: series === 'ALL' ? 'all' : series.toLowerCase(), format: 'csv' }}
         exportFileName={`Sales_Returns_${companyCode || 'Register'}.csv`}
         onPrint={() => window.print()}
       />

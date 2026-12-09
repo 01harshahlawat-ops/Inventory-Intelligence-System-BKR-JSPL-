@@ -9,9 +9,9 @@ import Button from '../../components/forms/Button';
 import styles from './SalesHistoryPage.module.css';
 import { formatDate } from '../../utils/dateUtils';
 import useCompanyStore from '../../stores/useCompanyStore';
-import { FiEye, FiRefreshCw, FiCheck, FiX, FiClock, FiEdit, FiXCircle, FiDownload, FiUpload } from 'react-icons/fi';
+import { FiEye, FiRefreshCw, FiCheck, FiX, FiClock, FiEdit, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
 
-const SalesHistoryPage = () => {
+const SalesHistoryPage = ({ serviceOnly = false }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentCompany = useCompanyStore(state => state.currentCompany);
@@ -20,6 +20,7 @@ const SalesHistoryPage = () => {
   // Filters
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('');
+  const [seriesFilter, setSeriesFilter] = useState(serviceOnly ? 'SERVICE' : '');
   const [invoiceType, setInvoiceType] = useState('');
   const [returnStatus, setReturnStatus] = useState('');
   const [tallyStatus, setTallyStatus] = useState('');
@@ -37,13 +38,16 @@ const SalesHistoryPage = () => {
   const [importingResponse, setImportingResponse] = useState(false);
   const fileInputRef = React.useRef(null);
 
+  const effectiveSeries = serviceOnly ? 'SERVICE' : seriesFilter;
+
   const { data, isLoading } = useQuery({
-    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, invoiceType, returnStatus, tallyStatus, einvoiceStatus, startDate, endDate],
+    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, effectiveSeries, invoiceType, returnStatus, tallyStatus, einvoiceStatus, startDate, endDate],
     queryFn: () => posService.getSalesHistory({
       skip, limit,
       company_id: currentCompany?.id,
       search: search || undefined,
       status: status || undefined,
+      series: effectiveSeries || undefined,
       invoice_type: invoiceType || undefined,
       return_status: returnStatus || undefined,
       tally_status: tallyStatus || undefined,
@@ -275,7 +279,7 @@ const SalesHistoryPage = () => {
       render: (_, sale) => (
         <>
           <div className={styles.customerName}>{sale.customer_name || 'Walk-in'}</div>
-          {sale.customer_gstin && <div className={styles.customerGstin}>{sale.customer_gstin}</div>}
+          {sale.invoice_type === 'B2B' && sale.customer_gstin && <div className={styles.customerGstin}>{sale.customer_gstin}</div>}
         </>
       )
     },
@@ -383,11 +387,16 @@ const SalesHistoryPage = () => {
     <div className={styles.historyContainer}>
       <div className={styles.header}>
         <div>
-          <h1 style={{ margin: 0 }}>Sales History</h1>
+          <h1 style={{ margin: 0 }}>{serviceOnly ? 'Service Series Bills' : 'Sales History'}</h1>
           <span style={{ fontSize: '13px', color: '#64748b' }}>
-            Company: <strong>{companyCode}</strong> ({currentCompany?.name || companyCode})
+            Company: <strong>{companyCode}</strong> ({currentCompany?.name || companyCode}){serviceOnly ? ' • Dedicated SERVICE- & SERV- Billing Register' : ''}
           </span>
         </div>
+        {serviceOnly && (
+          <Button onClick={() => navigate('/service-bills/new')}>
+            <FiPlus /> New Service Bill
+          </Button>
+        )}
       </div>
 
       {/* KPI Cards: Total Sale View in Round Off */}
@@ -456,6 +465,22 @@ const SalesHistoryPage = () => {
           </div>
         </div>
         <div className={styles.filtersRow}>
+          {!serviceOnly && (
+            <select
+              className={styles.filterSelect}
+              value={seriesFilter}
+              onChange={(e) => {
+                setSeriesFilter(e.target.value);
+                setSkip(0);
+              }}
+            >
+              <option value="">All Series</option>
+              <option value="GST">GST Series (GST-)</option>
+              <option value="JGST">JGST Series (JGST-)</option>
+              <option value="SERVICE">Service Series (SERVICE- / SERV-)</option>
+              <option value="BKR">BKR Series (BKR-)</option>
+            </select>
+          )}
           <select 
             className={styles.filterSelect}
             value={status}

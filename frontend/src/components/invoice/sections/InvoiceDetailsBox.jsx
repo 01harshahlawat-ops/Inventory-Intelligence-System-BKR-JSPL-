@@ -5,10 +5,11 @@ import { formatDate } from '../../../utils/dateUtils';
 const InvoiceDetailsBox = ({ invoice }) => {
   const customer = invoice?.customer || {};
   const shipping = invoice?.shipping;
+  const isB2c = (invoice?.invoice_type || 'B2C').toUpperCase() === 'B2C';
   
   const customerName = customer?.name || '';
   const customerPhone = customer?.phone || customer?.mobile || '';
-  const customerGstin = customer?.gstin || '';
+  const customerGstin = isB2c ? '' : (customer?.gstin || '');
   const customerAddress = customer?.address || '';
   const customerPincode = customer?.pincode || customer?.postal_code || '';
 
@@ -37,9 +38,11 @@ const InvoiceDetailsBox = ({ invoice }) => {
         <div className={styles.partyBoxRow}>
           <strong>PIN CODE:</strong> {customerPincode}
         </div>
-        <div className={styles.partyBoxRow}>
-          <strong>GST NO:- </strong>{customerGstin}
-        </div>
+        {!isB2c && (
+          <div className={styles.partyBoxRow}>
+            <strong>GST NO:- </strong>{customerGstin}
+          </div>
+        )}
         <div className={styles.partyBoxRow}>
           <strong>PHONE NO.: </strong>{customerPhone}
         </div>

@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import api from '../../services/api';
+import { useNavigate } from 'react-router-dom';
 import halteServiceBookingService from '../../services/halteServiceBookingService';
 import { useNotificationStore } from '../../stores/notificationStore';
-import useCompanyStore from '../../stores/useCompanyStore';
 import { formatDate } from '../../utils/dateUtils';
+import { ROUTES } from '../../constants/routes';
 import { 
   FiTool, FiGlobe, FiClock, FiCheckCircle, FiSearch, 
   FiRefreshCw, FiEye, FiX, FiPlus, FiAlertCircle 
@@ -13,22 +12,7 @@ import styles from './ServiceDashboard.module.css';
 
 export default function ServiceDashboard() {
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const { addNotification } = useNotificationStore();
-  const currentCompany = useCompanyStore(state => state.currentCompany);
-
-  // Tab: 'halte' (default) or 'offline'
-  const initialTab = searchParams.get('tab') || 'halte';
-  const [activeTab, setActiveTab] = useState(initialTab);
-
-  // Offline service stats
-  const [offlineStats, setOfflineStats] = useState({
-    pending: 0,
-    completed: 0,
-    replacements: 0,
-    upcomingReminders: 0
-  });
-  const [offlineLoading, setOfflineLoading] = useState(false);
 
   // Halte Service Portal state
   const [halteBookings, setHalteBookings] = useState([]);
@@ -42,38 +26,6 @@ export default function ServiceDashboard() {
 
   // Selected Booking Modal
   const [selectedBooking, setSelectedBooking] = useState(null);
-
-  const switchTab = (tab) => {
-    setActiveTab(tab);
-    setSearchParams({ tab });
-  };
-
-  // Fetch Offline Service Data
-  const fetchOfflineData = useCallback(async () => {
-    if (!currentCompany?.id) return;
-    try {
-      setOfflineLoading(true);
-      const [activeRes, historyRes, remindersRes] = await Promise.all([
-        api.get('/api/services/?status=active').catch(() => ({ data: [] })),
-        api.get('/api/services/?status=history').catch(() => ({ data: [] })),
-        api.get('/api/service-reminders').catch(() => ({ data: [] }))
-      ]);
-
-      const activeServices = activeRes.data?.items || activeRes.data || [];
-      const historyServices = historyRes.data?.items || historyRes.data || [];
-      const reminders = remindersRes.data?.items || remindersRes.data || [];
-
-      const pending = activeServices.filter(s => s.status === 'Pending').length;
-      const completed = historyServices.filter(s => s.status === 'Completed').length;
-      const upcomingReminders = reminders.filter(r => r.status === 'Pending').length;
-
-      setOfflineStats({ pending, completed, replacements: 0, upcomingReminders });
-    } catch (err) {
-      console.error('Error fetching offline service data:', err);
-    } finally {
-      setOfflineLoading(false);
-    }
-  }, [currentCompany]);
 
   // Fetch Halte Service Portal Bookings
   const fetchHalteData = useCallback(async () => {
@@ -101,8 +53,7 @@ export default function ServiceDashboard() {
 
   useEffect(() => {
     fetchHalteData();
-    fetchOfflineData();
-  }, [fetchHalteData, fetchOfflineData]);
+  }, [fetchHalteData]);
 
   // Handle Quick Status Update on Halte.in
   const handleStatusUpdate = async (bookingId, newStatus) => {
@@ -133,55 +84,40 @@ export default function ServiceDashboard() {
       <div className={styles.header}>
         <div className={styles.titleArea}>
           <h1>
-            <FiTool style={{ color: '#2563eb' }} />
-            Service Management & Halte Portal
+            <FiGlobe style={{ color: '#2563eb' }} />
+            Halte.in Service Web Portal
           </h1>
-          <p>Unified service operations across Halte.in web customer bookings and offline BKR workshop job cards.</p>
-
-          <div className={styles.tabNav}>
-            <button 
-              className={`${styles.tabBtn} ${activeTab === 'halte' ? styles.tabBtnActive : ''}`}
-              onClick={() => switchTab('halte')}
-            >
-              <FiGlobe />
-              Halte.in Web Bookings (Portal)
-              <span className={styles.tabBadge}>{halteSummary.total}</span>
-            </button>
-            <button 
-              className={`${styles.tabBtn} ${activeTab === 'offline' ? styles.tabBtnActive : ''}`}
-              onClick={() => switchTab('offline')}
-            >
-              <FiTool />
-              Offline Service Records (BKR)
-            </button>
-          </div>
+          <p>Live repair & service bookings synced from Halte.in. For repair invoices use Service Series Bills.</p>
         </div>
 
-        <div>
-          {activeTab === 'halte' ? (
-            <button 
-              className={styles.btnSecondary}
-              onClick={fetchHalteData}
-              disabled={halteLoading}
-            >
-              <FiRefreshCw className={halteLoading ? 'spin-icon' : ''} />
-              Refresh Portal
-            </button>
-          ) : (
-            <button 
-              className={styles.btnPrimary}
-              onClick={() => navigate('/service/create')}
-            >
-              <FiPlus />
-              + New Service Record
-            </button>
-          )}
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            className={styles.btnSecondary}
+            onClick={fetchHalteData}
+            disabled={halteLoading}
+          >
+            <FiRefreshCw className={halteLoading ? 'spin-icon' : ''} />
+            Refresh Portal
+          </button>
+          <button
+            className={styles.btnSecondary}
+            onClick={() => navigate(ROUTES.SERVICE_BILLS)}
+          >
+            <FiTool />
+            Service Series Bills
+          </button>
+          <button
+            className={styles.btnPrimary}
+            onClick={() => navigate(ROUTES.SERVICE_BILL_CREATE)}
+          >
+            <FiPlus />
+            New Service Bill
+          </button>
         </div>
       </div>
 
-      {/* TAB 1: HALTE SERVICE PORTAL */}
-      {activeTab === 'halte' && (
-        <>
+      {/* HALTE SERVICE PORTAL */}
+      <>
           {/* Halte Metrics */}
           <div className={styles.metricsGrid}>
             <div className={styles.metricCard} onClick={() => setStatusFilter('')}>
@@ -354,27 +290,6 @@ export default function ServiceDashboard() {
             </div>
           </div>
         </>
-      )}
-
-      {/* TAB 2: OFFLINE SERVICE RECORDS */}
-      {activeTab === 'offline' && (
-        <div className={styles.metricsGrid}>
-          <div className={styles.metricCard} onClick={() => navigate('/service/records')}>
-            <div className={styles.metricLabel}>Active / Pending Offline</div>
-            <div className={styles.metricValue}>{offlineStats.pending}</div>
-          </div>
-          
-          <div className={styles.metricCard} onClick={() => navigate('/service/history')}>
-            <div className={styles.metricLabel}>Completed Services</div>
-            <div className={styles.metricValue}>{offlineStats.completed}</div>
-          </div>
-          
-          <div className={styles.metricCard} onClick={() => navigate('/service/reminders')}>
-            <div className={styles.metricLabel}>Upcoming Reminders</div>
-            <div className={styles.metricValue}>{offlineStats.upcomingReminders}</div>
-          </div>
-        </div>
-      )}
 
       {/* Selected Booking Modal */}
       {selectedBooking && (

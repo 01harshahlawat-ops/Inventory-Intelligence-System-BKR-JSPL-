@@ -1,7 +1,8 @@
 import React from 'react';
 import styles from '../InvoiceRenderer.module.css';
 
-const InvoiceParties = ({ company, customer, shipping }) => {
+const InvoiceParties = ({ company, customer, shipping, invoiceType = 'B2C' }) => {
+  const isB2c = (invoiceType || 'B2C').toUpperCase() === 'B2C';
   return (
     <div className={styles.partiesGrid}>
       <div className={styles.partyBox}>
@@ -19,7 +20,7 @@ const InvoiceParties = ({ company, customer, shipping }) => {
         <div className={styles.partyName}>{customer?.name}</div>
         <div className={styles.partyDetail}>{customer?.address}</div>
         <div className={styles.partyDetail}>{customer?.state} {customer?.state_code ? `(Code: ${customer.state_code})` : ''}</div>
-        {customer?.gstin && <div className={styles.partyDetail}><strong>GSTIN:</strong> {customer.gstin}</div>}
+        {!isB2c && customer?.gstin && <div className={styles.partyDetail}><strong>GSTIN:</strong> {customer.gstin}</div>}
         {customer?.place_of_supply && <div className={styles.partyDetail}><strong>Place of Supply:</strong> {customer.place_of_supply}</div>}
         {(customer?.phone || customer?.mobile) && <div className={styles.partyDetail}><strong>Phone:</strong> {customer.phone || customer.mobile}</div>}
       </div>
@@ -30,7 +31,7 @@ const InvoiceParties = ({ company, customer, shipping }) => {
           <div className={styles.partyName}>{shipping?.name}</div>
           <div className={styles.partyDetail}>{shipping?.address}</div>
           <div className={styles.partyDetail}>{shipping?.state} {shipping?.state_code ? `(Code: ${shipping.state_code})` : ''}</div>
-          {shipping?.gstin && <div className={styles.partyDetail}><strong>GSTIN:</strong> {shipping?.gstin}</div>}
+          {!isB2c && shipping?.gstin && <div className={styles.partyDetail}><strong>GSTIN:</strong> {shipping?.gstin}</div>}
         </div>
       )}
     </div>

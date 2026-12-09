@@ -1006,7 +1006,7 @@ class SeriesReportService:
             bill_no = sale.invoice_number or sale.bill_number
             bill_date = sale.sale_date.strftime("%d/%m/%Y") if sale.sale_date else ""
             party_name = sale.customer_name or "CUSTOMER A/C"
-            gst_no = sale.customer_gstin or ""
+            gst_no = "" if (sale.invoice_type or "B2C").strip().upper() == "B2C" else (sale.customer_gstin or "")
             gst_state = sale.customer_state or deduce_state_from_gstin(gst_no, "Chandigarh")
 
             addr_parts = [p.strip() for p in (sale.customer_address or "").replace("\r", "\n").split("\n") if p.strip()]
@@ -1096,7 +1096,7 @@ class SeriesReportService:
                 rate_1_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
                 cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
-                is_credit = bool(sale.customer_gstin) or sale.invoice_type == "B2B" or \
+                is_credit = (sale.invoice_type or "B2C").strip().upper() == "B2B" or \
                             (sale.payment_method or "").lower() in ["credit", "unpaid", "bank transfer", "cheque", "neft", "rtgs"]
                 
                 credit_col = net_amt if is_credit else ""
@@ -2182,12 +2182,16 @@ class SeriesReportService:
         grand_gross = 0.0
         grand_net = 0.0
 
-        include_pos = returns_filter in ("all", "pos", "billing")
+        include_pos = returns_filter in ("all", "pos", "billing", "sr", "offline", "website")
         include_amazon = returns_filter in ("all", "amazon")
 
-        # 1. POS SALES RETURNS
+        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Combined SR Series: SR-19+)
         if include_pos:
-            pos_q = db.query(SalesReturn)
+            pos_q = db.query(SalesReturn).filter(SalesReturn.status != "Cancelled")
+            if returns_filter == "website":
+                pos_q = pos_q.filter(or_(SalesReturn.return_type.ilike("%WEBSITE%"), SalesReturn.return_type.ilike("%HALTE%")))
+            elif returns_filter == "offline":
+                pos_q = pos_q.filter(SalesReturn.return_type == "OFFLINE")
             if company_id:
                 pos_q = pos_q.filter(SalesReturn.company_id == company_id)
             if date_from:
@@ -2209,13 +2213,21 @@ class SeriesReportService:
                 bill_no = ret.return_number or f"SR-{ret.id}"
                 r_date = ret.return_date or ret.created_at
                 bill_date = r_date.strftime("%d/%m/%Y") if r_date else ""
-                party_name = (ret.customer_name or "Retail Customer A/C").ljust(70)
-                original_bill = ret.sale.bill_number if (ret.sale and ret.sale.bill_number) else (f"JGST-{ret.sale_id}" if ret.sale_id else "")
+                party_name = (ret.customer_name or (ret.sale.customer_name if ret.sale else None) or "Retail Customer A/C").ljust(70)
+                original_bill = (
+                    (ret.sale.invoice_number or ret.sale.bill_number)
+                    if ret.sale and (ret.sale.invoice_number or ret.sale.bill_number)
+                    else (f"JGST-{ret.sale_id}" if ret.sale_id else "")
+                )
 
                 # State
                 sale_state = ret.sale.customer_state if (ret.sale and ret.sale.customer_state) else "Chandigarh"
                 gst_state_name, gst_state_code = get_state_info(sale_state)
-                gst_no = (ret.sale.customer_gstin if (ret.sale and ret.sale.customer_gstin) else "") or " "
+                gst_no = (
+                    ret.sale.customer_gstin
+                    if (ret.sale and (ret.sale.invoice_type or "B2C").strip().upper() == "B2B" and ret.sale.customer_gstin)
+                    else ""
+                ) or " "
 
                 b_tax = 0.0
                 b_qty = 0

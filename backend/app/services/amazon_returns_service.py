@@ -34,7 +34,7 @@ class AmazonReturnsService:
         They are stored with inspection_status=None and require explicit human verification
         before any inventory movements occur.
         """
-        client = get_amazon_returns_client()
+        client = get_amazon_returns_client(company_id=company_id, db=db)
         returns_data = client.fetch_returns(since=since)
         
         records_created = 0

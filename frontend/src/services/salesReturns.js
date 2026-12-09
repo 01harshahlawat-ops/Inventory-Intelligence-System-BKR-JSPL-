@@ -2,8 +2,8 @@ import api from './api';
 import { normalizeResponse } from '../utils/normalizeResponse';
 
 export const salesReturnsService = {
-  getReturns: async () => {
-    const response = await api.get('/api/sales-returns/');
+  getReturns: async (params = {}) => {
+    const response = await api.get('/api/sales-returns/', { params });
     return normalizeResponse(response.data);
   },
   getReturnDetail: async (id) => {
@@ -13,6 +13,10 @@ export const salesReturnsService = {
   getNextNumber: async (returnType = 'OFFLINE') => {
     const response = await api.get(`/api/sales-returns/next-number?return_type=${encodeURIComponent(returnType)}`);
     return response.data;
+  },
+  resequenceSR: async () => {
+    const response = await api.post('/api/sales-returns/resequence-sr');
+    return normalizeResponse(response.data);
   },
   createDraft: async (data) => {
     const response = await api.post('/api/sales-returns/draft', data);

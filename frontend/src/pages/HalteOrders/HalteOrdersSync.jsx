@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import halteOrdersService from '../../services/halteOrdersService';
 import { useNotificationStore } from '../../stores/notificationStore';
 import { 
   FiRefreshCw, FiGlobe, FiSearch, FiCheckCircle, FiAlertCircle, 
-  FiClock, FiBox, FiX, FiEye, FiDownload, FiCheck 
+  FiClock, FiBox, FiX, FiEye, FiDownload, FiCheck, FiRotateCcw 
 } from 'react-icons/fi';
 import styles from './HalteOrdersSync.module.css';
 
 const HalteOrdersSync = () => {
+  const navigate = useNavigate();
   const { addNotification } = useNotificationStore();
 
   const [orders, setOrders] = useState([]);
@@ -454,6 +456,16 @@ const HalteOrdersSync = () => {
                                 Skip
                               </button>
                             </>
+                          )}
+                          {isPaid && (
+                            <button
+                              className={styles.actionViewBtn}
+                              style={{ color: '#b45309', borderColor: '#fcd34d' }}
+                              onClick={() => navigate(`/sales-returns?halteOrderId=${ord.order_id}`)}
+                              title="Create SR Series Website Return"
+                            >
+                              <FiRotateCcw />
+                            </button>
                           )}
                           <button 
                             className={styles.actionViewBtn}

@@ -526,6 +526,27 @@ const AmazonLiveInventory = () => {
           Real-time Amazon customer order sync, godown stock locking, and automated shipment deduction.
         </p>
 
+        {syncStatus && syncStatus.configured === false && (
+          <div style={{
+            background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px',
+            padding: '14px 16px', marginBottom: '16px', color: '#92400e', fontSize: '13px'
+          }}>
+            <div style={{ fontWeight: 700, marginBottom: '6px' }}>
+              Amazon SP-API Integration Ready for {syncStatus.company_code || 'Company'} — Waiting for Credentials
+            </div>
+            <div style={{ marginBottom: '6px' }}>
+              The integration code is ready. Insert these environment variables in Render once received from Seller Central to activate live sync for {syncStatus.company_code}:
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {(syncStatus.required_env_vars || syncStatus.missing_fields || []).map((k) => (
+                <code key={k} style={{ background: '#fef3c7', padding: '2px 7px', borderRadius: '4px', fontSize: '12px', fontWeight: 600 }}>
+                  {k}
+                </code>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 1. Telemetry & Metrics Cards */}
         <div className={styles.metricsGrid}>
           {/* Metric 1: Sync Status */}

@@ -1,7 +1,8 @@
 import abc
 import os
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
+from app.services.amazon_client import get_amazon_credentials
 
 class AmazonReturnsClient(abc.ABC):
     @abc.abstractmethod
@@ -30,7 +31,7 @@ class MockAmazonReturnsClient(AmazonReturnsClient):
         return []
 
 class SPAPIAmazonReturnsClient(AmazonReturnsClient):
-    def __init__(self):
+    def __init__(self, credentials_config: Optional[Dict[str, Any]] = None):
         try:
             from sp_api.api import Reports
             from sp_api.base import Marketplaces
@@ -39,19 +40,20 @@ class SPAPIAmazonReturnsClient(AmazonReturnsClient):
         except ImportError:
             self.Reports = None
             self.Marketplaces = None
-            
+
+        cfg = credentials_config or get_amazon_credentials()
         self.credentials = dict(
-            refresh_token=os.getenv("LWA_REFRESH_TOKEN") or os.getenv("SP_API_REFRESH_TOKEN"),
-            lwa_app_id=os.getenv("LWA_CLIENT_ID") or os.getenv("SP_API_LWA_APP_ID"),
-            lwa_client_secret=os.getenv("LWA_CLIENT_SECRET") or os.getenv("SP_API_LWA_CLIENT_SECRET"),
+            refresh_token=cfg.get("refresh_token"),
+            lwa_app_id=cfg.get("lwa_app_id"),
+            lwa_client_secret=cfg.get("lwa_client_secret"),
         )
-        if os.getenv("SP_API_USE_IAM", "false").lower() == "true":
+        if cfg.get("use_iam"):
             self.credentials.update(
-                aws_secret_key=os.getenv("AWS_SECRET_KEY") or os.getenv("SP_API_AWS_SECRET_KEY"),
-                aws_access_key=os.getenv("AWS_ACCESS_KEY") or os.getenv("SP_API_AWS_ACCESS_KEY"),
-                role_arn=os.getenv("AWS_IAM_ROLE_ARN") or os.getenv("SP_API_ROLE_ARN"),
+                aws_secret_key=cfg.get("aws_secret_key"),
+                aws_access_key=cfg.get("aws_access_key"),
+                role_arn=cfg.get("role_arn"),
             )
-        self.marketplace_str = os.getenv("MARKETPLACE_ID", "IN")
+        self.marketplace_str = cfg.get("marketplace_id") or "IN"
 
     def fetch_returns(self, since: datetime = None) -> List[Dict[str, Any]]:
         """
@@ -347,8 +349,8 @@ class SPAPIAmazonReturnsClient(AmazonReturnsClient):
         logger.info(f"SPAPIAmazonReturnsClient successfully fetched {len(returns_list)} unique returns.")
         return returns_list
 
-def get_amazon_returns_client() -> AmazonReturnsClient:
-    client_type = os.getenv("AMAZON_CLIENT", "mock").lower()
-    if client_type == "spapi":
-        return SPAPIAmazonReturnsClient()
+def get_amazon_returns_client(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> AmazonReturnsClient:
+    cfg = get_amazon_credentials(company_id=company_id, company_code=company_code, db=db)
+    if cfg.get("configured"):
+        return SPAPIAmazonReturnsClient(credentials_config=cfg)
     return MockAmazonReturnsClient()

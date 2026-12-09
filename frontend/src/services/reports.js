@@ -91,10 +91,11 @@ export const reportsService = {
     const response = await api.get('/api/business-reports/sales-returns', { params });
     return normalizeResponse(response.data);
   },
-  downloadSalesReturnsReport: async ({ dateFrom, dateTo, format = 'csv' }) => {
+  downloadSalesReturnsReport: async ({ dateFrom, dateTo, series = 'all', format = 'csv' }) => {
     const params = {
       ...(dateFrom ? { date_from: dateFrom } : {}),
       ...(dateTo ? { date_to: dateTo } : {}),
+      ...(series ? { series } : {}),
       format
     };
     const response = await api.get('/api/business-reports/sales-returns/export', {

@@ -9,6 +9,7 @@ from app.models.db import get_db
 from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse, AmazonLiveAllocation
 from app.api.dependencies import get_current_company_id, get_current_user
 from app.services.amazon_returns_scheduler import run_amazon_returns_sync_job
+from app.services.amazon_client import get_amazon_connection_status
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.core.limiter import limiter
 
@@ -61,6 +62,9 @@ class SyncStatusResponse(BaseModel):
     records_created_last_run: int = 0
     records_updated_last_run: int = 0
     status: str = "Unknown"
+    configured: bool = True
+    company_code: Optional[str] = None
+    missing_fields: List[str] = []
 
 @router.get("/", response_model=List[AmazonReturnResponse])
 def get_returns(
@@ -72,11 +76,7 @@ def get_returns(
     search: Optional[str] = None,
     series_filter: Optional[str] = None
 ):
-    query = db.query(AmazonReturn)
-    if company_id:
-        has_returns = db.query(AmazonReturn.id).filter(AmazonReturn.company_id == company_id).first()
-        if has_returns:
-            query = query.filter(AmazonReturn.company_id == company_id)
+    query = db.query(AmazonReturn).filter(AmazonReturn.company_id == company_id)
     
     if status:
         query = query.filter(AmazonReturn.return_status == status)
@@ -167,29 +167,45 @@ def get_sync_status(
     company_id: int = Depends(get_current_company_id),
     db: Session = Depends(get_db)
 ):
-    last_log_query = db.query(AmazonReturnSyncLog)
-    if company_id:
-        has_log = db.query(AmazonReturnSyncLog.id).filter(AmazonReturnSyncLog.company_id == company_id).first()
-        if has_log:
-            last_log_query = last_log_query.filter(AmazonReturnSyncLog.company_id == company_id)
-    last_log = last_log_query.order_by(AmazonReturnSyncLog.started_at.desc()).first()
-    
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+    last_log = (
+        db.query(AmazonReturnSyncLog)
+        .filter(AmazonReturnSyncLog.company_id == company_id)
+        .order_by(AmazonReturnSyncLog.started_at.desc())
+        .first()
+    )
+
     if not last_log:
-        return SyncStatusResponse(status="Never Run")
-        
+        return SyncStatusResponse(
+            status="Not Configured" if not conn_status["configured"] else "Never Run",
+            configured=conn_status["configured"],
+            company_code=conn_status["company_code"],
+            missing_fields=conn_status["missing_fields"],
+        )
+
     return SyncStatusResponse(
         last_run=last_log.started_at,
         records_created_last_run=last_log.records_created or 0,
         records_updated_last_run=last_log.records_updated or 0,
-        status=last_log.status
+        status=last_log.status,
+        configured=conn_status["configured"],
+        company_code=conn_status["company_code"],
+        missing_fields=conn_status["missing_fields"],
     )
 
 @router.post("/sync")
 @limiter.limit("5/minute")
 def trigger_manual_sync(
     request: Request,
-    company_id: int = Depends(get_current_company_id)
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db)
 ):
+    conn_status = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn_status["configured"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Amazon SP-API credentials are not configured for {conn_status['company_code']}. Set {', '.join(conn_status['missing_fields'])} in environment variables."
+        )
     try:
         run_amazon_returns_sync_job(company_id=company_id)
         return {"status": "Success", "message": "Manual sync completed."}
@@ -206,7 +222,10 @@ def inspect_return(
     current_user = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    amazon_return = db.query(AmazonReturn).filter(AmazonReturn.id == return_id).first()
+    amazon_return = db.query(AmazonReturn).filter(
+        AmazonReturn.id == return_id,
+        AmazonReturn.company_id == company_id
+    ).first()
     
     if not amazon_return:
         raise HTTPException(status_code=404, detail="Return not found")

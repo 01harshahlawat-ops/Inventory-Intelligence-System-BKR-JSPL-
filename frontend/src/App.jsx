@@ -42,20 +42,10 @@ const SalesReturnsPage = lazy(() => import('./pages/SalesReturns/SalesReturnsPag
 const DeliveryChallansPage = lazy(() => import('./pages/DeliveryChallans/DeliveryChallansPage'));
 const CreateChallanPage = lazy(() => import('./pages/DeliveryChallans/CreateChallanPage'));
 
-// Service Management
+// Service Management (Halte Portal & Service Series Bills)
 const ServiceDashboard = lazy(() => import('./pages/Service/ServiceDashboard'));
-const ServiceRecordsPage = lazy(() => import('./pages/Service/ServiceRecordsPage'));
-const ServiceHistoryPage = lazy(() => import('./pages/Service/ServiceHistoryPage'));
-const ServiceRemindersPage = lazy(() => import('./pages/Service/ServiceRemindersPage'));
-const CreateServicePage = lazy(() => import('./pages/Service/CreateServicePage'));
-const ServiceDetailPage = lazy(() => import('./pages/Service/ServiceDetailPage'));
 
 const DeliveryChallanPreviewPage = lazy(() => import('./pages/DeliveryChallans/DeliveryChallanPreviewPage'));
-
-// BKR Service Module
-const JobCardList = lazy(() => import('./pages/Service/JobCardList'));
-const JobCardPrintView = lazy(() => import('./pages/Service/JobCardPrintView'));
-const ServiceInvoicePreview = lazy(() => import('./pages/Service/ServiceInvoicePreview'));
 
 // Warehouse Phase 8 Routes
 const ApprovalDashboard = lazy(() => import("./pages/Admin/ApprovalDashboard"));
@@ -137,22 +127,17 @@ const App = () => {
                 <Route path={ROUTES.DELIVERY_CHALLANS} element={<DeliveryChallansPage />} />
                 <Route path={ROUTES.DELIVERY_CHALLAN_CREATE} element={<CreateChallanPage />} />
                 
-                {/* Service Routes */}
+                {/* Service Series Bills & Halte Web Portal Routes */}
+                <Route path={ROUTES.SERVICE_BILLS} element={<SalesHistoryPage key="service-bills" serviceOnly />} />
+                <Route path={ROUTES.SERVICE_BILL_CREATE} element={<POSPage key="service-bill-create" serviceMode />} />
                 <Route path={ROUTES.SERVICE_DASHBOARD} element={<ServiceDashboard />} />
-                <Route path={ROUTES.SERVICE_RECORDS} element={<ServiceRecordsPage />} />
-                <Route path={ROUTES.SERVICE_HISTORY} element={<ServiceHistoryPage />} />
-                <Route path={ROUTES.SERVICE_REMINDERS} element={<ServiceRemindersPage />} />
-                <Route path={ROUTES.SERVICE_CREATE} element={<CreateServicePage />} />
-                <Route path={ROUTES.SERVICE_DETAIL} element={<ServiceDetailPage />} />
 
                 <Route path={ROUTES.DELIVERY_CHALLAN_PREVIEW} element={<DeliveryChallanPreviewPage />} />
 
-                {/* BKR Service Module Routes */}
-                <Route path={ROUTES.BKR_JOB_CARDS} element={<JobCardList />} />
-                <Route path={ROUTES.BKR_JOB_CARD_CREATE} element={<CreateServicePage />} />
-                <Route path={ROUTES.BKR_JOB_CARD_DETAIL} element={<ServiceInvoicePreview />} />
-                <Route path={ROUTES.BKR_JOB_CARD_PRINT} element={<JobCardPrintView />} />
-                <Route path={ROUTES.BKR_SERVICE_INVOICE} element={<ServiceInvoicePreview />} />
+                {/* Legacy unused Job Card / Service Record redirects */}
+                <Route path="/services/job-cards/*" element={<Navigate to={ROUTES.SERVICE_BILLS} replace />} />
+                <Route path="/services/invoices/*" element={<Navigate to={ROUTES.SERVICE_BILLS} replace />} />
+                <Route path="/service/*" element={<Navigate to={ROUTES.SERVICE_DASHBOARD} replace />} />
 
                 {/* Warehouse Phase 8 Routes */}
                 <Route path={ROUTES.WAREHOUSE_DASHBOARD} element={<WarehouseDashboard />} />
