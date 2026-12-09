@@ -84,11 +84,13 @@ const AmazonReturns = () => {
             return responseData;
         },
         onSuccess: (data) => {
-            addNotification(`Return successfully verified: ${data.inspection_status}`, 'success');
+            const retNoMsg = data?.return_number ? ` — Assigned Return No: ${data.return_number}` : '';
+            addNotification(`Return successfully verified: ${data.inspection_status}${retNoMsg}`, 'success');
             setInspectingReturn(null);
             setInspectionNotes('');
             setInspectionDecision('RESTOCK');
             queryClient.invalidateQueries(['amazonReturns']);
+            queryClient.invalidateQueries({ queryKey: ['salesReturns'] });
             queryClient.invalidateQueries({ queryKey: ['inventory'] });
             queryClient.invalidateQueries({ queryKey: ['defectiveInventory'] });
         },
@@ -126,6 +128,11 @@ const AmazonReturns = () => {
 
     const columns = [
         { key: 'invoice_number', label: 'Invoice No.', render: (val) => val ? <strong>{val}</strong> : '-' },
+        {
+            key: 'return_number',
+            label: 'Return No.',
+            render: (val) => val ? <strong style={{ color: '#166534' }}>{val}</strong> : <span style={{ color: '#94a3b8', fontSize: '12px' }}>Generated on confirm</span>
+        },
         {
             key: 'return_series',
             label: 'Return Series',

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 from datetime import datetime
 
 from app.models.db import get_db
-from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse, AmazonLiveAllocation
+from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse, AmazonLiveAllocation, SalesReturn, SalesReturnItem, DocumentTypeEnum
 from app.api.dependencies import get_current_company_id, get_current_user
 from app.services.amazon_returns_scheduler import run_amazon_returns_sync_job
 from app.services.amazon_client import get_amazon_connection_status
@@ -48,12 +48,14 @@ class InspectResponse(BaseModel):
     inspection_status: str
     inventory_quantity: Optional[int] = None
     audit_id: int
+    return_number: Optional[str] = None
 
 class AmazonReturnResponse(AmazonReturnBase):
     id: int
     company_id: int
     invoice_number: Optional[str] = None
     return_series: Optional[str] = None
+    return_number: Optional[str] = None
     model_config = ConfigDict(from_attributes=True)
 
 class SyncStatusResponse(BaseModel):
@@ -142,11 +144,26 @@ def get_returns(
     import re
     ggsr_prefix_re = re.compile(r'^(?:VSHB|IN|KWZ)[A-Z0-9]*-', re.IGNORECASE)
     sf_clean = (series_filter or "").strip().upper()
+    amz_keys = [f"AMZ_RET_{r.id}" for r in results]
+    confirmed_ret_map = {}
+    if amz_keys:
+        sr_rows = db.query(SalesReturn.idempotency_key, SalesReturn.return_number).filter(
+            SalesReturn.company_id == company_id,
+            SalesReturn.idempotency_key.in_(amz_keys),
+            SalesReturn.status == "Completed"
+        ).all()
+        confirmed_ret_map = {k: v for k, v in sr_rows}
+
     enriched = []
+    seen_order_skus = set()
     for r in results:
         resp = AmazonReturnResponse.model_validate(r)
         o_key = (r.amazon_order_id or "").strip()
         s_key = (r.sku or "").strip().upper()
+        if o_key and s_key:
+            if (o_key, s_key) in seen_order_skus:
+                continue
+            seen_order_skus.add((o_key, s_key))
         inv_no = inv_map_pair.get((o_key, s_key)) or inv_map_order.get(o_key)
         if not inv_no and r.return_reason:
             m = re.search(r'\b([A-Z]{2,6}\d?-\d+)\b', r.return_reason)
@@ -155,6 +172,7 @@ def get_returns(
         resp.invoice_number = inv_no
         is_ggsr = bool(inv_no and ggsr_prefix_re.match(inv_no.strip()))
         resp.return_series = "GGSR" if is_ggsr else None
+        resp.return_number = confirmed_ret_map.get(f"AMZ_RET_{r.id}")
         if sf_clean == "GGSR" and not is_ggsr:
             continue
         elif sf_clean == "OTHER" and is_ggsr:
@@ -363,7 +381,63 @@ def inspect_return(
                 metadata_payload={"notes": request.notes}
             )
             db.add(audit_log)
-            
+
+        generated_return_number = None
+        if dec in ("RESTOCK", "DEFECTIVE"):
+            idem_key = f"AMZ_RET_{amazon_return.id}"
+            existing_sr = db.query(SalesReturn).filter(
+                SalesReturn.company_id == company_id,
+                SalesReturn.idempotency_key == idem_key
+            ).first()
+            if existing_sr:
+                generated_return_number = existing_sr.return_number
+            else:
+                from app.services.document_number_service import DocumentNumberService
+                from app.services.invoice_number_service import _get_fiscal_year_string
+                ret_dt = amazon_return.received_at or amazon_return.requested_at or datetime.utcnow()
+                fy = _get_fiscal_year_string(ret_dt.date())
+                generated_return_number = DocumentNumberService.generate_number(
+                    db=db,
+                    company_id=company_id,
+                    document_type=DocumentTypeEnum.RETURN,
+                    fiscal_year=fy,
+                    prefix_override="GGSR"
+                )
+                unit_rate = float(getattr(product, "item_rate", 0.0) or 0.0)
+                gst_rate = float(getattr(product, "default_gst_rate", 18.0) or 18.0)
+                qty_ret = int(amazon_return.quantity or 1)
+                taxable_val = round(unit_rate * qty_ret, 2)
+                tax_val = round(taxable_val * (gst_rate / 100.0), 2)
+                sr_entry = SalesReturn(
+                    company_id=company_id,
+                    idempotency_key=idem_key,
+                    return_number=generated_return_number,
+                    return_type="AMAZON",
+                    return_date=ret_dt,
+                    customer_name=f"Amazon Customer (Order: {amazon_return.amazon_order_id})",
+                    total_taxable_amount=taxable_val,
+                    total_tax=tax_val,
+                    grand_total=round(taxable_val + tax_val, 2),
+                    status="Completed",
+                    created_by=current_user.id,
+                )
+                db.add(sr_entry)
+                db.flush()
+                db.add(SalesReturnItem(
+                    return_id=sr_entry.id,
+                    product_id=product.id,
+                    sku_snapshot=amazon_return.sku,
+                    product_name_snapshot=amazon_return.product_name or product.name,
+                    hsn_snapshot=getattr(product, "hsn", None) or "84248200",
+                    unit_snapshot=getattr(product, "unit", None) or "PCS",
+                    returned_quantity=qty_ret,
+                    return_reason=amazon_return.return_reason or dec,
+                    unit_price=unit_rate,
+                    tax_rate=gst_rate,
+                    tax_amount=tax_val,
+                    total_price=round(taxable_val + tax_val, 2),
+                ))
+
         db.commit()
         db.refresh(amazon_return)
         audit_id = 0
@@ -371,12 +445,15 @@ def inspect_return(
             db.refresh(audit_log)
             audit_id = audit_log.id
 
+        resp_obj = AmazonReturnResponse.model_validate(amazon_return)
+        resp_obj.return_number = generated_return_number
         return InspectResponse(
-            updated_return=amazon_return,
+            updated_return=resp_obj,
             inventory_event_id=inventory_event_id,
             inspection_status=amazon_return.inspection_status,
             inventory_quantity=inventory_quantity,
-            audit_id=audit_id
+            audit_id=audit_id,
+            return_number=generated_return_number,
         )
     except HTTPException:
         db.rollback()

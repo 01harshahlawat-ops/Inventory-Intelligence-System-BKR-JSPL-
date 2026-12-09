@@ -45,6 +45,7 @@ class AmazonReturnsService:
         ret_ids = list({r["amazon_return_id"] for r in valid_items})
         
         existing_map = {}
+        existing_order_sku_map = {}
         if ret_ids:
             existing_records = db.query(AmazonReturn).filter(
                 AmazonReturn.company_id == company_id,
@@ -52,11 +53,30 @@ class AmazonReturnsService:
             ).all()
             existing_map = {(er.amazon_return_id, er.order_item_id): er for er in existing_records}
 
+        for er in db.query(AmazonReturn).filter(AmazonReturn.company_id == company_id).all():
+            ok = (er.amazon_order_id or "").strip()
+            sk = (er.sku or "").strip().upper()
+            if ok and sk and (ok, sk) not in existing_order_sku_map:
+                existing_order_sku_map[(ok, sk)] = er
+
+        # Count how many LPNs appear per (order_id, sku) in this batch so multi-unit LPNs stay consolidated as 1 row
+        batch_lpn_counts = {}
+        for r in valid_items:
+            rid = str(r.get("amazon_return_id") or "")
+            if rid.startswith("LPN"):
+                bk = ((r.get("amazon_order_id") or "").strip(), (r.get("sku") or "").strip().upper())
+                batch_lpn_counts[bk] = batch_lpn_counts.get(bk, 0) + 1
+
         for return_data in valid_items:
             amazon_return_id = return_data.get("amazon_return_id")
             order_item_id = return_data.get("order_item_id")
-            
-            existing_return = existing_map.get((amazon_return_id, order_item_id))
+            ord_id_clean = (return_data.get("amazon_order_id") or "").strip()
+            sku_clean = (return_data.get("sku") or "").strip().upper()
+
+            existing_return = (
+                existing_map.get((amazon_return_id, order_item_id))
+                or existing_order_sku_map.get((ord_id_clean, sku_clean))
+            )
             
             requested_str = return_data.get("requested_at")
             received_str = return_data.get("received_at")
@@ -73,6 +93,10 @@ class AmazonReturnsService:
                         updated = True
                     if received_dt and existing_return.received_at != received_dt:
                         existing_return.received_at = received_dt
+                        updated = True
+                    lpn_cnt = batch_lpn_counts.get((ord_id_clean, sku_clean), 0)
+                    if lpn_cnt > (existing_return.quantity or 1):
+                        existing_return.quantity = lpn_cnt
                         updated = True
                         
                     if updated:
@@ -98,6 +122,8 @@ class AmazonReturnsService:
                     )
                     db.add(new_return)
                     existing_map[(amazon_return_id, order_item_id)] = new_return
+                    if ord_id_clean and sku_clean:
+                        existing_order_sku_map[(ord_id_clean, sku_clean)] = new_return
                     records_created += 1
             except Exception as e:
                 logger.error(
@@ -146,13 +172,30 @@ class AmazonReturnsService:
         if not alloc_returns:
             return 0, 0
 
-        # Prefetch existing return keys to avoid N+1 queries over remote connection
-        existing_keys = {
-            (r[0], r[1])
-            for r in db.query(AmazonReturn.amazon_return_id, AmazonReturn.order_item_id)
+        # Prefetch existing return keys AND existing (order_id, sku) pairs so we never duplicate LPN/MTR rows
+        existing_rows = (
+            db.query(AmazonReturn.amazon_return_id, AmazonReturn.order_item_id, AmazonReturn.amazon_order_id, AmazonReturn.sku)
             .filter(AmazonReturn.company_id == company_id)
             .all()
+        )
+        existing_keys = {(r[0], r[1]) for r in existing_rows}
+        existing_order_skus = {
+            ((r[2] or "").strip(), (r[3] or "").strip().upper())
+            for r in existing_rows
+            if r[2] and r[3]
         }
+
+        # Group RETURNED allocations by (order_id, upper(sku)) stripping _REF/_refund line-item suffixes
+        import re as _re
+        grouped_allocs = {}
+        for a in alloc_returns:
+            ok = (a.order_id or "").strip()
+            sk = (a.sku or "").strip().upper()
+            if not ok or not sk:
+                continue
+            base_lid = _re.sub(r"_(?:REF|refund)(?:_\d+)?$", "", str(a.amazon_line_item_id or "").strip(), flags=_re.IGNORECASE) or f"{ok}-{sk}"
+            entry = grouped_allocs.setdefault((ok, sk), {"alloc": a, "base_qty": {}})
+            entry["base_qty"][base_lid] = max(entry["base_qty"].get(base_lid, 0), abs(int(a.allocated_qty or a.reconciled_qty or 1)))
 
         # Prefetch product SKU to name map
         prod_map = {
@@ -165,7 +208,10 @@ class AmazonReturnsService:
         created = 0
         updated = 0
 
-        for a in alloc_returns:
+        for (ok, sk), info in grouped_allocs.items():
+            if (ok, sk) in existing_order_skus:
+                continue
+            a = info["alloc"]
             is_mfn = (
                 a.amazon_network_at_allocation == AmazonNetworkType.MFN or
                 a.warehouse_id == 38 or
@@ -179,7 +225,9 @@ class AmazonReturnsService:
                 continue
 
             existing_keys.add((ret_id, item_id))
+            existing_order_skus.add((ok, sk))
             prod_name = prod_map.get(a.sku) or a.sku
+            qty_tot = max(1, sum(info["base_qty"].values()))
 
             new_ret = AmazonReturn(
                 company_id=company_id,
@@ -189,7 +237,7 @@ class AmazonReturnsService:
                 sku=a.sku,
                 asin=None,
                 product_name=prod_name,
-                quantity=abs(a.allocated_qty or 1),
+                quantity=qty_tot,
                 return_reason=f"{channel} Customer Return ({a.invoice_number or 'Standard'})",
                 return_status="Received",
                 inspection_status=None,

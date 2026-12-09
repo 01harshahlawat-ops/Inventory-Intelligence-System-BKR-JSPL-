@@ -602,7 +602,7 @@ const EditInvoicePage = () => {
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || updateMutation.isPending) return;
     if (hasUnconfirmedGst) {
       setError("Please confirm the 0% GST rate for highlighted items.");
       return;

@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func, case
+from sqlalchemy import func, case, or_
 from sqlalchemy.exc import IntegrityError
 from uuid import uuid4
 
@@ -382,6 +382,31 @@ def complete_sale(
                 "receipt": _build_invoice_dto(existing_sale, db)
             }
 
+    # Duplicate double-click / double-submit safeguard within 30 seconds for identical non-custom bills
+    if not (payload.custom_invoice_number and payload.custom_invoice_number.strip()):
+        recent_cutoff = datetime.utcnow() - timedelta(seconds=30)
+        req_cust = (payload.customer_name or "").strip().lower()
+        req_sig = sorted(((i.sku or "").strip().upper(), int(i.quantity or 0)) for i in payload.items)
+        recent_candidates = (
+            db.query(Sale)
+            .filter(
+                Sale.company_id == company_id,
+                Sale.status != "Cancelled",
+                Sale.created_at >= recent_cutoff,
+                func.abs(func.coalesce(Sale.grand_total, 0) - float(payload.grand_total or 0)) < 0.5,
+            )
+            .order_by(Sale.id.desc())
+            .all()
+        )
+        for cand in recent_candidates:
+            cand_cust = (cand.customer_name or "").strip().lower()
+            cand_sig = sorted(((si.sku or "").strip().upper(), int(si.quantity or 0)) for si in (cand.items or []))
+            if cand_cust == req_cust and cand_sig == req_sig:
+                return {
+                    "message": "Duplicate bill submission prevented (returning existing bill)",
+                    "receipt": _build_invoice_dto(cand, db)
+                }
+
     company = db.query(Company).filter(Company.id == company_id).first()
     company_code = company.code if company else "CO"
 
@@ -451,7 +476,6 @@ def complete_sale(
         from app.services.document_number_service import DocumentNumberService
         from app.models.schema import DocumentTypeEnum
         from app.services.invoice_number_service import _get_fiscal_year_string
-        from datetime import datetime
         import re
         company = db.query(Company).filter(Company.id == company_id).first()
         company_code = company.code if company else "CO"
@@ -467,6 +491,17 @@ def complete_sale(
                     invoice_number = f"{prefix}-{raw_no}"
             else:
                 invoice_number = raw_no
+
+            dup_custom = db.query(Sale).filter(
+                Sale.company_id == company_id,
+                Sale.status != "Cancelled",
+                or_(Sale.invoice_number == invoice_number, Sale.bill_number == invoice_number)
+            ).first()
+            if dup_custom:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Bill/Invoice number '{invoice_number}' already exists (Sale ID #{dup_custom.id}). Please use a unique number."
+                )
 
             # Keep DocumentSequence in sync with manually entered numbers
             try:

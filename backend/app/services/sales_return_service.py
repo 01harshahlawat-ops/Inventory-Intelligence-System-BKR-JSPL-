@@ -11,8 +11,9 @@ class SalesReturnService:
     @staticmethod
     def resequence_sr_series(db: Session, company_id: int, start_number: int = 19) -> int:
         """
-        Combine all active SR-series returns (Offline + Halte Website returns, excluding closed historical Oct SR-001)
-        and assign sequential SR-19, SR-20, SR-21... numbers chronologically by return_date.
+        Combine all confirmed (Completed) SR-series returns (Offline + Halte Website returns,
+        excluding closed historical Oct SR-001) and assign sequential SR-19, SR-20, SR-21...
+        numbers chronologically by return_date. Drafts keep temporary DRAFT-* placeholders until confirmed.
         """
         from sqlalchemy import func
         from app.models.schema import DocumentSequence, DocumentTypeEnum
@@ -21,7 +22,7 @@ class SalesReturnService:
             db.query(SalesReturn)
             .filter(
                 SalesReturn.company_id == company_id,
-                SalesReturn.status != "Cancelled",
+                SalesReturn.status == "Completed",
                 ~SalesReturn.return_type.ilike("%AMAZON%"),
                 ~SalesReturn.return_type.ilike("%GGSR%"),
                 SalesReturn.return_number != "SR-001",
@@ -77,21 +78,10 @@ class SalesReturnService:
         from app.models.schema import Sale
         from datetime import datetime as dt
         return_type = (return_data.get("return_type") or "OFFLINE").strip().upper()
-        return_number = return_data.get("return_number")
         is_offline_or_website = "AMAZON" not in return_type and "GGSR" not in return_type
-        if not return_number or return_number.startswith("RTN-") or (is_offline_or_website and not return_number.startswith("SR-")):
-            from app.services.document_number_service import DocumentNumberService
-            from app.models.schema import DocumentTypeEnum
-            from app.services.invoice_number_service import _get_fiscal_year_string
-            fy = _get_fiscal_year_string(dt.today().date())
-            prefix = "SR" if is_offline_or_website else "GGSR"
-            return_number = DocumentNumberService.generate_number(
-                db=db,
-                company_id=company_id,
-                document_type=DocumentTypeEnum.RETURN,
-                fiscal_year=fy,
-                prefix_override=prefix
-            )
+        # Drafts do NOT consume official SR-19+ or GGSR-261+ numbers; numbers are generated on confirmation.
+        prefix_tag = "SR" if is_offline_or_website else "GGSR"
+        return_number = f"DRAFT-{prefix_tag}-{dt.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
 
         raw_rdate = return_data.get("return_date")
         parsed_rdate = dt.utcnow()
@@ -229,12 +219,7 @@ class SalesReturnService:
         )
         
         db.flush()
-
-        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
-        if is_offline_or_website:
-            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
-
-        logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
+        logging.getLogger(__name__).info("Return draft created", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return
 
     @staticmethod
@@ -277,7 +262,34 @@ class SalesReturnService:
                     target_warehouse_id = w.id
                     break
 
+        # Always generate the permanent return number on confirmation (SR-19+ or GGSR-261+)
+        from app.services.document_number_service import DocumentNumberService
+        from app.models.schema import DocumentTypeEnum
+        from app.services.invoice_number_service import _get_fiscal_year_string
+        from datetime import datetime as dt
+
+        rt = (sales_return.return_type or "OFFLINE").strip().upper()
+        is_sr_series = "AMAZON" not in rt and "GGSR" not in rt
         sales_return.status = "Completed"
+
+        if is_sr_series:
+            # Assign temporary SR marker so resequence_sr_series allocates exact chronological SR-19+
+            if not sales_return.return_number or not sales_return.return_number.startswith("SR-"):
+                sales_return.return_number = f"SR-PENDING-{sales_return.id}"
+            db.flush()
+            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+            db.refresh(sales_return)
+        else:
+            if not sales_return.return_number or sales_return.return_number.startswith("DRAFT-") or not sales_return.return_number.startswith("GGSR-"):
+                fy = _get_fiscal_year_string((sales_return.return_date or dt.today()).date())
+                sales_return.return_number = DocumentNumberService.generate_number(
+                    db=db,
+                    company_id=company_id,
+                    document_type=DocumentTypeEnum.RETURN,
+                    fiscal_year=fy,
+                    prefix_override="GGSR"
+                )
+                db.flush()
         
         for item in sales_return.items:
             if item.product_id and item.sku_snapshot:
@@ -305,12 +317,7 @@ class SalesReturnService:
         )
         
         db.flush()
-
-        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
-        if is_offline_or_website:
-            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
-
-        logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
+        logging.getLogger(__name__).info("Return draft created", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return
 
     @staticmethod
@@ -333,10 +340,5 @@ class SalesReturnService:
         )
         
         db.flush()
-
-        # Keep combined Offline + Website SR series ordered chronologically by return_date (SR-19, SR-20...)
-        if is_offline_or_website:
-            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
-
-        logging.getLogger(__name__).info("Return processed", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
+        logging.getLogger(__name__).info("Return draft created", extra={"return_id": sales_return.id, "return_number": sales_return.return_number})
         return sales_return

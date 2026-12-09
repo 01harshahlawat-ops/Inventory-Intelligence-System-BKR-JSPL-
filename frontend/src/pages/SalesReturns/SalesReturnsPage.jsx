@@ -226,10 +226,11 @@ export default function SalesReturnsPage() {
                         <>
                           <button 
                             className={styles.actionButton} 
-                            style={{ color: 'green' }}
+                            style={{ color: 'green', fontWeight: 600 }}
                             onClick={() => handleStatusUpdate(ret.id, 'Completed')}
+                            title="Confirm return & assign sequential return number"
                           >
-                            <FiCheck /> Complete
+                            <FiCheck /> Confirm Return
                           </button>
                           <button 
                             className={styles.actionButton} 
