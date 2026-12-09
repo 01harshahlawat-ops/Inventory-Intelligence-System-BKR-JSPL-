@@ -1006,7 +1006,7 @@ class SeriesReportService:
             bill_no = sale.invoice_number or sale.bill_number
             bill_date = sale.sale_date.strftime("%d/%m/%Y") if sale.sale_date else ""
             party_name = sale.customer_name or "CUSTOMER A/C"
-            gst_no = sale.customer_gstin or ""
+            gst_no = "" if (sale.invoice_type or "B2C").strip().upper() == "B2C" else (sale.customer_gstin or "")
             gst_state = sale.customer_state or deduce_state_from_gstin(gst_no, "Chandigarh")
 
             addr_parts = [p.strip() for p in (sale.customer_address or "").replace("\r", "\n").split("\n") if p.strip()]
@@ -1096,7 +1096,7 @@ class SeriesReportService:
                 rate_1_str = str(_round_whole(pur_rate)) if pur_rate > 0 else ""
                 cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
-                is_credit = bool(sale.customer_gstin) or sale.invoice_type == "B2B" or \
+                is_credit = (sale.invoice_type or "B2C").strip().upper() == "B2B" or \
                             (sale.payment_method or "").lower() in ["credit", "unpaid", "bank transfer", "cheque", "neft", "rtgs"]
                 
                 credit_col = net_amt if is_credit else ""
@@ -2215,7 +2215,11 @@ class SeriesReportService:
                 # State
                 sale_state = ret.sale.customer_state if (ret.sale and ret.sale.customer_state) else "Chandigarh"
                 gst_state_name, gst_state_code = get_state_info(sale_state)
-                gst_no = (ret.sale.customer_gstin if (ret.sale and ret.sale.customer_gstin) else "") or " "
+                gst_no = (
+                    ret.sale.customer_gstin
+                    if (ret.sale and (ret.sale.invoice_type or "B2C").strip().upper() == "B2B" and ret.sale.customer_gstin)
+                    else ""
+                ) or " "
 
                 b_tax = 0.0
                 b_qty = 0

@@ -306,7 +306,7 @@ const EditInvoicePage = () => {
   const posStateObj = INDIAN_STATES.find(s => s.name === customerInfo.place_of_supply || s.code === String(customerInfo.place_of_supply || '').trim());
   const custStateObj = INDIAN_STATES.find(s => s.name === customerInfo.state);
   const buyerStateCode = (posStateObj ? posStateObj.code : '') ||
-    (customerInfo.gstin && customerInfo.gstin.length >= 2 ? customerInfo.gstin.substring(0, 2) : '') ||
+    (invoiceType === 'B2B' && customerInfo.gstin && customerInfo.gstin.length >= 2 ? customerInfo.gstin.substring(0, 2) : '') ||
     customerInfo.state_code ||
     (custStateObj ? custStateObj.code : '');
   const isInterState = Boolean(buyerStateCode && buyerStateCode !== sellerStateCode);
@@ -559,7 +559,7 @@ const EditInvoicePage = () => {
       customer: customerInfo ? { 
         name: customerInfo.name || customerInfo.phone || customerInfo.mobile || 'Cash Customer',
         address: customerInfo.address,
-        gstin: customerInfo.gstin,
+        gstin: invoiceType === 'B2B' ? customerInfo.gstin : '',
         state: customerInfo.state,
         state_code: customerInfo.state_code
       } : null,
@@ -650,7 +650,7 @@ const EditInvoicePage = () => {
       invoice_prefix: invoicePrefix,
       customer_name: customerInfo.name || null,
       customer_mobile: customerInfo.mobile || null,
-      customer_gstin: customerInfo.gstin || null,
+      customer_gstin: invoiceType === 'B2B' ? (customerInfo.gstin || null) : null,
       customer_address: customerInfo.address || null,
       customer_state: customerInfo.state || null,
       customer_state_code: customerInfo.state_code || null,
@@ -729,10 +729,11 @@ const EditInvoicePage = () => {
         }
 
         if (sale.customer) {
+          const isB2cLoaded = (sale.invoice_type || 'B2C').toUpperCase() === 'B2C';
           setCustomerInfo({
             name: sale.customer.name || '',
             mobile: sale.customer.mobile || sale.customer.phone || '',
-            gstin: sale.customer.gstin || '',
+            gstin: isB2cLoaded ? '' : (sale.customer.gstin || ''),
             address: sale.customer.address || '',
             state: sale.customer.state || '',
             state_code: sale.customer.state_code || '',
@@ -850,7 +851,10 @@ const EditInvoicePage = () => {
             <button
               type="button"
               className={`${styles.typeBtn} ${invoiceType === 'B2C' ? styles.typeBtnActive : ''}`}
-              onClick={() => setInvoiceType('B2C')}
+              onClick={() => {
+                setInvoiceType('B2C');
+                updateCustomer('gstin', '');
+              }}
             >
               B2C
             </button>

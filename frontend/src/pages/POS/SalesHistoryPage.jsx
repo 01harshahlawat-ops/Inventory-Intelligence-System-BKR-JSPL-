@@ -275,7 +275,7 @@ const SalesHistoryPage = () => {
       render: (_, sale) => (
         <>
           <div className={styles.customerName}>{sale.customer_name || 'Walk-in'}</div>
-          {sale.customer_gstin && <div className={styles.customerGstin}>{sale.customer_gstin}</div>}
+          {sale.invoice_type === 'B2B' && sale.customer_gstin && <div className={styles.customerGstin}>{sale.customer_gstin}</div>}
         </>
       )
     },

@@ -526,8 +526,11 @@ def complete_sale(
 
         # Enforce Place-of-Supply intra-state (CGST+SGST/UTGST) vs inter-state (IGST) tax rules
         from app.services.einvoice.payload_builder import clean_state_code
+        is_b2c_sale = (payload.invoice_type or "B2C").strip().upper() == "B2C"
+        eff_customer_gstin = None if is_b2c_sale else ((payload.customer_gstin or "").strip().upper() or None)
+        eff_shipping_gstin = None if is_b2c_sale else ((payload.shipping_gstin or "").strip().upper() or None)
         eff_seller_sc = clean_state_code((seller_gstin[:2] if seller_gstin and len(seller_gstin) >= 2 and seller_gstin[:2].isdigit() else None) or seller_state_code or "04")
-        c_gstin = (payload.customer_gstin or "").strip().upper()
+        c_gstin = eff_customer_gstin or ""
         eff_buyer_sc = clean_state_code(
             (c_gstin[:2] if len(c_gstin) >= 15 and c_gstin[:2].isdigit() else None)
             or payload.customer_state_code
@@ -544,7 +547,7 @@ def complete_sale(
             bill_number=bill_number,
             company_id=company_id,
             customer_name=payload.customer_name,
-            customer_gstin=payload.customer_gstin,
+            customer_gstin=eff_customer_gstin,
             customer_address=payload.customer_address,
             customer_state=payload.customer_state,
             customer_state_code=eff_customer_state_code,
@@ -558,7 +561,7 @@ def complete_sale(
             shipping_address=payload.shipping_address,
             shipping_state=payload.shipping_state,
             shipping_state_code=payload.shipping_state_code,
-            shipping_gstin=payload.shipping_gstin,
+            shipping_gstin=eff_shipping_gstin,
             idempotency_key=payload.idempotency_key,
             invoice_number=invoice_number,
             invoice_type=payload.invoice_type,
@@ -753,7 +756,7 @@ def complete_sale(
             db.commit()
 
         # 1. E-Invoice Generation (B2B only, configurable) - runs FIRST so Tally receives the generated IRN
-        if commit and (sale.invoice_type == "B2B" or (sale.customer_gstin and len(sale.customer_gstin.strip()) >= 15)):
+        if commit and (sale.invoice_type or "B2C").strip().upper() == "B2B":
             try:
                 settings = db.query(CompanySettings).filter(CompanySettings.company_id == company_id).first()
                 if settings and settings.einvoice_enabled:
@@ -963,7 +966,7 @@ def get_sales_history(
             "invoice_type": s.invoice_type,
             "tally_sync_status": s.tally_sync_status,
             "customer_name": s.customer_name,
-            "customer_gstin": s.customer_gstin,
+            "customer_gstin": None if (s.invoice_type or "B2C").strip().upper() == "B2C" else s.customer_gstin,
             "sale_date": s.sale_date,
             "grand_total": s.grand_total,
             "total_tax": s.total_tax,
@@ -1176,7 +1179,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
         "company": company_dict,
         "customer": {
             "name": sale.customer_name,
-            "gstin": sale.customer_gstin,
+            "gstin": None if (sale.invoice_type or "B2C").strip().upper() == "B2C" else sale.customer_gstin,
             "address": sale.customer_address,
             "state": sale.customer_state,
             "state_code": sale.customer_state_code,
@@ -1187,7 +1190,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
         },
         "shipping": {
             "name": sale.shipping_name,
-            "gstin": sale.shipping_gstin,
+            "gstin": None if (sale.invoice_type or "B2C").strip().upper() == "B2C" else sale.shipping_gstin,
             "address": sale.shipping_address,
             "state": sale.shipping_state,
             "state_code": sale.shipping_state_code,
@@ -1212,7 +1215,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
             "error_message": sale.einvoice_error_message,
             "canceled_at": sale.einvoice_canceled_at.isoformat() if sale.einvoice_canceled_at else None,
             "cancel_reason": sale.einvoice_cancel_reason,
-            "is_b2b": bool(sale.customer_gstin and len(sale.customer_gstin.strip()) >= 15),
+            "is_b2b": (sale.invoice_type or "B2C").strip().upper() == "B2B",
         },
         "einvoice_irn": sale.einvoice_irn,
         "einvoice_ack_no": sale.einvoice_ack_no,
@@ -1590,7 +1593,8 @@ def update_sale(
             or sale.company_state_code_snapshot
             or "04"
         )
-        upd_gstin = (payload.customer_gstin or "").strip().upper()
+        is_b2c_upd = (payload.invoice_type or "B2C").strip().upper() == "B2C"
+        upd_gstin = "" if is_b2c_upd else (payload.customer_gstin or "").strip().upper()
         upd_buyer_sc = clean_state_code(
             (upd_gstin[:2] if len(upd_gstin) >= 15 and upd_gstin[:2].isdigit() else None)
             or payload.customer_state_code
@@ -1601,7 +1605,7 @@ def update_sale(
         upd_is_intra = (upd_seller_sc == upd_pos_sc)
 
         sale.customer_name = payload.customer_name
-        sale.customer_gstin = payload.customer_gstin
+        sale.customer_gstin = None if is_b2c_upd else (upd_gstin or None)
         sale.customer_address = payload.customer_address
         sale.customer_state = payload.customer_state
         sale.customer_state_code = upd_buyer_sc
@@ -1613,7 +1617,7 @@ def update_sale(
         sale.shipping_address = payload.shipping_address
         sale.shipping_state = payload.shipping_state
         sale.shipping_state_code = payload.shipping_state_code
-        sale.shipping_gstin = payload.shipping_gstin
+        sale.shipping_gstin = None if is_b2c_upd else payload.shipping_gstin
         sale.invoice_type = payload.invoice_type
 
         if payload.custom_invoice_date:

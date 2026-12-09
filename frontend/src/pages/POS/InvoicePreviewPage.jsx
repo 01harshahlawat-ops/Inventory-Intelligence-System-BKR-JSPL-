@@ -225,7 +225,7 @@ export default function InvoicePreviewPage() {
 
   if (!invoice) return null;
 
-  const isB2b = invoice.invoice_type === 'B2B' || invoice.customer?.gstin;
+  const isB2b = invoice.invoice_type === 'B2B';
   const tallyStatus = invoice.tally?.status || 'PENDING';
   const showRetry = isB2b && (tallyStatus === 'FAILED' || tallyStatus === 'PENDING');
   const einvoiceStatus = invoice.einvoice?.status || invoice.einvoice_status || 'NOT_GENERATED';

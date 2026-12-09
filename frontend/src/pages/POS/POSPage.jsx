@@ -349,7 +349,7 @@ const POSPage = () => {
   const posStateObj = INDIAN_STATES.find(s => s.name === customerInfo.place_of_supply || s.code === String(customerInfo.place_of_supply || '').trim());
   const custStateObj = INDIAN_STATES.find(s => s.name === customerInfo.state);
   const buyerStateCode = (posStateObj ? posStateObj.code : '') ||
-    (customerInfo.gstin && customerInfo.gstin.length >= 2 ? customerInfo.gstin.substring(0, 2) : '') ||
+    (invoiceType === 'B2B' && customerInfo.gstin && customerInfo.gstin.length >= 2 ? customerInfo.gstin.substring(0, 2) : '') ||
     customerInfo.state_code ||
     (custStateObj ? custStateObj.code : '');
   const isInterState = Boolean(buyerStateCode && buyerStateCode !== sellerStateCode);
@@ -630,7 +630,7 @@ const POSPage = () => {
       customer: customerInfo ? { 
         name: customerInfo.name || customerInfo.phone || customerInfo.mobile || 'Cash Customer',
         address: customerInfo.address,
-        gstin: customerInfo.gstin,
+        gstin: invoiceType === 'B2B' ? customerInfo.gstin : '',
         state: customerInfo.state,
         state_code: customerInfo.state_code
       } : null,
@@ -737,7 +737,7 @@ const POSPage = () => {
       invoice_prefix: invoicePrefix,
       customer_name: customerInfo.name || null,
       customer_mobile: customerInfo.mobile || null,
-      customer_gstin: customerInfo.gstin || null,
+      customer_gstin: invoiceType === 'B2B' ? (customerInfo.gstin || null) : null,
       customer_address: customerInfo.address || null,
       customer_state: customerInfo.state || null,
       customer_state_code: customerInfo.state_code || null,
@@ -819,7 +819,7 @@ const POSPage = () => {
     if (matched) {
       if (matched.name && field !== 'name') updateCustomer('name', matched.name);
       if (matched.mobile && field !== 'mobile') updateCustomer('mobile', matched.mobile);
-      if (matched.gstin) updateCustomer('gstin', matched.gstin);
+      if (matched.gstin && invoiceType === 'B2B') updateCustomer('gstin', matched.gstin);
       if (matched.email) updateCustomer('email', matched.email);
       if (matched.address) updateCustomer('address', matched.address);
       if (matched.state) updateCustomer('state', matched.state);
@@ -917,7 +917,10 @@ const POSPage = () => {
                 <button
                   type="button"
                   className={`${styles.typeBtn} ${invoiceType === 'B2C' ? styles.typeBtnActive : ''}`}
-                  onClick={() => setInvoiceType('B2C')}
+                  onClick={() => {
+                    setInvoiceType('B2C');
+                    updateCustomer('gstin', '');
+                  }}
                 >
                   B2C Retail
                 </button>
