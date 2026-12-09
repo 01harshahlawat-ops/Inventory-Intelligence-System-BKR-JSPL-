@@ -155,10 +155,15 @@ def get_returns(
         confirmed_ret_map = {k: v for k, v in sr_rows}
 
     enriched = []
+    seen_order_skus = set()
     for r in results:
         resp = AmazonReturnResponse.model_validate(r)
         o_key = (r.amazon_order_id or "").strip()
         s_key = (r.sku or "").strip().upper()
+        if o_key and s_key:
+            if (o_key, s_key) in seen_order_skus:
+                continue
+            seen_order_skus.add((o_key, s_key))
         inv_no = inv_map_pair.get((o_key, s_key)) or inv_map_order.get(o_key)
         if not inv_no and r.return_reason:
             m = re.search(r'\b([A-Z]{2,6}\d?-\d+)\b', r.return_reason)
