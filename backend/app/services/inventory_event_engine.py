@@ -104,6 +104,16 @@ class InventoryEventEngine:
                         if not product:
                             raise ValueError(f"Product SKU {product_sku} not found for company {company_id}.")
             
+                    # Enforce strict company -> warehouse ownership before touching inventory
+                    target_wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+                    if not target_wh:
+                        raise ValueError(f"Warehouse {warehouse_id} not found.")
+                    if target_wh.company_id != company_id:
+                        raise ValueError(
+                            f"Cross-company inventory update blocked: warehouse {warehouse_id} ({target_wh.code}) "
+                            f"belongs to company {target_wh.company_id}, not company {company_id}."
+                        )
+
                     # Get current inventory with row-level lock
                     inventory = db.query(Inventory).filter(
                         Inventory.product_id == product.id,
@@ -379,6 +389,18 @@ class InventoryEventEngine:
         # 3. Pre-fetch and lock all affected inventory rows in ONE query
         product_ids_needed = {ev["_product"].id for ev in events_to_process}
         warehouse_ids_needed = {ev["warehouse_id"] for ev in events_to_process}
+
+        whs = db.query(Warehouse).filter(Warehouse.id.in_(warehouse_ids_needed)).all()
+        wh_company_map = {w.id: w for w in whs}
+        for ev in events_to_process:
+            wh_obj = wh_company_map.get(ev["warehouse_id"])
+            if not wh_obj:
+                raise ValueError(f"Warehouse {ev['warehouse_id']} not found.")
+            if wh_obj.company_id != ev["company_id"]:
+                raise ValueError(
+                    f"Cross-company inventory update blocked: warehouse {ev['warehouse_id']} ({wh_obj.code}) "
+                    f"belongs to company {wh_obj.company_id}, not company {ev['company_id']}."
+                )
 
         inv_rows = db.query(Inventory).filter(
             Inventory.company_id.in_(companies_needed),
