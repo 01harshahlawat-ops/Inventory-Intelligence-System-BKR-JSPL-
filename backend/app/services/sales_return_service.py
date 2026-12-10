@@ -223,7 +223,7 @@ class SalesReturnService:
         return sales_return
 
     @staticmethod
-    def complete_return(db: Session, company_id: int, return_id: int, user_id: int = None, warehouse_id: int = None):
+    def complete_return(db: Session, company_id: int, return_id: int, user_id: int = None, warehouse_id: int = None, custom_return_number: str = None):
         sales_return = db.query(SalesReturn).filter(SalesReturn.id == return_id, SalesReturn.company_id == company_id).first()
         if not sales_return:
             raise ValueError("SalesReturn not found")
@@ -270,26 +270,38 @@ class SalesReturnService:
 
         rt = (sales_return.return_type or "OFFLINE").strip().upper()
         is_sr_series = "AMAZON" not in rt and "GGSR" not in rt
+        prefix = "SR" if is_sr_series else "GGSR"
         sales_return.status = "Completed"
 
-        if is_sr_series:
-            # Assign temporary SR marker so resequence_sr_series allocates exact chronological SR-19+
-            if not sales_return.return_number or not sales_return.return_number.startswith("SR-"):
-                sales_return.return_number = f"SR-PENDING-{sales_return.id}"
-            db.flush()
-            SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
-            db.refresh(sales_return)
+        fy = _get_fiscal_year_string((sales_return.return_date or dt.today()).date())
+        if custom_return_number and str(custom_return_number).strip():
+            sales_return.return_number = DocumentNumberService.resolve_and_sync_return_number(
+                db=db,
+                company_id=company_id,
+                prefix=prefix,
+                fiscal_year=fy,
+                custom_number=custom_return_number,
+                exclude_return_id=sales_return.id,
+            )
+        elif (
+            not sales_return.return_number
+            or sales_return.return_number.startswith("DRAFT-")
+            or sales_return.return_number.startswith("SR-PENDING-")
+            or not sales_return.return_number.startswith(f"{prefix}-")
+        ):
+            sales_return.return_number = DocumentNumberService.resolve_and_sync_return_number(
+                db=db,
+                company_id=company_id,
+                prefix=prefix,
+                fiscal_year=fy,
+                custom_number=None,
+                exclude_return_id=sales_return.id,
+            )
         else:
-            if not sales_return.return_number or sales_return.return_number.startswith("DRAFT-") or not sales_return.return_number.startswith("GGSR-"):
-                fy = _get_fiscal_year_string((sales_return.return_date or dt.today()).date())
-                sales_return.return_number = DocumentNumberService.generate_number(
-                    db=db,
-                    company_id=company_id,
-                    document_type=DocumentTypeEnum.RETURN,
-                    fiscal_year=fy,
-                    prefix_override="GGSR"
-                )
-                db.flush()
+            _, num_val = DocumentNumberService.normalize_custom_return_number(prefix, sales_return.return_number)
+            if num_val is not None:
+                DocumentNumberService.sync_return_sequence(db, company_id, prefix, fy, num_val)
+        db.flush()
         
         for item in sales_return.items:
             if item.product_id and item.sku_snapshot:

@@ -22,9 +22,9 @@ export const salesReturnsService = {
     const response = await api.post('/api/sales-returns/draft', data);
     return normalizeResponse(response.data);
   },
-  completeReturn: async (id, warehouseId = null) => {
-    const payload = warehouseId ? { warehouse_id: warehouseId } : {};
-    const response = await api.post(`/api/sales-returns/${id}/complete`, payload);
+  completeReturn: async (id, payload = {}) => {
+    const body = typeof payload === 'object' && payload !== null ? payload : (payload ? { warehouse_id: payload } : {});
+    const response = await api.post(`/api/sales-returns/${id}/complete`, body);
     return normalizeResponse(response.data);
   },
   cancelReturn: async (id) => {

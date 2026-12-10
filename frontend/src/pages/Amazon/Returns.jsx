@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { amazonReturnsService } from '../../services/amazonReturnsService';
+import { salesReturnsService } from '../../services/salesReturns';
 import { warehouseService } from '../../services/warehouse';
 import { useNotificationStore } from '../../stores/notificationStore';
 import useCompanyStore from '../../stores/useCompanyStore';
@@ -18,6 +19,8 @@ const AmazonReturns = () => {
     const [inspectionDecision, setInspectionDecision] = useState('RESTOCK');
     const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
     const [inspectionNotes, setInspectionNotes] = useState('');
+    const [customReturnNumber, setCustomReturnNumber] = useState('');
+    const [suggestedReturnNumber, setSuggestedReturnNumber] = useState('');
     
     const { companyId } = useCompanyStore();
     const queryClient = useQueryClient();
@@ -89,6 +92,8 @@ const AmazonReturns = () => {
             setInspectingReturn(null);
             setInspectionNotes('');
             setInspectionDecision('RESTOCK');
+            setCustomReturnNumber('');
+            setSuggestedReturnNumber('');
             queryClient.invalidateQueries(['amazonReturns']);
             queryClient.invalidateQueries({ queryKey: ['salesReturns'] });
             queryClient.invalidateQueries({ queryKey: ['inventory'] });
@@ -103,10 +108,20 @@ const AmazonReturns = () => {
         setInspectingReturn(ret);
         setInspectionDecision('RESTOCK');
         setInspectionNotes('');
+        setCustomReturnNumber('');
+        setSuggestedReturnNumber('');
         const activeWh = warehouses.find(w => (w.status || '').toUpperCase() === 'ACTIVE') || warehouses[0];
         if (activeWh) {
             setSelectedWarehouseId(String(activeWh.id));
         }
+        salesReturnsService.getNextNumber('AMAZON')
+            .then(res => {
+                if (res?.formatted_next_number) {
+                    setSuggestedReturnNumber(res.formatted_next_number);
+                    setCustomReturnNumber(res.formatted_next_number);
+                }
+            })
+            .catch(err => console.error('Failed to preview next GGSR return number', err));
     };
 
     const handleInspectSubmit = (e) => {
@@ -118,7 +133,8 @@ const AmazonReturns = () => {
                 decision: inspectionDecision,
                 warehouse_id: inspectionDecision === 'RESTOCK' && selectedWarehouseId ? Number(selectedWarehouseId) : undefined,
                 notes: inspectionNotes,
-                images: []
+                images: [],
+                custom_return_number: inspectionDecision !== 'REJECTED' ? (customReturnNumber.trim() || undefined) : undefined
             }
         });
     };
@@ -406,6 +422,28 @@ const AmazonReturns = () => {
                                 {inspectionDecision === 'REJECTED' && (
                                     <div className={`${styles.actionWarning} ${styles.rejected}`}>
                                         🚫 Return is marked as Rejected. No inventory movements will occur.
+                                    </div>
+                                )}
+
+                                {inspectionDecision !== 'REJECTED' && (
+                                    <div className={styles.formGroup} style={{ marginTop: '14px' }}>
+                                        <label>
+                                            Return Bill Number (GGSR Series):
+                                            <span style={{ fontWeight: 400, color: '#64748b', marginLeft: '6px', fontSize: '12px' }}>
+                                                (Suggested next: {suggestedReturnNumber || 'Loading...'})
+                                            </span>
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={customReturnNumber}
+                                            onChange={(e) => setCustomReturnNumber(e.target.value)}
+                                            placeholder={suggestedReturnNumber || 'GGSR-261'}
+                                            required
+                                            style={{
+                                                width: '100%', padding: '8px 10px', borderRadius: '6px',
+                                                border: '1px solid #cbd5e1', fontSize: '14px', fontWeight: 700
+                                            }}
+                                        />
                                     </div>
                                 )}
 

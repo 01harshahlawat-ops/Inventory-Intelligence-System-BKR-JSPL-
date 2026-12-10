@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models.schema import DocumentSequence, DocumentTypeEnum, Company
 import logging
 import re
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -206,22 +207,28 @@ class DocumentNumberService:
                 "formatted_next_number": formatted
             }
         elif document_type == DocumentTypeEnum.RETURN:
+            from app.models.schema import SalesReturn
             prefix = (prefix_override or "SR").strip().upper()
             last_return_num, digits_len = DocumentNumberService.get_last_return_number(db, company_id, prefix)
             seq = db.query(DocumentSequence).filter(
                 DocumentSequence.company_id == company_id,
                 DocumentSequence.document_type == document_type,
-                DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                 DocumentSequence.prefix == prefix
-            ).order_by(DocumentSequence.last_number.desc()).first()
+            ).order_by(DocumentSequence.id.desc()).first()
             floor_min = 18 if prefix == "SR" else (260 if prefix == "GGSR" else 0)
-            current_max = max(seq.last_number if seq else 0, last_return_num, floor_min)
-            next_num = current_max + 1
+            if seq is not None and seq.last_number is not None:
+                base_num = seq.last_number
+            else:
+                base_num = max(last_return_num, floor_min)
+            next_num = base_num + 1
             pad_len = 0 if prefix == "SR" else max(3, digits_len)
             formatted = DocumentNumberService._format_sale_number(prefix, next_num, pad_len)
+            while db.query(SalesReturn.id).filter(SalesReturn.return_number == formatted).first():
+                next_num += 1
+                formatted = DocumentNumberService._format_sale_number(prefix, next_num, pad_len)
             return {
                 "prefix": prefix,
-                "last_number": current_max,
+                "last_number": next_num - 1,
                 "next_number": next_num,
                 "formatted_next_number": formatted
             }
@@ -274,6 +281,100 @@ class DocumentNumberService:
             )
             db.add(seq)
         db.flush()
+
+    @staticmethod
+    def normalize_custom_return_number(prefix: str, custom_number: str) -> tuple[str, Optional[int]]:
+        """
+        Normalize user-entered return number (e.g., '265' -> 'GGSR-265', '25' -> 'SR-25')
+        and extract its trailing integer for prev+1 sequencing.
+        """
+        pref = (prefix or "SR").strip().upper()
+        raw = (custom_number or "").strip().upper()
+        if not raw:
+            return ("", None)
+
+        pad_len = 0 if pref == "SR" else 3
+        if re.fullmatch(r"\d+", raw):
+            num_val = int(raw)
+            return (DocumentNumberService._format_sale_number(pref, num_val, pad_len), num_val)
+
+        m_pref = re.fullmatch(rf"{re.escape(pref)}[-\s/]*0*(\d+)", raw)
+        if m_pref:
+            num_val = int(m_pref.group(1))
+            return (DocumentNumberService._format_sale_number(pref, num_val, pad_len), num_val)
+
+        m_tail = re.search(r"(\d+)$", raw)
+        num_val = int(m_tail.group(1)) if m_tail else None
+        return (raw, num_val)
+
+    @staticmethod
+    def sync_return_sequence(
+        db: Session,
+        company_id: int,
+        prefix: str,
+        fiscal_year: str,
+        number_used: int
+    ):
+        """
+        Set RETURN DocumentSequence last_number to number_used so next return is prev + 1.
+        """
+        pref = (prefix or "SR").strip().upper()
+        rows = db.query(DocumentSequence).filter(
+            DocumentSequence.company_id == company_id,
+            DocumentSequence.document_type == DocumentTypeEnum.RETURN,
+            DocumentSequence.prefix == pref
+        ).with_for_update().all()
+
+        if rows:
+            for r in rows:
+                r.last_number = number_used
+        else:
+            db.add(DocumentSequence(
+                company_id=company_id,
+                document_type=DocumentTypeEnum.RETURN,
+                fiscal_year=fiscal_year,
+                prefix=pref,
+                last_number=number_used
+            ))
+        db.flush()
+
+    @staticmethod
+    def resolve_and_sync_return_number(
+        db: Session,
+        company_id: int,
+        prefix: str,
+        fiscal_year: str,
+        custom_number: Optional[str] = None,
+        exclude_return_id: Optional[int] = None
+    ) -> str:
+        """
+        Validate a user-entered return number (or auto-generate prev + 1 if omitted)
+        and synchronize DocumentSequence so the subsequent bill takes prev + 1.
+        """
+        from app.models.schema import SalesReturn
+        pref = (prefix or "SR").strip().upper()
+        if custom_number is not None and str(custom_number).strip():
+            formatted, num_val = DocumentNumberService.normalize_custom_return_number(pref, str(custom_number))
+            if not formatted:
+                raise ValueError("Return number cannot be empty.")
+
+            dup_q = db.query(SalesReturn.id).filter(SalesReturn.return_number == formatted)
+            if exclude_return_id:
+                dup_q = dup_q.filter(SalesReturn.id != exclude_return_id)
+            if dup_q.first():
+                raise ValueError(f"Return number '{formatted}' already exists. Please use a different number.")
+
+            if num_val is not None:
+                DocumentNumberService.sync_return_sequence(db, company_id, pref, fiscal_year, num_val)
+            return formatted
+
+        return DocumentNumberService.generate_number(
+            db=db,
+            company_id=company_id,
+            document_type=DocumentTypeEnum.RETURN,
+            fiscal_year=fiscal_year,
+            prefix_override=pref
+        )
 
     @staticmethod
     def generate_number(
@@ -451,24 +552,23 @@ class DocumentNumberService:
 
             return candidate
 
-        # Handling for RETURN: always base on MAX(existing returns, seq.last_number, floor) + 1
+        # Handling for RETURN: base on DocumentSequence.last_number + 1 (or MAX(existing returns, floor) if no seq)
         if document_type == DocumentTypeEnum.RETURN:
             from app.models.schema import SalesReturn
             prefix = (prefix_override or "SR").strip().upper()
             last_return_num, digits_len = DocumentNumberService.get_last_return_number(db, company_id, prefix)
             floor_min = 18 if prefix == "SR" else (260 if prefix == "GGSR" else 0)
 
-            seq = db.query(DocumentSequence).filter(
+            seq_rows = db.query(DocumentSequence).filter(
                 DocumentSequence.company_id == company_id,
                 DocumentSequence.document_type == document_type,
-                DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                 DocumentSequence.prefix == prefix
-            ).order_by(DocumentSequence.last_number.desc()).with_for_update().first()
+            ).order_by(DocumentSequence.id.desc()).with_for_update().all()
+            seq = seq_rows[0] if seq_rows else None
 
-            if seq:
-                current_max = max(seq.last_number, last_return_num, floor_min)
-                seq.last_number = current_max + 1
-                next_num = seq.last_number
+            if seq is not None and seq.last_number is not None:
+                next_num = seq.last_number + 1
+                seq.last_number = next_num
             else:
                 next_num = max(last_return_num, floor_min) + 1
                 seq = DocumentSequence(
@@ -479,19 +579,20 @@ class DocumentNumberService:
                     last_number=next_num
                 )
                 db.add(seq)
+                seq_rows = [seq]
                 try:
                     db.flush()
                 except IntegrityError:
                     db.rollback()
-                    seq = db.query(DocumentSequence).filter(
+                    seq_rows = db.query(DocumentSequence).filter(
                         DocumentSequence.company_id == company_id,
                         DocumentSequence.document_type == document_type,
-                        DocumentSequence.fiscal_year.in_([fiscal_year, "2026-27", "26-27"]),
                         DocumentSequence.prefix == prefix
-                    ).order_by(DocumentSequence.last_number.desc()).with_for_update().first()
-                    current_max = max(seq.last_number, last_return_num, floor_min)
-                    seq.last_number = current_max + 1
-                    next_num = seq.last_number
+                    ).order_by(DocumentSequence.id.desc()).with_for_update().all()
+                    seq = seq_rows[0]
+                    base = seq.last_number if seq.last_number is not None else max(last_return_num, floor_min)
+                    next_num = base + 1
+                    seq.last_number = next_num
 
             db.flush()
             pad_len = 0 if prefix == "SR" else max(3, digits_len)
@@ -501,6 +602,10 @@ class DocumentNumberService:
                 seq.last_number = next_num
                 candidate = DocumentNumberService._format_sale_number(prefix, next_num, pad_len)
                 db.flush()
+
+            for r in seq_rows:
+                r.last_number = next_num
+            db.flush()
 
             return candidate
 

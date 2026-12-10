@@ -10,6 +10,8 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
     initialReturnType || (initialHalteOrderId ? 'WEBSITE' : 'OFFLINE')
   ); // OFFLINE | WEBSITE | AMAZON
   const [nextNumber, setNextNumber] = useState('');
+  const [customReturnNumber, setCustomReturnNumber] = useState('');
+  const [createdDraftId, setCreatedDraftId] = useState(null);
   const [returnDate, setReturnDate] = useState(() => new Date().toISOString().slice(0, 10));
   
   // Offline Return fields
@@ -41,10 +43,12 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
 
   // 1. Fetch next return number preview when returnType changes
   useEffect(() => {
+    setCreatedDraftId(null);
     salesReturnsService.getNextNumber(returnType)
       .then(res => {
         if (res?.formatted_next_number) {
           setNextNumber(res.formatted_next_number);
+          setCustomReturnNumber(res.formatted_next_number);
         }
       })
       .catch(err => console.error('Failed to preview next return number', err));
@@ -123,12 +127,19 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
   };
 
   const handleSubmit = async (confirmImmediately = false) => {
+    if (confirmImmediately && !customReturnNumber.trim()) {
+      setError('Please enter a Return Number to confirm.');
+      return;
+    }
+
     setCreating(true);
     setError('');
 
     try {
-      let createdRes = null;
-      if (returnType === 'OFFLINE') {
+      let draftId = createdDraftId;
+      if (!draftId) {
+        let createdRes = null;
+        if (returnType === 'OFFLINE') {
         if (!selectedSaleId) {
           setError('Please select an invoice to return against.');
           setCreating(false);
@@ -255,10 +266,17 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
             total_price: taxable + taxAmt
           }]
         });
+        }
+        draftId = createdRes?.data?.id || null;
+        if (draftId) {
+          setCreatedDraftId(draftId);
+        }
       }
 
-      if (confirmImmediately && createdRes?.data?.id) {
-        await api.post(`/api/sales-returns/${createdRes.data.id}/complete`, {});
+      if (confirmImmediately && draftId) {
+        await api.post(`/api/sales-returns/${draftId}/complete`, {
+          custom_return_number: customReturnNumber.trim()
+        });
       }
 
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
@@ -306,12 +324,21 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px',
           padding: '10px 14px', marginBottom: '18px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px'
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
             <div>
-              <span style={{ fontSize: '12px', color: '#1e40af' }}>Next Generated Number:</span>
-              <div style={{ fontSize: '16px', fontWeight: 800, color: '#1e3a8a' }}>
-                {nextNumber || 'Generating...'}
-              </div>
+              <label style={{ display: 'block', fontSize: '12px', color: '#1e40af', fontWeight: 600, marginBottom: '2px' }}>
+                Return Number (Next: {nextNumber || '...'}):
+              </label>
+              <input
+                type="text"
+                value={customReturnNumber}
+                onChange={(e) => setCustomReturnNumber(e.target.value)}
+                placeholder={nextNumber || (returnType === 'AMAZON' ? 'GGSR-261' : 'SR-19')}
+                style={{
+                  padding: '5px 10px', borderRadius: '4px', border: '1px solid #93c5fd',
+                  fontSize: '15px', fontWeight: 700, color: '#1e3a8a', width: '165px', background: '#fff'
+                }}
+              />
             </div>
             <div>
               <label style={{ display: 'block', fontSize: '11px', color: '#1e40af', fontWeight: 600 }}>Return Date (SR Date Order):</label>
