@@ -694,6 +694,33 @@ class SeriesReportService:
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
 
+            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
+                ews = wb.create_sheet(title=str(ex_title)[:31])
+                ews.append(ex_headers)
+                for c in range(1, len(ex_headers) + 1):
+                    cell = ews.cell(row=1, column=c)
+                    cell.fill = header_fill
+                    cell.font = header_font
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
+                for r_idx, er in enumerate(ex_rows, start=2):
+                    ews.append(er)
+                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
+                    for c_idx in range(1, len(ex_headers) + 1):
+                        cell = ews.cell(row=r_idx, column=c_idx)
+                        cell.border = thin_border
+                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
+                        if is_tot:
+                            cell.fill = grand_fill
+                        if c_idx in ex_num_cols:
+                            cell.alignment = Alignment(horizontal="right")
+                            _format_excel_cell_whole(cell)
+                        vlen = len(str(cell.value or ""))
+                        if vlen > ex_widths.get(c_idx, 0):
+                            ex_widths[c_idx] = vlen
+                for c_idx, max_len in ex_widths.items():
+                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
+
             stream = io.BytesIO()
             wb.save(stream)
             excel_bytes = stream.getvalue()
@@ -1582,6 +1609,33 @@ class SeriesReportService:
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
 
+            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
+                ews = wb.create_sheet(title=str(ex_title)[:31])
+                ews.append(ex_headers)
+                for c in range(1, len(ex_headers) + 1):
+                    cell = ews.cell(row=1, column=c)
+                    cell.fill = header_fill
+                    cell.font = header_font
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
+                for r_idx, er in enumerate(ex_rows, start=2):
+                    ews.append(er)
+                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
+                    for c_idx in range(1, len(ex_headers) + 1):
+                        cell = ews.cell(row=r_idx, column=c_idx)
+                        cell.border = thin_border
+                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
+                        if is_tot:
+                            cell.fill = grand_fill
+                        if c_idx in ex_num_cols:
+                            cell.alignment = Alignment(horizontal="right")
+                            _format_excel_cell_whole(cell)
+                        vlen = len(str(cell.value or ""))
+                        if vlen > ex_widths.get(c_idx, 0):
+                            ex_widths[c_idx] = vlen
+                for c_idx, max_len in ex_widths.items():
+                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
+
             stream = io.BytesIO()
             wb.save(stream)
             excel_bytes = stream.getvalue()
@@ -1612,7 +1666,8 @@ class SeriesReportService:
         filename_base: str,
         sheet_title: str,
         report_type_label: str,
-        file_format: str = "excel"
+        file_format: str = "excel",
+        extra_sheets: Optional[List[Tuple[str, List[str], List[List[Any]], set]]] = None
     ) -> Tuple[Union[str, bytes], str, str, int]:
         inv_amount_cols = {17, 20, 21}
         inv_qty_cols = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18}
@@ -1693,6 +1748,33 @@ class SeriesReportService:
             for c_idx, max_len in col_widths.items():
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
+
+            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
+                ews = wb.create_sheet(title=str(ex_title)[:31])
+                ews.append(ex_headers)
+                for c in range(1, len(ex_headers) + 1):
+                    cell = ews.cell(row=1, column=c)
+                    cell.fill = header_fill
+                    cell.font = header_font
+                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
+                for r_idx, er in enumerate(ex_rows, start=2):
+                    ews.append(er)
+                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
+                    for c_idx in range(1, len(ex_headers) + 1):
+                        cell = ews.cell(row=r_idx, column=c_idx)
+                        cell.border = thin_border
+                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
+                        if is_tot:
+                            cell.fill = grand_fill
+                        if c_idx in ex_num_cols:
+                            cell.alignment = Alignment(horizontal="right")
+                            _format_excel_cell_whole(cell)
+                        vlen = len(str(cell.value or ""))
+                        if vlen > ex_widths.get(c_idx, 0):
+                            ex_widths[c_idx] = vlen
+                for c_idx, max_len in ex_widths.items():
+                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
 
             stream = io.BytesIO()
             wb.save(stream)
@@ -1840,19 +1922,64 @@ class SeriesReportService:
         )
 
     @staticmethod
+    def _compute_db_inventory_as_of(
+        db: Session,
+        company_id: Optional[int],
+        warehouse_ids: List[int],
+        target_date: Optional[date] = None,
+    ) -> Dict[Tuple[int, int], int]:
+        """Compute exact (warehouse_id, product_id) closing stock as of target_date 23:59:59."""
+        if not warehouse_ids:
+            return {}
+        inv_q = db.query(Inventory.warehouse_id, Inventory.product_id, Inventory.current_qty).filter(
+            Inventory.warehouse_id.in_(warehouse_ids)
+        )
+        if company_id:
+            inv_q = inv_q.filter(Inventory.company_id == company_id)
+        stock_map: Dict[Tuple[int, int], int] = {
+            (wid, pid): int(qty or 0) for wid, pid, qty in inv_q.all()
+        }
+        if target_date:
+            cutoff_dt = datetime.combine(target_date, datetime.max.time())
+            mov_q = db.query(
+                InventoryMovement.warehouse_id,
+                InventoryMovement.product_id,
+                func.sum(InventoryMovement.qty_changed),
+            ).filter(
+                InventoryMovement.warehouse_id.in_(warehouse_ids),
+                InventoryMovement.timestamp > cutoff_dt,
+            )
+            if company_id:
+                mov_q = mov_q.filter(InventoryMovement.company_id == company_id)
+            for wid, pid, delta in mov_q.group_by(InventoryMovement.warehouse_id, InventoryMovement.product_id).all():
+                stock_map[(wid, pid)] = stock_map.get((wid, pid), 0) - int(delta or 0)
+        return stock_map
+
+    @staticmethod
     def generate_inventory_register(
         db: Session,
         company_id: Optional[int] = None,
+        series: Optional[str] = None,
         search: Optional[str] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
         file_format: str = "excel"
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
-        Generates the 21-Column Closing Stock / Inventory Register matching media_1793182489464_3f43db89.xlsx.
+        Generates the 21-Column Closing Stock / Inventory Register.
+        Supports exact as-of date rollback (via date_to) and JSPL scopes:
+        - AMAZON_FC_EXCL_CHD: Amazon SP-API FC stock excluding Chandigarh & VSHB
+        - CHD_EXCL_VSHB: Chandigarh stock excluding virtual VSHB
+        - CHD_PHYSICAL_ONLY: Chandigarh physical stock excluding VSHB & KWZ2
+        - JSPL_CLOSING_FINAL: Chandigarh (excl. VSHB) + Amazon FC (excl. Chandigarh)
+        - JSPL_CLOSING_PHYSICAL: Chandigarh (excl. VSHB & KWZ2) + Amazon FC (excl. Chandigarh)
+        - ALL: All warehouses (ERP DB as of date_to)
         """
         date_from = parse_date_param(date_from)
         date_to = parse_date_param(date_to)
+        scope = (series or "ALL").strip().upper()
+        if scope in ("", "GST", "JGST"):
+            scope = "ALL"
 
         prod_query = db.query(Product)
         if company_id:
@@ -1867,14 +1994,291 @@ class SeriesReportService:
             )
 
         products = prod_query.order_by(Product.sku.asc()).all()
-        prod_ids = [p.id for p in products]
+        prod_by_id = {p.id: p for p in products}
+        prod_by_sku = {p.sku.strip().upper(): p for p in products if p.sku}
+        known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
+        name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
 
-        inv_sums = dict(
-            db.query(Inventory.product_id, func.sum(Inventory.current_qty))
-            .filter(Inventory.product_id.in_(prod_ids) if prod_ids else False)
-            .group_by(Inventory.product_id)
-            .all()
+        # Load warehouses + hubs for company
+        wh_q = db.query(Warehouse).outerjoin(StateHub, StateHub.id == Warehouse.hub_id)
+        if company_id:
+            wh_q = wh_q.filter(Warehouse.company_id == company_id)
+        warehouses = wh_q.order_by(Warehouse.id.asc()).all()
+        hub_map = {h.id: h for h in db.query(StateHub).all()}
+
+        def _is_chd_wh(w: Warehouse) -> bool:
+            code = (w.code or "").strip().upper()
+            hub = hub_map.get(w.hub_id) if w.hub_id else None
+            hub_code = (hub.hub_code or "").strip().upper() if hub else ""
+            hub_state = (hub.state or "").strip().upper() if hub else ""
+            return (
+                code in ("VSHB", "KWZ2", "IN", "CHD-24/9", "CHD - 150", "CHD - 185")
+                or code.startswith("CHD")
+                or hub_code in ("CHD", "CHANDIGARH")
+                or "CHANDIGARH" in hub_state
+            )
+
+        chd_wh_codes = {(w.code or "").strip().upper() for w in warehouses if _is_chd_wh(w) and w.code}
+        chd_wh_codes.update({"VSHB", "KWZ2", "IN"})
+
+        use_scoped_closing = scope in (
+            "AMAZON_FC_EXCL_CHD",
+            "CHD_EXCL_VSHB",
+            "CHD_PHYSICAL_ONLY",
+            "JSPL_CLOSING_FINAL",
+            "JSPL_CLOSING_PHYSICAL",
         )
+
+        extra_sheets: List[Tuple[str, List[str], List[List[Any]], set]] = []
+        target_date = date_to or datetime.utcnow().date()
+
+        if not use_scoped_closing:
+            # Legacy ALL warehouses mode, now respecting date_to rollback accurately
+            wh_ids = [w.id for w in warehouses]
+            stock_map = SeriesReportService._compute_db_inventory_as_of(db, company_id, wh_ids, date_to)
+            sku_rows_map: Dict[str, Dict[str, Any]] = {}
+            for p in products:
+                qty_sum = sum(stock_map.get((wid, p.id), 0) for wid in wh_ids)
+                sku_rows_map[p.sku] = {
+                    "brand": getattr(p, "brand", None) or "(NIL)",
+                    "sku": p.sku,
+                    "name": p.name,
+                    "pack_size": p.unit or "",
+                    "qty": float(qty_sum),
+                    "hsn": p.hsn or "",
+                    "gst_rate": float(p.default_gst_rate or 18.0),
+                    "pur_rate": float(p.item_rate or 0.0),
+                }
+            ordered_entries = [sku_rows_map[p.sku] for p in products]
+            scope_label = "All Godowns"
+        else:
+            from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+            from app.services.amazon_service import AmazonService
+
+            sku_rows_map = {}
+            godown_summary_rows: List[List[Any]] = []
+            fc_breakdown_rows: List[List[Any]] = []
+
+            include_amazon_fc = scope in ("AMAZON_FC_EXCL_CHD", "JSPL_CLOSING_FINAL", "JSPL_CLOSING_PHYSICAL")
+            include_chd = scope in ("CHD_EXCL_VSHB", "CHD_PHYSICAL_ONLY", "JSPL_CLOSING_FINAL", "JSPL_CLOSING_PHYSICAL")
+            exclude_kwz2_from_chd = scope in ("CHD_PHYSICAL_ONLY", "JSPL_CLOSING_PHYSICAL")
+
+            def _add_entry(sku_key: str, brand: str, name: str, pack_size: str, qty: int, hsn: str, gst_rate: float, pur_rate: float):
+                if sku_key not in sku_rows_map:
+                    sku_rows_map[sku_key] = {
+                        "brand": brand,
+                        "sku": sku_key,
+                        "name": name,
+                        "pack_size": pack_size,
+                        "qty": 0.0,
+                        "hsn": hsn,
+                        "gst_rate": gst_rate,
+                        "pur_rate": pur_rate,
+                    }
+                sku_rows_map[sku_key]["qty"] += float(qty)
+
+            # Part 1: Chandigarh stock (strictly excluding virtual VSHB)
+            if include_chd:
+                excluded_chd_codes = {"VSHB", "KWZ2"} if exclude_kwz2_from_chd else {"VSHB"}
+                chd_whs = [
+                    w for w in warehouses
+                    if _is_chd_wh(w) and (w.code or "").strip().upper() not in excluded_chd_codes
+                ]
+                chd_wh_ids = [w.id for w in chd_whs]
+                chd_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, chd_wh_ids, date_to)
+
+                for w in chd_whs:
+                    w_qty = 0
+                    w_val = 0.0
+                    for p in products:
+                        q = int(chd_stock.get((w.id, p.id), 0) or 0)
+                        if q == 0:
+                            continue
+                        rate = float(p.item_rate or 0.0)
+                        w_qty += q
+                        w_val += q * rate
+                        _add_entry(
+                            sku_key=p.sku,
+                            brand=getattr(p, "brand", None) or "(NIL)",
+                            name=p.name,
+                            pack_size=p.unit or "",
+                            qty=q,
+                            hsn=p.hsn or "",
+                            gst_rate=float(p.default_gst_rate or 18.0),
+                            pur_rate=rate,
+                        )
+                    godown_summary_rows.append([
+                        "Chandigarh (Excl. VSHB)",
+                        w.code,
+                        w.name,
+                        "ERP DB (As of Date)",
+                        w_qty,
+                        round(w_val, 2),
+                    ])
+
+                vshb_wh = next((w for w in warehouses if (w.code or "").strip().upper() == "VSHB"), None)
+                if vshb_wh:
+                    godown_summary_rows.append([
+                        "EXCLUDED (Virtual Stock)",
+                        "VSHB",
+                        vshb_wh.name,
+                        "Excluded per CA rule",
+                        0,
+                        0,
+                    ])
+
+            # Part 2: Amazon FC Stock excluding Chandigarh (matched directly to Amazon SP-API Ledger)
+            if include_amazon_fc:
+                ledger_parsed = False
+                try:
+                    client = get_amazon_client(company_id=company_id, db=db) if company_id else None
+                    if isinstance(client, SPAPIAmazonClient):
+                        raw_ledger = client.fetch_ledger_summary_report(target_date)
+                        if raw_ledger and raw_ledger.strip():
+                            sample_line = raw_ledger.splitlines()[0]
+                            delim = "\t" if "\t" in sample_line else ","
+                            reader = csv.DictReader(io.StringIO(raw_ledger), delimiter=delim)
+                            target_dt_strs = {
+                                target_date.strftime("%m/%d/%Y"),
+                                target_date.strftime("%Y-%m-%d"),
+                                target_date.strftime("%d/%m/%Y"),
+                            }
+                            fc_totals: Dict[str, Dict[str, Any]] = {}
+                            for row in reader:
+                                row_dt = (row.get("Date") or "").strip()
+                                if row_dt and row_dt not in target_dt_strs:
+                                    continue
+                                loc = (row.get("Location") or "").strip().upper()
+                                if not loc or loc in chd_wh_codes:
+                                    continue
+                                qty = int(float(row.get("Ending Warehouse Balance") or 0))
+                                if qty == 0:
+                                    continue
+                                disp = (row.get("Disposition") or "").strip().upper()
+                                raw_msku = (row.get("MSKU") or "").strip()
+                                title = (row.get("Title") or "").strip()
+                                norm_sku = AmazonService.normalize_amazon_sku(
+                                    raw_msku, known_skus, name_to_sku=name_to_sku, title=title
+                                )
+                                if norm_sku and norm_sku.strip().upper() in prod_by_sku:
+                                    p = prod_by_sku[norm_sku.strip().upper()]
+                                    sku_key = p.sku
+                                    brand = getattr(p, "brand", None) or "(NIL)"
+                                    name = p.name
+                                    pack_size = p.unit or ""
+                                    hsn = p.hsn or ""
+                                    gst_rate = float(p.default_gst_rate or 18.0)
+                                    pur_rate = float(p.item_rate or 0.0)
+                                else:
+                                    sku_key = raw_msku
+                                    brand = "(RATE MISSING)"
+                                    name = title or raw_msku
+                                    pack_size = "PCS"
+                                    hsn = ""
+                                    gst_rate = 18.0
+                                    pur_rate = 0.0
+
+                                if search and isinstance(search, str) and search.strip():
+                                    sv = search.strip().lower()
+                                    if sv not in sku_key.lower() and sv not in (name or "").lower():
+                                        continue
+
+                                _add_entry(sku_key, brand, name, pack_size, qty, hsn, gst_rate, pur_rate)
+                                line_val = qty * pur_rate
+                                fc_entry = fc_totals.setdefault(loc, {"qty": 0, "val": 0.0})
+                                fc_entry["qty"] += qty
+                                fc_entry["val"] += line_val
+                                fc_breakdown_rows.append([
+                                    loc,
+                                    raw_msku,
+                                    sku_key,
+                                    name,
+                                    disp or "SELLABLE",
+                                    qty,
+                                    round(pur_rate, 2),
+                                    round(line_val, 2),
+                                ])
+                            for loc_code in sorted(fc_totals):
+                                wh_obj = next((w for w in warehouses if (w.code or "").strip().upper() == loc_code), None)
+                                hub_obj = hub_map.get(wh_obj.hub_id) if wh_obj and wh_obj.hub_id else None
+                                godown_summary_rows.append([
+                                    "Amazon FC (Excl. Chandigarh)",
+                                    loc_code,
+                                    wh_obj.name if wh_obj else (hub_obj.state if hub_obj else loc_code),
+                                    f"Amazon SP-API Ledger ({target_date.strftime('%d/%m/%Y')})",
+                                    fc_totals[loc_code]["qty"],
+                                    round(fc_totals[loc_code]["val"], 2),
+                                ])
+                            ledger_parsed = True
+                except Exception as led_err:
+                    logger.warning(f"SP-API Ledger fetch failed for company {company_id} on {target_date}: {led_err}")
+
+                if not ledger_parsed:
+                    # Fallback to ERP DB non-Chandigarh warehouses as of target_date
+                    non_chd_whs = [w for w in warehouses if not _is_chd_wh(w)]
+                    non_chd_ids = [w.id for w in non_chd_whs]
+                    non_chd_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, non_chd_ids, date_to)
+                    for w in non_chd_whs:
+                        w_qty = 0
+                        w_val = 0.0
+                        for p in products:
+                            q = int(non_chd_stock.get((w.id, p.id), 0) or 0)
+                            if q == 0:
+                                continue
+                            rate = float(p.item_rate or 0.0)
+                            w_qty += q
+                            w_val += q * rate
+                            _add_entry(
+                                sku_key=p.sku,
+                                brand=getattr(p, "brand", None) or "(NIL)",
+                                name=p.name,
+                                pack_size=p.unit or "",
+                                qty=q,
+                                hsn=p.hsn or "",
+                                gst_rate=float(p.default_gst_rate or 18.0),
+                                pur_rate=rate,
+                            )
+                        godown_summary_rows.append([
+                            "Amazon FC (ERP DB Fallback)",
+                            w.code,
+                            w.name,
+                            f"ERP DB Fallback ({target_date.strftime('%d/%m/%Y')})",
+                            w_qty,
+                            round(w_val, 2),
+                        ])
+
+            ordered_entries = [
+                sku_rows_map[k]
+                for k in sorted(sku_rows_map.keys())
+                if sku_rows_map[k]["qty"] != 0
+            ]
+
+            if godown_summary_rows:
+                sum_qty = sum(int(r[4] or 0) for r in godown_summary_rows)
+                sum_val = sum(float(r[5] or 0.0) for r in godown_summary_rows)
+                godown_summary_rows.append([
+                    "GRAND TOTAL", "", f"As of {target_date.strftime('%d/%m/%Y')}", "", sum_qty, round(sum_val, 2)
+                ])
+                extra_sheets.append((
+                    "Godown Summary",
+                    ["Group", "Warehouse Code", "Warehouse Name", "Data Source", "Closing Qty", "Closing Value (Pur Rate)"],
+                    godown_summary_rows,
+                    {5, 6},
+                ))
+            if fc_breakdown_rows:
+                fc_tot_q = sum(int(r[5] or 0) for r in fc_breakdown_rows)
+                fc_tot_v = sum(float(r[7] or 0.0) for r in fc_breakdown_rows)
+                fc_breakdown_rows.append([
+                    "GRAND TOTAL", "", "", "", "", fc_tot_q, "", round(fc_tot_v, 2)
+                ])
+                extra_sheets.append((
+                    "Amazon FC Breakdown",
+                    ["FC Code", "Amazon MSKU", "ERP SKU", "Product Name", "Disposition", "Ending Qty", "Pur Rate", "Closing Value"],
+                    fc_breakdown_rows,
+                    {6, 7, 8},
+                ))
+
+            scope_label = scope
 
         data_rows: List[List[Any]] = []
         sno = 0
@@ -1882,18 +2286,18 @@ class SeriesReportService:
         grand_opening_stock = 0.0
         grand_closing_val = 0.0
 
-        for p in products:
+        for entry in ordered_entries:
             sno += 1
-            company_name = getattr(p, "brand", None) or "(NIL)"
-            sku = p.sku
-            name = p.name
-            pack_size = p.unit or ""
-            closing_stock = float(inv_sums.get(p.id, 0) or 0)
+            company_name = entry["brand"]
+            sku = entry["sku"]
+            name = entry["name"]
+            pack_size = entry["pack_size"]
+            closing_stock = float(entry["qty"] or 0)
             opening_stock = closing_stock
-            hsn = p.hsn or ""
-            gst_rate = float(p.default_gst_rate or 18.0)
+            hsn = entry["hsn"]
+            gst_rate = float(entry["gst_rate"] or 18.0)
             gst_tax = f"GST {int(gst_rate) if gst_rate.is_integer() else gst_rate}%"
-            pur_rate = float(p.item_rate or 0.0)
+            pur_rate = float(entry["pur_rate"] or 0.0)
             closing_val = round(closing_stock * pur_rate, 2)
 
             row = [
@@ -1938,8 +2342,9 @@ class SeriesReportService:
             ]
             data_rows.append(grand_row)
 
+        as_of_tag = target_date.strftime("%Y%m%d") if date_to else datetime.utcnow().strftime("%Y%m%d")
         timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        filename_base = f"Inventory_Register_{timestamp_str}"
+        filename_base = f"Inventory_Register_{scope_label}_{as_of_tag}_{timestamp_str}"
 
         return SeriesReportService._export_inventory_register_dataset(
             db=db,
@@ -1947,8 +2352,9 @@ class SeriesReportService:
             data_rows=data_rows,
             filename_base=filename_base,
             sheet_title="Report",
-            report_type_label="Closing Stock Register",
-            file_format=file_format
+            report_type_label=f"Closing Stock Register ({scope_label})",
+            file_format=file_format,
+            extra_sheets=extra_sheets,
         )
 
     @staticmethod
@@ -3317,6 +3723,9 @@ class SeriesReportService:
             return SeriesReportService.generate_inventory_register(
                 db=db,
                 company_id=company_id,
+                series=series,
+                date_from=date_from,
+                date_to=date_to,
                 file_format=file_format
             )
         else:

@@ -24,6 +24,10 @@ export default function SalesReturnsPage() {
   const [seriesFilter, setSeriesFilter] = useState('SR');
   const [resequencing, setResequencing] = useState(false);
   const [viewReturn, setViewReturn] = useState(null);
+  const [confirmModalReturn, setConfirmModalReturn] = useState(null);
+  const [confirmReturnNumber, setConfirmReturnNumber] = useState('');
+  const [confirmSuggestedNumber, setConfirmSuggestedNumber] = useState('');
+  const [confirmError, setConfirmError] = useState('');
 
   const returnTabs = [
     { id: 'SR', label: 'Combined SR Series (Offline + Website)' },
@@ -58,14 +62,25 @@ export default function SalesReturnsPage() {
   }
 
   const completeMutation = useMutation({
-    mutationFn: (id) => salesReturnsService.completeReturn(id),
+    mutationFn: ({ id, customReturnNumber }) =>
+      salesReturnsService.completeReturn(id, {
+        custom_return_number: customReturnNumber?.trim() || undefined,
+      }),
     onSuccess: () => {
+      setConfirmModalReturn(null);
+      setConfirmReturnNumber('');
+      setConfirmSuggestedNumber('');
+      setConfirmError('');
       queryClient.invalidateQueries({ queryKey: ['salesReturns'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
     },
-    onError: (err) => handleApiError(err, 'Failed to complete return')
+    onError: (err) => {
+      const msg = err?.response?.data?.detail || 'Failed to complete return';
+      setConfirmError(typeof msg === 'string' ? msg : 'Failed to complete return');
+      handleApiError(err, 'Failed to complete return');
+    }
   });
 
   const cancelMutation = useMutation({
@@ -79,11 +94,41 @@ export default function SalesReturnsPage() {
     onError: (err) => handleApiError(err, 'Failed to cancel return')
   });
 
-  const handleStatusUpdate = (id, status) => {
+  const openConfirmReturnModal = async (ret) => {
+    setConfirmModalReturn(ret);
+    setConfirmError('');
+    setConfirmSuggestedNumber('');
+    setConfirmReturnNumber('');
+    try {
+      const res = await salesReturnsService.getNextNumber(ret.return_type || 'OFFLINE');
+      if (res?.formatted_next_number) {
+        setConfirmSuggestedNumber(res.formatted_next_number);
+        setConfirmReturnNumber(res.formatted_next_number);
+      }
+    } catch (err) {
+      console.error('Failed to load next return number', err);
+    }
+  };
+
+  const handleConfirmSubmit = (e) => {
+    e.preventDefault();
+    if (!confirmModalReturn) return;
+    if (!confirmReturnNumber.trim()) {
+      setConfirmError('Please enter a Return Number.');
+      return;
+    }
+    setConfirmError('');
+    completeMutation.mutate({
+      id: confirmModalReturn.id,
+      customReturnNumber: confirmReturnNumber.trim()
+    });
+  };
+
+  const handleStatusUpdate = (retOrId, status) => {
     if (status === 'Completed') {
-      completeMutation.mutate(id);
+      openConfirmReturnModal(retOrId);
     } else if (status === 'Cancelled') {
-      cancelMutation.mutate(id);
+      cancelMutation.mutate(typeof retOrId === 'object' ? retOrId.id : retOrId);
     }
   };
 
@@ -227,8 +272,8 @@ export default function SalesReturnsPage() {
                           <button 
                             className={styles.actionButton} 
                             style={{ color: 'green', fontWeight: 600 }}
-                            onClick={() => handleStatusUpdate(ret.id, 'Completed')}
-                            title="Confirm return & assign sequential return number"
+                            onClick={() => handleStatusUpdate(ret, 'Completed')}
+                            title="Confirm return & enter return number"
                           >
                             <FiCheck /> Confirm Return
                           </button>
@@ -276,6 +321,61 @@ export default function SalesReturnsPage() {
           if (returnId) navigate('/sales-returns', { replace: true });
         }} 
       />
+
+      {confirmModalReturn && (
+        <div style={{
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+          backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex',
+          alignItems: 'center', justifyContent: 'center', zIndex: 1150
+        }}>
+          <div style={{ background: '#fff', padding: '24px', borderRadius: '8px', width: '92%', maxWidth: '420px' }}>
+            <h3 style={{ margin: '0 0 8px 0', fontSize: '18px' }}>Confirm Return</h3>
+            <p style={{ margin: '0 0 14px 0', fontSize: '13px', color: '#64748b' }}>
+              Enter the Return Number to assign (suggested next: <strong>{confirmSuggestedNumber || '...'}</strong>). Next return will auto-increment from this number.
+            </p>
+            <form onSubmit={handleConfirmSubmit}>
+              <div style={{ marginBottom: '14px' }}>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, marginBottom: '6px' }}>
+                  Return Number *
+                </label>
+                <input
+                  type="text"
+                  value={confirmReturnNumber}
+                  onChange={(e) => setConfirmReturnNumber(e.target.value)}
+                  placeholder={confirmSuggestedNumber || 'SR-19'}
+                  required
+                  style={{ width: '100%', padding: '9px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '15px', fontWeight: 700 }}
+                />
+              </div>
+              {confirmError && (
+                <div style={{ color: '#dc2626', background: '#fee2e2', padding: '8px 10px', borderRadius: '5px', marginBottom: '12px', fontSize: '12px' }}>
+                  {confirmError}
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmModalReturn(null);
+                    setConfirmError('');
+                  }}
+                  disabled={completeMutation.isPending}
+                  style={{ padding: '8px 16px', background: '#f3f4f6', border: '1px solid #d1d5db', borderRadius: '5px', cursor: 'pointer', fontWeight: 600 }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className={styles.primaryButton}
+                  disabled={completeMutation.isPending}
+                >
+                  {completeMutation.isPending ? 'Confirming...' : 'Confirm Return'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

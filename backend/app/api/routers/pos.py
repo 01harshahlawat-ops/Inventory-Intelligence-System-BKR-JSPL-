@@ -1116,7 +1116,14 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
                     if ri.sale_item_id:
                         item_return_map[ri.sale_item_id] = item_return_map.get(ri.sale_item_id, 0) + ri.returned_quantity
                         
-        sale_mov = db.query(InventoryMovement).filter(InventoryMovement.reference_id == sale.bill_number).first()
+        sale_mov = db.query(InventoryMovement).join(
+            Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+        ).filter(
+            InventoryMovement.company_id == sale.company_id,
+            Warehouse.company_id == sale.company_id,
+            (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
+            InventoryMovement.source.in_(["OFFLINE_POS", "INVOICE_EDIT"]),
+        ).order_by(InventoryMovement.id.desc()).first()
         origin_wh_id = sale_mov.warehouse_id if sale_mov else None
 
     dto_items = []
@@ -1543,8 +1550,12 @@ def cancel_sale(
     if active_returns:
         raise HTTPException(status_code=400, detail="Cannot cancel a sale that has active returns. Please cancel the returns first.")
 
-    # Find associated inventory movements to revert stock
-    movements = db.query(InventoryMovement).filter(
+    # Find associated inventory movements to revert stock (strictly scoped to this company's own warehouses)
+    movements = db.query(InventoryMovement).join(
+        Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+    ).filter(
+        InventoryMovement.company_id == sale.company_id,
+        Warehouse.company_id == sale.company_id,
         InventoryMovement.reference_id.in_([sale.bill_number, sale.invoice_number]),
         InventoryMovement.source.in_(['OFFLINE_POS', 'INVOICE_EDIT'])
     ).all()
@@ -1735,9 +1746,19 @@ def update_sale(
                 Warehouse.status == "ACTIVE"
             ).first()
         else:
-            sale_mov = db.query(InventoryMovement).filter(InventoryMovement.reference_id == sale.bill_number).first()
+            sale_mov = db.query(InventoryMovement).join(
+                Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+            ).filter(
+                InventoryMovement.company_id == target_company_id,
+                Warehouse.company_id == target_company_id,
+                (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
+                InventoryMovement.source.in_(["OFFLINE_POS", "INVOICE_EDIT"]),
+            ).order_by(InventoryMovement.id.desc()).first()
             if sale_mov:
-                default_warehouse = db.query(Warehouse).options(joinedload(Warehouse.hub)).filter(Warehouse.id == sale_mov.warehouse_id).first()
+                default_warehouse = db.query(Warehouse).options(joinedload(Warehouse.hub)).filter(
+                    Warehouse.id == sale_mov.warehouse_id,
+                    Warehouse.company_id == target_company_id,
+                ).first()
             else:
                 default_warehouse = _resolve_default_warehouse(db, target_company_id)
 
@@ -1746,9 +1767,14 @@ def update_sale(
         if not default_warehouse:
             raise HTTPException(status_code=400, detail="Warehouse not found for delta processing")
 
-        # Detect if billing warehouse has changed for this sale
-        all_sale_movs = db.query(InventoryMovement).filter(
-            (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number)
+        # Detect if billing warehouse has changed for this sale (strictly scoped to source company & its warehouses)
+        all_sale_movs = db.query(InventoryMovement).join(
+            Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+        ).filter(
+            InventoryMovement.company_id == target_company_id,
+            Warehouse.company_id == target_company_id,
+            (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
+            InventoryMovement.source.in_(["OFFLINE_POS", "INVOICE_EDIT"]),
         ).order_by(InventoryMovement.id.desc()).all()
 
         sale_specific_movs = [
@@ -1758,10 +1784,17 @@ def update_sale(
         prior_movs = sale_specific_movs if sale_specific_movs else all_sale_movs
         prior_wh_id = prior_movs[0].warehouse_id if prior_movs else None
 
+        both_bkr_central = (
+            target_company_code == "BKR"
+            and prior_wh_id in (39, 2)
+            and default_warehouse is not None
+            and default_warehouse.id in (39, 2)
+        )
         warehouse_changed = (
             prior_wh_id is not None
             and default_warehouse is not None
             and prior_wh_id != default_warehouse.id
+            and not both_bkr_central
         )
 
         # If warehouse changed, reverse previous inventory deductions from the old warehouse
@@ -1777,7 +1810,12 @@ def update_sale(
                 )
                 if is_service:
                     continue
-                prior_wh = db.query(Warehouse).filter(Warehouse.id == prior_wh_id).first()
+                prior_wh = db.query(Warehouse).filter(
+                    Warehouse.id == prior_wh_id,
+                    Warehouse.company_id == target_company_id,
+                ).first()
+                if not prior_wh:
+                    continue
                 is_bkr_central_revert = (
                     target_company_code == "BKR" 
                     and prior_wh 
@@ -2084,6 +2122,7 @@ def update_sale(
         if warehouse_changed:
             # Update existing movement records to reflect the new warehouse
             db.query(InventoryMovement).filter(
+                InventoryMovement.company_id == target_company_id,
                 (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
                 InventoryMovement.source == "OFFLINE_POS"
             ).update({"warehouse_id": default_warehouse.id}, synchronize_session=False)

@@ -214,13 +214,31 @@ const DownloadCentre = () => {
     }).catch(err => console.error('Failed to load MTR warehouses:', err));
   }, [companyId]);
 
+  const inventoryScopes = React.useMemo(() => {
+    if (isJspl) {
+      return [
+        { id: 'JSPL_CLOSING_FINAL', label: 'Final Closing Stock (CHD Excl. VSHB + Amazon FC Excl. CHD)' },
+        { id: 'JSPL_CLOSING_PHYSICAL', label: 'Final Closing Stock (CHD Excl. VSHB & KWZ2 + Amazon FC Excl. CHD)' },
+        { id: 'AMAZON_FC_EXCL_CHD', label: 'Amazon FC Stock Only (Excl. Chandigarh & VSHB — Amazon Matched)' },
+        { id: 'CHD_EXCL_VSHB', label: 'Chandigarh Stock Only (Excl. VSHB)' },
+        { id: 'CHD_PHYSICAL_ONLY', label: 'Chandigarh Physical Only (Excl. VSHB & KWZ2)' },
+        { id: 'ALL', label: 'All Godowns (ERP DB)' },
+      ];
+    }
+    return [
+      { id: 'ALL', label: 'All Godowns (As of Closing Date)' },
+    ];
+  }, [isJspl]);
+
   useEffect(() => {
     if (selectedCategory === 'amazon_mtr') {
       setSelectedSeries('ALL');
+    } else if (selectedCategory === 'inventory') {
+      setSelectedSeries(isJspl ? 'JSPL_CLOSING_FINAL' : 'ALL');
     } else if (selectedCategory === 'sales') {
       setSelectedSeries('GST');
     }
-  }, [selectedCategory]);
+  }, [selectedCategory, isJspl]);
 
   useEffect(() => {
     api.get('/api/vendors/').then(res => setVendors(res.data || [])).catch(() => {});
@@ -274,7 +292,7 @@ const DownloadCentre = () => {
       link.click();
       link.parentNode.removeChild(link);
 
-      const typeLabel = `ACCOUNTANT_${selectedCategory.toUpperCase()}${selectedCategory === 'sales' ? `_${finalSeries}` : ''}`;
+      const typeLabel = `ACCOUNTANT_${selectedCategory.toUpperCase()}${(selectedCategory === 'sales' || selectedCategory === 'inventory') ? `_${finalSeries}` : ''}`;
       saveDownloadMetadata({
         reportType: typeLabel,
         filename,
@@ -472,6 +490,27 @@ const DownloadCentre = () => {
                     autoFocus
                   />
                 )}
+              </div>
+            </div>
+          )}
+
+          {selectedCategory === 'inventory' && (
+            <div>
+              <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                Select Closing Stock Scope (Uses &quot;To Date&quot; as Closing Date — click &quot;Last Month&quot; for 30 Nov)
+              </div>
+              <div className={styles.seriesPills}>
+                {inventoryScopes.map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    className={`${styles.pillBtn} ${selectedSeries === sc.id ? styles.pillBtnActive : ''}`}
+                    onClick={() => setSelectedSeries(sc.id)}
+                  >
+                    {selectedSeries === sc.id && <FiCheck style={{ marginRight: '4px', verticalAlign: 'middle' }} />}
+                    {sc.label}
+                  </button>
+                ))}
               </div>
             </div>
           )}

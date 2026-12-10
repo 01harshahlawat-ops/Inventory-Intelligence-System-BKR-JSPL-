@@ -41,6 +41,7 @@ class InspectRequest(BaseModel):
     warehouse_id: Optional[int] = None
     notes: Optional[str] = None
     images: Optional[list] = []
+    custom_return_number: Optional[str] = None
 
 class InspectResponse(BaseModel):
     updated_return: AmazonReturnResponse
@@ -396,12 +397,12 @@ def inspect_return(
                 from app.services.invoice_number_service import _get_fiscal_year_string
                 ret_dt = amazon_return.received_at or amazon_return.requested_at or datetime.utcnow()
                 fy = _get_fiscal_year_string(ret_dt.date())
-                generated_return_number = DocumentNumberService.generate_number(
+                generated_return_number = DocumentNumberService.resolve_and_sync_return_number(
                     db=db,
                     company_id=company_id,
-                    document_type=DocumentTypeEnum.RETURN,
+                    prefix="GGSR",
                     fiscal_year=fy,
-                    prefix_override="GGSR"
+                    custom_number=req.custom_return_number
                 )
                 unit_rate = float(getattr(product, "item_rate", 0.0) or 0.0)
                 gst_rate = float(getattr(product, "default_gst_rate", 18.0) or 18.0)

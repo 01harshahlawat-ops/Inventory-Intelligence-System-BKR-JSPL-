@@ -263,6 +263,87 @@ class SPAPIAmazonClient(AmazonClient):
 
         raise TimeoutError(f"Timed out waiting for Amazon MTR report {report_type}.")
 
+    def fetch_ledger_summary_report(self, target_date) -> str:
+        """
+        Fetch Amazon FBA Ledger Summary View (GET_LEDGER_SUMMARY_VIEW_DATA) for target_date (IST).
+        Reuses an existing DONE report covering target_date if available, otherwise requests and downloads one.
+        """
+        if not self.Reports:
+            raise RuntimeError("SP-API Reports library not available")
+
+        import time
+        from datetime import date as date_cls
+        from sp_api.base import Marketplaces
+
+        if isinstance(target_date, datetime):
+            target_d = target_date.date()
+        elif isinstance(target_date, str):
+            target_d = datetime.strptime(target_date.strip()[:10], "%Y-%m-%d").date()
+        elif isinstance(target_date, date_cls):
+            target_d = target_date
+        else:
+            target_d = datetime.utcnow().date()
+
+        # IST day window in UTC: (target_d - 1 day) 18:30:00Z .. target_d 18:29:59Z
+        ist_start_utc = datetime.combine(target_d - timedelta(days=1), datetime.min.time()) + timedelta(hours=18, minutes=30)
+        ist_end_utc = datetime.combine(target_d, datetime.min.time()) + timedelta(hours=18, minutes=29, seconds=59)
+
+        marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
+        reports_api = self.Reports(credentials=self.credentials, marketplace=marketplace)
+
+        # 1. Check recent DONE ledger reports that cover target_d
+        try:
+            existing = reports_api.get_reports(
+                reportTypes=["GET_LEDGER_SUMMARY_VIEW_DATA"],
+                processingStatuses=["DONE"],
+                pageSize=25,
+            )
+            for r in (existing.payload or {}).get("reports", []):
+                ds = r.get("dataStartTime")
+                de = r.get("dataEndTime")
+                doc_id = r.get("reportDocumentId")
+                if not (ds and de and doc_id):
+                    continue
+                try:
+                    ds_dt = datetime.fromisoformat(ds.replace("Z", "+00:00")).replace(tzinfo=None)
+                    de_dt = datetime.fromisoformat(de.replace("Z", "+00:00")).replace(tzinfo=None)
+                except Exception:
+                    continue
+                if ds_dt <= ist_start_utc + timedelta(hours=6) and de_dt >= ist_end_utc - timedelta(hours=6):
+                    doc_res = reports_api.get_report_document(doc_id, download=True)
+                    txt = (doc_res.payload or {}).get("document", "")
+                    if txt and txt.strip():
+                        return txt
+        except Exception as e:
+            logger.warning(f"Could not reuse existing Ledger report for {target_d}: {e}")
+
+        # 2. Request a new daily FC-level ledger summary report
+        create_res = reports_api.create_report(
+            reportType="GET_LEDGER_SUMMARY_VIEW_DATA",
+            dataStartTime=ist_start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            dataEndTime=ist_end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            reportOptions={"aggregatedByTimePeriod": "DAILY", "aggregateByLocation": "FC"},
+        )
+        report_id = (create_res.payload or {}).get("reportId")
+        if not report_id:
+            raise RuntimeError(f"Failed to create Ledger report: {create_res}")
+
+        for _ in range(36):
+            time.sleep(5)
+            rep_res = reports_api.get_report(report_id)
+            payload = rep_res.payload or {}
+            status = payload.get("processingStatus")
+            if status == "DONE":
+                doc_id = payload.get("reportDocumentId")
+                if not doc_id:
+                    return ""
+                doc_res = reports_api.get_report_document(doc_id, download=True)
+                return (doc_res.payload or {}).get("document", "")
+            if status in ("CANCELLED", "FATAL", "DONE_NO_DATA"):
+                return ""
+
+        raise TimeoutError(f"Timed out waiting for Amazon Ledger report for {target_d}.")
+
 
 def _resolve_company_code(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> str:
     if company_code:

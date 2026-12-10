@@ -59,6 +59,7 @@ class SalesReturnResponse(SalesReturnCreate):
 
 class CompleteReturnRequest(BaseModel):
     warehouse_id: Optional[int] = None
+    custom_return_number: Optional[str] = None
 
 @router.get("/next-number")
 def get_next_return_number(
@@ -132,7 +133,8 @@ def complete_return(
 ):
     try:
         wh_id = payload.warehouse_id if payload else None
-        rtn = SalesReturnService.complete_return(db, company_id, return_id, user.id, warehouse_id=wh_id)
+        custom_num = payload.custom_return_number if payload else None
+        rtn = SalesReturnService.complete_return(db, company_id, return_id, user.id, warehouse_id=wh_id, custom_return_number=custom_num)
         db.commit()
         db.refresh(rtn)
         
