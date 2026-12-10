@@ -103,6 +103,8 @@ class AmazonService:
             }
 
         # 1. Determine sync start date
+        watermark = None
+        latest_alloc_date = None
         if since is None:
             if force_backfill:
                 since = datetime(2026, 8, 1)
@@ -152,11 +154,17 @@ class AmazonService:
         db.commit()
         db.refresh(sync_log)
 
-        # 2. Pre-fetch existing order IDs to optimize line item fetches
+        # 2. Pre-fetch existing order IDs & pending/unshipped orders needing item refresh
         existing_order_tuples = db.query(AmazonLiveAllocation.order_id).filter(
             AmazonLiveAllocation.company_id == company_id
         ).distinct().all()
         existing_ids = {r[0] for r in existing_order_tuples if r[0]}
+
+        refresh_order_tuples = db.query(AmazonLiveAllocation.order_id).filter(
+            AmazonLiveAllocation.company_id == company_id,
+            AmazonLiveAllocation.status.in_([AllocationStatus.PENDING, AllocationStatus.UNSHIPPED])
+        ).distinct().all()
+        refresh_ids = {r[0] for r in refresh_order_tuples if r[0]}
 
         # 3. Resolve warehouse mappings
         # For JSPL (company_id=3), MFN orders map to JSPL IN warehouse (code 'IN')
@@ -197,9 +205,10 @@ class AmazonService:
         afn_warehouse_id = afn_wh.id if afn_wh else mfn_warehouse_id
 
         # Cache products for fast in-memory lookup
-        products = db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all()
+        products = db.query(Product.sku, Product.name, Product.default_gst_rate).filter(Product.company_id == company_id).all()
         known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
         name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
+        gst_by_sku = {p.sku.strip().upper(): float(p.default_gst_rate) for p in products if p.sku and p.default_gst_rate is not None}
 
         # Status Map
         status_map = {
@@ -285,13 +294,19 @@ class AmazonService:
 
                     status_changed = False
                     for alloc in existing_allocations:
+                        if order.get("ship_state") and not alloc.state_name:
+                            alloc.state_name = order.get("ship_state")
                         if alloc.status != mapped_status:
+                            if alloc.status in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED):
+                                continue
                             prev_status = alloc.status
                             alloc.status = mapped_status
                             alloc.updated_at = last_update
                             if mapped_status == AllocationStatus.CANCELLED:
                                 alloc.closed = True
                                 alloc.allocated_qty = alloc.reconciled_qty
+                            elif mapped_status == AllocationStatus.SHIPPED and not alloc.shipment_date:
+                                alloc.shipment_date = last_update
                             
                             event = AmazonOrderEventLog(
                                 allocation_id=alloc.id,
@@ -314,6 +329,8 @@ class AmazonService:
                     line_item_id = str(item.get("amazon_line_item_id", "default"))
                     qty = int(item.get("quantity") or 0)
                     title = str(item.get("title", "")).strip()
+                    item_price = float(item.get("price") or 0.0)
+                    item_tax = float(item.get("item_tax") or 0.0)
 
                     if not raw_sku:
                         continue
@@ -337,50 +354,84 @@ class AmazonService:
                         continue
 
                     sku = normalized_sku
+                    item_status = AllocationStatus.CANCELLED if qty <= 0 else mapped_status
+                    if item_price > 0:
+                        if item_tax > 0:
+                            gross_amt = round(item_price, 2)
+                            tax_amt = round(item_tax, 2)
+                            net_amt = round(item_price + item_tax, 2)
+                        else:
+                            gst_pct = gst_by_sku.get(sku.upper(), 18.0)
+                            net_amt = round(item_price, 2)
+                            gross_amt = round(net_amt / (1.0 + gst_pct / 100.0), 2) if gst_pct > 0 else net_amt
+                            tax_amt = round(net_amt - gross_amt, 2)
+                    else:
+                        gross_amt = None
+                        tax_amt = None
+                        net_amt = None
 
                     try:
                         with db.begin_nested():
                             existing = db.query(AmazonLiveAllocation).filter(
+                                AmazonLiveAllocation.company_id == company_id,
                                 AmazonLiveAllocation.order_id == order_id,
                                 AmazonLiveAllocation.sku == sku,
                                 AmazonLiveAllocation.amazon_line_item_id == line_item_id
                             ).with_for_update().first()
 
+                            if not existing:
+                                existing = db.query(AmazonLiveAllocation).filter(
+                                    AmazonLiveAllocation.company_id == company_id,
+                                    AmazonLiveAllocation.order_id == order_id,
+                                    AmazonLiveAllocation.sku == sku,
+                                    AmazonLiveAllocation.status.notin_([AllocationStatus.RETURNED, AllocationStatus.REFUNDED])
+                                ).with_for_update().first()
+
                             if existing:
-                                if existing.updated_at and existing.updated_at >= last_update:
+                                if existing.status in [AllocationStatus.RETURNED, AllocationStatus.REFUNDED]:
                                     counters["skipped"] += 1
                                     continue
 
-                                if existing.status in [AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED]:
+                                status_differs = (existing.status != item_status)
+                                if not status_differs and existing.updated_at and existing.updated_at >= last_update and (existing.net_amount or 0) > 0:
                                     counters["skipped"] += 1
                                     continue
 
                                 prev_status = existing.status
-                                existing.status = mapped_status
-                                existing.allocated_qty = qty
+                                existing.status = item_status
+                                if item_status != AllocationStatus.CANCELLED:
+                                    existing.allocated_qty = qty
                                 existing.updated_at = last_update
+                                if order.get("ship_state") and not existing.state_name:
+                                    existing.state_name = order.get("ship_state")
+                                if item_status == AllocationStatus.SHIPPED and not existing.shipment_date:
+                                    existing.shipment_date = last_update
                                 if not existing.order_date:
                                     existing.order_date = purchase_date
-                                if not existing.invoice_date or existing.invoice_date == existing.updated_at:
+                                if not existing.invoice_date:
                                     existing.invoice_date = inv_date
-                                if not existing.invoice_number or (raw_inv_no and existing.invoice_number != str(raw_inv_no).strip()):
+                                if not existing.invoice_number and raw_inv_no:
                                     existing.invoice_number = invoice_number
+                                if net_amt is not None and not existing.net_amount:
+                                    existing.gross_amount = gross_amt
+                                    existing.tax_amount = tax_amt
+                                    existing.net_amount = net_amt
 
-                                if mapped_status in [AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED]:
+                                if item_status == AllocationStatus.CANCELLED:
                                     existing.closed = True
                                     existing.allocated_qty = existing.reconciled_qty
 
-                                if prev_status != mapped_status:
+                                if prev_status != item_status:
                                     event = AmazonOrderEventLog(
                                         allocation_id=existing.id,
                                         previous_status=prev_status.value,
-                                        new_status=mapped_status.value,
+                                        new_status=item_status.value,
                                         timestamp=datetime.utcnow()
                                     )
                                     db.add(event)
                                 counters["processed"] += 1
                             else:
-                                closed = mapped_status in [AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED]
+                                closed = item_status in [AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED]
                                 final_qty = 0 if closed else qty
 
                                 allocation = AmazonLiveAllocation(
@@ -391,11 +442,16 @@ class AmazonService:
                                     warehouse_id=target_warehouse_id,
                                     amazon_network_at_allocation=network,
                                     allocated_qty=final_qty,
-                                    status=mapped_status,
+                                    status=item_status,
                                     closed=closed,
                                     order_date=purchase_date,
                                     invoice_date=inv_date,
+                                    shipment_date=last_update if item_status == AllocationStatus.SHIPPED else None,
                                     invoice_number=invoice_number,
+                                    gross_amount=gross_amt,
+                                    tax_amount=tax_amt,
+                                    net_amount=net_amt,
+                                    state_name=order.get("ship_state"),
                                     created_at=purchase_date,
                                     updated_at=last_update
                                 )
@@ -405,7 +461,7 @@ class AmazonService:
                                 event = AmazonOrderEventLog(
                                     allocation_id=allocation.id,
                                     previous_status=None,
-                                    new_status=mapped_status.value,
+                                    new_status=item_status.value,
                                     timestamp=datetime.utcnow()
                                 )
                                 db.add(event)
@@ -427,7 +483,8 @@ class AmazonService:
                 since=since,
                 existing_order_ids=existing_ids,
                 on_page_callback=process_page,
-                max_pages=max_pages
+                max_pages=max_pages,
+                refresh_order_ids=refresh_ids
             )
 
             end_time = datetime.utcnow()

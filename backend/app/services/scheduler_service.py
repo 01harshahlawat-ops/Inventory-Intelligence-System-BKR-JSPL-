@@ -238,6 +238,70 @@ def daily_amazon_mtr_sync(db, company_id: int):
             results[rtype] = {"error": str(e)}
     return results
 
+def daily_amazon_spapi_reconciliation(db, company_id: int):
+    from datetime import datetime, timedelta
+    from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+    from app.services.amazon_reconciliation_service import AmazonReconciliationService
+
+    client = get_amazon_client(company_id=company_id, db=db)
+    if not isinstance(client, SPAPIAmazonClient):
+        return {"skipped": True, "reason": "SP-API client not enabled"}
+
+    end_dt = datetime.utcnow() - timedelta(minutes=2)
+    start_dt = end_dt - timedelta(days=7)
+    out = {}
+
+    try:
+        doc_content = client.request_and_download_shipment_report(start_date=start_dt, end_date=end_dt)
+        if doc_content and doc_content.strip():
+            out["fc_shipments"] = AmazonReconciliationService.reconcile_fc_shipment_report(
+                db=db,
+                company_id=company_id,
+                report_data=doc_content,
+                allow_negative_stock=True,
+            )
+        else:
+            out["fc_shipments"] = {"empty": True}
+    except Exception as e:
+        logger.error(f"Daily FC shipments report failed: {e}")
+        out["fc_shipments"] = {"error": str(e)}
+
+    try:
+        out["finances"] = AmazonReconciliationService.reconcile_financial_events(
+            db=db,
+            company_id=company_id,
+            days_back=14,
+        )
+    except Exception as e:
+        logger.error(f"Daily Finances events sync failed: {e}")
+        out["finances"] = {"error": str(e)}
+
+    return out
+
+def _orchestrate_daily_amazon_spapi_reconciliation():
+    from app.services.amazon_client import get_amazon_connection_status
+    db = SessionLocal()
+    try:
+        companies = db.query(Company).filter(Company.status.in_(["ACTIVE", "Active"])).all()
+        targets = [
+            (c.id, c.code)
+            for c in companies
+            if get_amazon_connection_status(company_id=c.id, company_code=c.code)["configured"]
+        ]
+    finally:
+        db.close()
+
+    if not targets:
+        default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+        targets = [(default_co_id, f"Co#{default_co_id}")]
+
+    for cid, ccode in targets:
+        execute_job_with_logging(
+            f"Daily Amazon Fulfilled Shipments & Finances Sync ({ccode})",
+            daily_amazon_spapi_reconciliation,
+            company_id=cid,
+        )
+
 def _orchestrate_daily_amazon_mtr_sync():
     from app.services.amazon_client import get_amazon_connection_status
     db = SessionLocal()
@@ -339,6 +403,23 @@ def start_scheduler() -> bool:
         CronTrigger(hour=14, minute=0),
         id="daily_amazon_mtr_sync",
         misfire_grace_time=43200,
+        coalesce=True,
+        replace_existing=True
+    )
+
+    # Automated Amazon Fulfilled Shipments (real FC + exact tax) & Finances (Refunds/Shipments) Sync
+    scheduler.add_job(
+        _orchestrate_daily_amazon_spapi_reconciliation,
+        CronTrigger(hour=13, minute=45),
+        id="daily_amazon_spapi_reconciliation",
+        misfire_grace_time=43200,
+        coalesce=True,
+        replace_existing=True
+    )
+    scheduler.add_job(
+        _orchestrate_daily_amazon_spapi_reconciliation,
+        IntervalTrigger(hours=6),
+        id="periodic_amazon_spapi_reconciliation",
         coalesce=True,
         replace_existing=True
     )
