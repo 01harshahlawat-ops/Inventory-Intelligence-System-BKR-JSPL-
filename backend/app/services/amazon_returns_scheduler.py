@@ -35,8 +35,15 @@ def run_amazon_returns_sync_job(company_id: int):
     records_updated = 0
     
     try:
-        # Perform the actual sync
+        # Perform the physical FBA/MFN returns sync
         records_created, records_updated = AmazonReturnsService.sync_returns(db, company_id=company_id)
+        try:
+            from app.services.amazon_reconciliation_service import AmazonReconciliationService
+            fin_res = AmazonReconciliationService.reconcile_financial_events(db, company_id=company_id, days_back=14)
+            records_created += int(fin_res.get("amazon_returns_created") or 0)
+            records_updated += int(fin_res.get("amazon_returns_updated") or 0)
+        except Exception as fin_err:
+            logger.warning(f"Non-fatal Finances refund sync error for company {company_id}: {fin_err}")
         status = "Success"
     except Exception as e:
         logger.error(f"Amazon Returns Sync failed for company {company_id}: {e}", exc_info=True)

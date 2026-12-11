@@ -103,51 +103,53 @@ class SPAPIAmazonReturnsClient(AmazonReturnsClient):
             all_fba_reports = (fba_rep_res.payload or {}).get("reports", [])
             fba_reports = [r for r in all_fba_reports if r.get("processingStatus") == "DONE"]
 
-            # Check if we should request a fresh report
+            # Check if we should wait on an existing in-progress report or request a fresh one
             should_create_fba = False
             if not all_fba_reports:
                 should_create_fba = True
             else:
-                newest_str = all_fba_reports[0].get("createdTime")
-                if newest_str:
-                    try:
-                        from dateutil import parser as dt_parser
-                        newest_dt = dt_parser.isoparse(newest_str)
-                        if datetime.now(timezone.utc) - newest_dt > timedelta(hours=6):
-                            should_create_fba = True
-                        elif all_fba_reports[0].get("processingStatus") in ["IN_QUEUE", "IN_PROGRESS"]:
-                            # Wait briefly for in-progress report
-                            rep_id = all_fba_reports[0].get("reportId")
-                            for _ in range(6):
-                                time.sleep(5)
-                                st = reports_api.get_report(rep_id)
-                                st_payload = st.payload or {}
-                                if st_payload.get("processingStatus") == "DONE":
-                                    fba_reports.insert(0, st_payload)
-                                    break
-                                elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED"]:
-                                    break
-                    except Exception:
-                        pass
+                newest = all_fba_reports[0]
+                newest_status = newest.get("processingStatus")
+                if newest_status in ["IN_QUEUE", "IN_PROGRESS"]:
+                    rep_id = newest.get("reportId")
+                    for _ in range(36):
+                        time.sleep(5)
+                        st = reports_api.get_report(rep_id)
+                        st_payload = st.payload or {}
+                        if st_payload.get("processingStatus") == "DONE":
+                            fba_reports.insert(0, st_payload)
+                            break
+                        elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED", "DONE_NO_DATA"]:
+                            break
+                else:
+                    newest_str = newest.get("createdTime")
+                    if newest_str:
+                        try:
+                            from dateutil import parser as dt_parser
+                            newest_dt = dt_parser.isoparse(newest_str)
+                            if datetime.now(timezone.utc) - newest_dt > timedelta(hours=3):
+                                should_create_fba = True
+                        except Exception:
+                            pass
 
             if should_create_fba:
                 try:
                     logger.info("Requesting fresh FBA customer returns report from Amazon...")
-                    start_dt = (datetime.now(timezone.utc) - timedelta(days=60)).strftime("%Y-%m-%dT00:00:00Z")
+                    start_dt = (since.replace(tzinfo=timezone.utc) if (since and since.tzinfo is None) else since) or (datetime.now(timezone.utc) - timedelta(days=60))
                     cr = reports_api.create_report(
                         reportType="GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA",
-                        dataStartTime=start_dt
+                        dataStartTime=start_dt.strftime("%Y-%m-%dT00:00:00Z")
                     )
                     new_rep_id = (cr.payload or {}).get("reportId")
                     if new_rep_id:
-                        for _ in range(6):
+                        for _ in range(36):
                             time.sleep(5)
                             st = reports_api.get_report(new_rep_id)
                             st_payload = st.payload or {}
                             if st_payload.get("processingStatus") == "DONE":
                                 fba_reports.insert(0, st_payload)
                                 break
-                            elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED"]:
+                            elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED", "DONE_NO_DATA"]:
                                 break
                 except Exception as cr_err:
                     logger.warning(f"Could not request on-demand FBA returns report: {cr_err}")
@@ -236,50 +238,53 @@ class SPAPIAmazonReturnsClient(AmazonReturnsClient):
             all_mfn_reports = (mfn_rep_res.payload or {}).get("reports", [])
             mfn_reports = [r for r in all_mfn_reports if r.get("processingStatus") == "DONE"]
 
-            # Check if we should request a fresh MFN returns report
+            # Check if we should wait on an existing in-progress MFN report or request a fresh one
             should_create_mfn = False
             if not all_mfn_reports:
                 should_create_mfn = True
             else:
-                newest_str = all_mfn_reports[0].get("createdTime")
-                if newest_str:
-                    try:
-                        from dateutil import parser as dt_parser
-                        newest_dt = dt_parser.isoparse(newest_str)
-                        if datetime.now(timezone.utc) - newest_dt > timedelta(hours=6):
-                            should_create_mfn = True
-                        elif all_mfn_reports[0].get("processingStatus") in ["IN_QUEUE", "IN_PROGRESS"]:
-                            rep_id = all_mfn_reports[0].get("reportId")
-                            for _ in range(6):
-                                time.sleep(5)
-                                st = reports_api.get_report(rep_id)
-                                st_payload = st.payload or {}
-                                if st_payload.get("processingStatus") == "DONE":
-                                    mfn_reports.insert(0, st_payload)
-                                    break
-                                elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED"]:
-                                    break
-                    except Exception:
-                        pass
+                newest = all_mfn_reports[0]
+                newest_status = newest.get("processingStatus")
+                if newest_status in ["IN_QUEUE", "IN_PROGRESS"]:
+                    rep_id = newest.get("reportId")
+                    for _ in range(36):
+                        time.sleep(5)
+                        st = reports_api.get_report(rep_id)
+                        st_payload = st.payload or {}
+                        if st_payload.get("processingStatus") == "DONE":
+                            mfn_reports.insert(0, st_payload)
+                            break
+                        elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED", "DONE_NO_DATA"]:
+                            break
+                else:
+                    newest_str = newest.get("createdTime")
+                    if newest_str:
+                        try:
+                            from dateutil import parser as dt_parser
+                            newest_dt = dt_parser.isoparse(newest_str)
+                            if datetime.now(timezone.utc) - newest_dt > timedelta(hours=3):
+                                should_create_mfn = True
+                        except Exception:
+                            pass
 
             if should_create_mfn:
                 try:
                     logger.info("Requesting fresh MFN customer returns report from Amazon...")
-                    start_dt = (datetime.now(timezone.utc) - timedelta(days=60)).strftime("%Y-%m-%dT00:00:00Z")
+                    start_dt = (since.replace(tzinfo=timezone.utc) if (since and since.tzinfo is None) else since) or (datetime.now(timezone.utc) - timedelta(days=60))
                     cr = reports_api.create_report(
                         reportType="GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE",
-                        dataStartTime=start_dt
+                        dataStartTime=start_dt.strftime("%Y-%m-%dT00:00:00Z")
                     )
                     new_rep_id = (cr.payload or {}).get("reportId")
                     if new_rep_id:
-                        for _ in range(6):
+                        for _ in range(36):
                             time.sleep(5)
                             st = reports_api.get_report(new_rep_id)
                             st_payload = st.payload or {}
                             if st_payload.get("processingStatus") == "DONE":
                                 mfn_reports.insert(0, st_payload)
                                 break
-                            elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED"]:
+                            elif st_payload.get("processingStatus") in ["FATAL", "CANCELLED", "DONE_NO_DATA"]:
                                 break
                 except Exception as cr_err:
                     logger.warning(f"Could not request on-demand MFN returns report: {cr_err}")

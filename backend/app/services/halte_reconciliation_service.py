@@ -392,10 +392,8 @@ class HalteReconciliationService:
                         if mapped_status == AllocationStatus.CANCELLED:
                             er.closed = True
                         elif mapped_status == AllocationStatus.SHIPPED:
-                            if not er.invoice_number:
-                                pfx = "AFN" if er.amazon_network_at_allocation == AmazonNetworkType.AFN else "IN"
-                                inv_pfx = "VSHB" if pfx == "AFN" else "IN"
-                                er.invoice_number = HalteReconciliationService._next_amazon_invoice_number(db, company_id, inv_pfx)
+                            # Never synthesize fake sequential VSHB-/IN- invoice numbers;
+                            # wait for official Amazon GST MTR or manual upload to supply invoice_number.
                             if not er.invoice_date:
                                 er.invoice_date = er.order_date or datetime.utcnow()
                             if not er.shipment_date:
@@ -416,14 +414,16 @@ class HalteReconciliationService:
             network = AmazonNetworkType.AFN if is_afn else AmazonNetworkType.MFN
             wh_id = afn_wh_id if is_afn else mfn_wh_id
             p_dt = datetime.fromisoformat(d["purchase_date"]).replace(tzinfo=None) if d["purchase_date"] else datetime.utcnow()
-            order_inv_no = (
-                HalteReconciliationService._next_amazon_invoice_number(db, company_id, "VSHB" if is_afn else "IN")
-                if mapped_status == AllocationStatus.SHIPPED
-                else None
-            )
+            # Never synthesize fake VSHB-/IN- bill numbers when importing from HalteDB;
+            # real Amazon GST invoice numbers come from Amazon MTR.
+            order_inv_no = None
 
             order_added = False
             for idx, it in enumerate(d["items"], start=1):
+                raw_qty = int(it.get("quantity") or 0)
+                item_stat = str(it.get("item_status") or "").strip().lower()
+                if mapped_status != AllocationStatus.CANCELLED and (raw_qty <= 0 or "cancel" in item_stat):
+                    continue
                 norm_sku = AmazonService.normalize_amazon_sku(it["sku"], known_skus, name_to_sku=name_to_sku)
                 if not norm_sku:
                     skipped_unknown_skus.append(f"{oid}:{it['sku']}")
@@ -438,7 +438,7 @@ class HalteReconciliationService:
                     continue
 
                 closed = mapped_status in (AllocationStatus.CANCELLED, AllocationStatus.RETURNED, AllocationStatus.REFUNDED)
-                qty = 0 if closed else max(1, int(it["quantity"] or 1))
+                qty = 0 if closed else raw_qty
                 raw_price = round(float(it["item_price"] or 0.0), 2)
                 raw_tax = round(float(it["item_tax"] or 0.0), 2)
                 if raw_tax == 0.0 and raw_price > 0:

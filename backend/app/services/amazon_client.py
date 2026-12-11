@@ -29,13 +29,15 @@ class MockAmazonClient(AmazonClient):
 class SPAPIAmazonClient(AmazonClient):
     def __init__(self, credentials_config: Optional[Dict[str, Any]] = None):
         try:
-            from sp_api.api import Orders, Reports
+            from sp_api.api import Orders, Reports, Finances
             self.Orders = Orders
             self.Reports = Reports
+            self.Finances = Finances
         except ImportError:
             logger.error("sp-api-python package is not installed. Run: pip install python-amazon-sp-api")
             self.Orders = None
             self.Reports = None
+            self.Finances = None
 
         cfg = credentials_config or get_amazon_credentials()
         self.credentials = dict(
@@ -57,11 +59,13 @@ class SPAPIAmazonClient(AmazonClient):
         since: datetime = None, 
         existing_order_ids: set = None,
         on_page_callback = None,
-        max_pages: int = None
+        max_pages: int = None,
+        refresh_order_ids: set = None
     ) -> List[Dict[str, Any]]:
         """
-        Fetches orders from Amazon SP-API OrdersV0 with NextToken pagination support.
-        Optimized to skip get_order_items calls for orders already present in existing_order_ids.
+        Fetches orders from Amazon SP-API OrdersV0 with NextToken pagination support using LastUpdatedAfter
+        so status transitions (Pending -> Shipped / Canceled) are always captured.
+        Skips get_order_items calls for already-known finalized orders unless in refresh_order_ids.
         Calls on_page_callback(parsed_page) per page if provided for incremental processing.
         """
         if not self.Orders:
@@ -74,7 +78,12 @@ class SPAPIAmazonClient(AmazonClient):
             marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
             orders_api = self.Orders(credentials=self.credentials, marketplace=marketplace)
             
-            created_after = since.isoformat() if since else (datetime.utcnow() - timedelta(days=7)).isoformat()
+            safe_cutoff = datetime.utcnow() - timedelta(minutes=3)
+            since_dt = since if since else (datetime.utcnow() - timedelta(days=7))
+            if since_dt > safe_cutoff:
+                since_dt = safe_cutoff
+            last_updated_after = since_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            refresh_ids = refresh_order_ids or set()
             
             def fetch_with_backoff(call_fn, *args, **kwargs):
                 retries = 4
@@ -104,7 +113,7 @@ class SPAPIAmazonClient(AmazonClient):
                 else:
                     res = fetch_with_backoff(
                         orders_api.get_orders, 
-                        CreatedAfter=created_after, 
+                        LastUpdatedAfter=last_updated_after, 
                         OrderStatuses=["Pending", "Unshipped", "PartiallyShipped", "Shipped", "Canceled"]
                     )
 
@@ -126,22 +135,32 @@ class SPAPIAmazonClient(AmazonClient):
                     purchase_date = amazon_order.get("PurchaseDate")
                     order_total_dict = amazon_order.get("OrderTotal") or {}
                     total_amount = float(order_total_dict.get("Amount", 0.0) if order_total_dict else 0.0)
+                    ship_addr = amazon_order.get("ShippingAddress") or {}
+                    ship_state = ship_addr.get("StateOrRegion")
+                    ship_city = ship_addr.get("City")
 
-                    # Performance optimization: if order already exists in our DB, we already have its items!
+                    # Fetch items for new orders OR orders pending/unshipped transitioning state
                     parsed_items = []
-                    if order_id not in existing_ids and status != "Canceled":
-                        # Fetch order items for new orders with rate limiting matching Amazon quota
+                    should_fetch_items = (
+                        (order_id not in existing_ids and status != "Canceled")
+                        or (order_id in refresh_ids and status not in ("Pending", "Canceled"))
+                    )
+                    if should_fetch_items:
+                        # Fetch order items for new/transitioning orders with rate limiting matching Amazon quota
                         time.sleep(1.0)
                         try:
                             items_res = fetch_with_backoff(orders_api.get_order_items, order_id)
                             items_data = (items_res.payload or {}).get("OrderItems", []) if items_res else []
                             for item in items_data:
                                 item_price_dict = item.get("ItemPrice") or {}
+                                item_tax_dict = item.get("ItemTax") or {}
                                 parsed_items.append({
                                     "amazon_line_item_id": item.get("OrderItemId", "default"),
                                     "sku": item.get("SellerSKU"),
                                     "quantity": item.get("QuantityOrdered", 1),
+                                    "quantity_shipped": item.get("QuantityShipped"),
                                     "price": float(item_price_dict.get("Amount", 0.0) if item_price_dict else 0.0),
+                                    "item_tax": float(item_tax_dict.get("Amount", 0.0) if item_tax_dict else 0.0),
                                     "title": item.get("Title")
                                 })
                         except Exception as item_err:
@@ -154,6 +173,8 @@ class SPAPIAmazonClient(AmazonClient):
                         "items": parsed_items,
                         "purchase_date": purchase_date,
                         "total": total_amount,
+                        "ship_state": ship_state,
+                        "ship_city": ship_city,
                         "last_update_date": last_update_date,
                         "is_known_order": (order_id in existing_ids)
                     })
@@ -196,13 +217,37 @@ class SPAPIAmazonClient(AmazonClient):
         marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
         reports_api = self.Reports(credentials=self.credentials, marketplace=marketplace)
 
-        end_dt = end_date or datetime.utcnow()
+        end_dt = end_date or (datetime.utcnow() - timedelta(minutes=2))
         logger.info(f"Requesting Amazon Fulfilled Shipments Report from {start_date} to {end_dt}...")
-        
+
+        # Reuse a recent DONE report covering the same window (created within 2 hours) to save quota
+        try:
+            existing = reports_api.get_reports(
+                reportTypes=["GET_AMAZON_FULFILLED_SHIPMENTS_DATA_GENERAL"],
+                processingStatuses=["DONE"],
+                pageSize=5,
+            )
+            now_utc = datetime.utcnow()
+            for r in (existing.payload or {}).get("reports", []):
+                doc_id = r.get("reportDocumentId")
+                ct_str = r.get("createdTime")
+                ds_str = r.get("dataStartTime")
+                if not (doc_id and ct_str and ds_str):
+                    continue
+                ct_dt = datetime.fromisoformat(ct_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                ds_dt = datetime.fromisoformat(ds_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                if (now_utc - ct_dt) <= timedelta(hours=2) and ds_dt <= start_date + timedelta(hours=6):
+                    doc_res = reports_api.get_report_document(doc_id, download=True)
+                    txt = (doc_res.payload or {}).get("document", "")
+                    if txt and txt.strip():
+                        return txt
+        except Exception as e:
+            logger.warning(f"Could not reuse existing shipment report: {e}")
+
         create_res = reports_api.create_report(
             reportType="GET_AMAZON_FULFILLED_SHIPMENTS_DATA_GENERAL",
-            dataStartTime=start_date.isoformat(),
-            dataEndTime=end_dt.isoformat()
+            dataStartTime=start_date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            dataEndTime=end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         )
         report_id = (create_res.payload or {}).get("reportId")
         if not report_id:
@@ -223,10 +268,105 @@ class SPAPIAmazonClient(AmazonClient):
                 doc_res = reports_api.get_report_document(doc_id, download=True)
                 doc_payload = doc_res.payload or {}
                 return doc_payload.get("document", "")
+            elif status == "DONE_NO_DATA":
+                return ""
             elif status in ("CANCELLED", "FATAL"):
                 raise RuntimeError(f"Amazon report processing failed with status: {status}")
 
         raise TimeoutError("Timed out waiting for Amazon to generate shipment report.")
+
+    def fetch_financial_events(self, start_date: datetime, end_date: Optional[datetime] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Fetches ShipmentEventList and RefundEventList from SP-API FinancesV0 for [start_date, end_date].
+        """
+        if not self.Finances:
+            raise RuntimeError("SP-API Finances library not available")
+
+        import time
+        from sp_api.base import Marketplaces
+
+        marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
+        finances_api = self.Finances(credentials=self.credentials, marketplace=marketplace)
+
+        safe_end = datetime.utcnow() - timedelta(minutes=3)
+        end_dt = min(end_date, safe_end) if end_date else safe_end
+        if start_date >= end_dt:
+            start_date = end_dt - timedelta(days=1)
+
+        def call_with_backoff(fn, **kwargs):
+            for attempt in range(4):
+                try:
+                    return fn(**kwargs)
+                except Exception as e:
+                    err_str = str(e)
+                    if "TooManyRequests" in err_str or "QuotaExceeded" in err_str or "429" in err_str:
+                        wait_s = 2 ** (attempt + 1)
+                        logger.warning(f"Finances API throttled, retrying in {wait_s}s...")
+                        time.sleep(wait_s)
+                        continue
+                    raise
+
+        def _parse_item_list(ev: Dict[str, Any], list_key: str, default_sign: float = 1.0) -> List[Dict[str, Any]]:
+            order_id = ev.get("AmazonOrderId")
+            posted_date = ev.get("PostedDate")
+            marketplace_name = ev.get("MarketplaceName")
+            parsed = []
+            for item in (ev.get(list_key) or []):
+                sku = (item.get("SellerSKU") or "").strip().upper()
+                if not order_id or not sku:
+                    continue
+                qty = abs(int(item.get("QuantityShipped") or 1))
+                principal = 0.0
+                tax = 0.0
+                for ch in (item.get("ItemChargeList") or item.get("ItemChargeAdjustmentList") or []):
+                    ctype = (ch.get("ChargeType") or "").strip()
+                    amt = float((ch.get("ChargeAmount") or {}).get("CurrencyAmount") or 0.0)
+                    if ctype == "Principal":
+                        principal += amt
+                    elif ctype == "Tax":
+                        tax += amt
+                for tx in (item.get("ItemTaxWithheldList") or []):
+                    for tc in (tx.get("TaxesWithheld") or []):
+                        pass  # GST is in ItemChargeList Tax; TaxWithheld is TCS
+                parsed.append({
+                    "order_id": order_id.strip(),
+                    "sku": sku,
+                    "order_item_id": str(item.get("OrderItemId") or item.get("OrderAdjustmentItemId") or "default"),
+                    "posted_date": posted_date,
+                    "marketplace": marketplace_name,
+                    "quantity": qty,
+                    "principal": round(abs(principal) * default_sign, 2),
+                    "tax": round(abs(tax) * default_sign, 2),
+                })
+            return parsed
+
+        shipments: List[Dict[str, Any]] = []
+        refunds: List[Dict[str, Any]] = []
+        next_token = None
+
+        while True:
+            if next_token:
+                res = call_with_backoff(finances_api.list_financial_events, NextToken=next_token)
+            else:
+                res = call_with_backoff(
+                    finances_api.list_financial_events,
+                    PostedAfter=start_date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    PostedBefore=end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    MaxResultsPerPage=100,
+                )
+            payload = (res.payload or {}) if res else {}
+            fe = payload.get("FinancialEvents") or {}
+            for ev in (fe.get("ShipmentEventList") or []):
+                shipments.extend(_parse_item_list(ev, "ShipmentItemList", 1.0))
+            for ev in (fe.get("RefundEventList") or []):
+                refunds.extend(_parse_item_list(ev, "ShipmentItemAdjustmentList", 1.0))
+
+            next_token = payload.get("NextToken")
+            if not next_token:
+                break
+            time.sleep(1.2)
+
+        return {"shipments": shipments, "refunds": refunds}
 
     def fetch_mtr_report(self, report_type: str, start_date: datetime, end_date: Optional[datetime] = None) -> str:
         """Requests and downloads an Amazon GST MTR report (GET_GST_MTR_B2C_CUSTOM or GET_GST_MTR_B2B_CUSTOM)."""

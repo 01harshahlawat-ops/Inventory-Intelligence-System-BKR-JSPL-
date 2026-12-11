@@ -6,7 +6,7 @@ import pandas as pd
 from sqlalchemy.orm import Session
 
 from app.models.schema import (
-    AmazonLiveAllocation, AmazonDLQ, DLQType, AllocationStatus, 
+    AmazonLiveAllocation, AmazonDLQ, DLQType, AllocationStatus, AmazonNetworkType,
     Warehouse, Product, WarehouseType, AmazonOrderEventLog
 )
 from app.services.inventory_event_engine import InventoryEventEngine
@@ -165,23 +165,39 @@ class AmazonReconciliationService:
                 "fc_breakdown": {}
             }
 
-        # 2. Normalize column headers
+        # 2. Normalize column headers (strip UTF-8 BOM & quotes)
         col_map = {}
         for c in df.columns:
-            clean = str(c).strip().replace('"', '').replace("'", "")
+            clean = str(c).lstrip("\ufeff").strip().replace('"', '').replace("'", "")
             lower_clean = clean.lower().replace("-", " ").replace("_", " ")
             if "order id" in lower_clean and "item" not in lower_clean and "merchant" not in lower_clean:
                 col_map["order_id"] = c
             elif "order item id" in lower_clean and "merchant" not in lower_clean:
                 col_map["line_item_id"] = c
+            elif lower_clean == "shipment item id":
+                col_map["shipment_item_id"] = c
             elif lower_clean in ("merchant sku", "sku", "seller sku"):
                 col_map["sku"] = c
             elif "shipped quantity" in lower_clean or lower_clean in ("quantity", "qty", "shipped qty"):
                 col_map["quantity"] = c
             elif lower_clean in ("fc", "fulfillment center id", "fulfillment center"):
                 col_map["fc"] = c
-            elif "shipment date" in lower_clean or lower_clean == "date":
+            elif lower_clean == "shipment date" or lower_clean == "date":
                 col_map["shipment_date"] = c
+            elif lower_clean == "purchase date":
+                col_map["purchase_date"] = c
+            elif lower_clean == "item price":
+                col_map["item_price"] = c
+            elif lower_clean == "item tax":
+                col_map["item_tax"] = c
+            elif lower_clean in ("shipping state", "ship state"):
+                col_map["ship_state"] = c
+            elif lower_clean in ("billing state", "bill state"):
+                col_map["bill_state"] = c
+            elif lower_clean in ("buyer name", "recipient name"):
+                col_map["buyer_name"] = c
+            elif lower_clean == "fulfillment channel":
+                col_map["fulfillment_channel"] = c
 
         if "order_id" not in col_map or "sku" not in col_map:
             return {
@@ -289,20 +305,99 @@ class AmazonReconciliationService:
                     allow_negative_stock=allow_negative_stock
                 )
 
-                # Update / reconcile corresponding live allocation
+                # Parse shipment metadata & financials
+                def _parse_dt(col_key: str) -> Optional[datetime]:
+                    c = col_map.get(col_key)
+                    if not c or pd.isna(row[c]):
+                        return None
+                    try:
+                        dt_val = pd.to_datetime(str(row[c]).strip())
+                        if pd.isna(dt_val):
+                            return None
+                        if getattr(dt_val, "tzinfo", None) is not None:
+                            dt_val = dt_val.tz_convert("UTC").tz_localize(None)
+                        return dt_val.to_pydatetime().replace(microsecond=0)
+                    except Exception:
+                        return None
+
+                def _parse_num(col_key: str) -> Optional[float]:
+                    c = col_map.get(col_key)
+                    if not c or pd.isna(row[c]):
+                        return None
+                    try:
+                        return float(row[c])
+                    except Exception:
+                        return None
+
+                ship_dt = _parse_dt("shipment_date")
+                purch_dt = _parse_dt("purchase_date") or ship_dt
+                item_price = _parse_num("item_price")
+                item_tax = _parse_num("item_tax")
+                ship_state = str(row[col_map["ship_state"]]).strip() if col_map.get("ship_state") and pd.notna(row[col_map["ship_state"]]) else None
+                bill_state = str(row[col_map["bill_state"]]).strip() if col_map.get("bill_state") and pd.notna(row[col_map["bill_state"]]) else None
+                buyer_name = str(row[col_map["buyer_name"]]).strip() if col_map.get("buyer_name") and pd.notna(row[col_map["buyer_name"]]) else None
+                f_ch = str(row[col_map["fulfillment_channel"]]).strip().upper() if col_map.get("fulfillment_channel") and pd.notna(row[col_map["fulfillment_channel"]]) else "AFN"
+                net_type = AmazonNetworkType.MFN if f_ch == "MFN" else AmazonNetworkType.AFN
+
+                # Update / insert corresponding live allocation (idempotent; never overwrite real MTR invoice_number)
                 alloc = db.query(AmazonLiveAllocation).filter(
                     AmazonLiveAllocation.company_id == company_id,
                     AmazonLiveAllocation.order_id == order_id,
-                    AmazonLiveAllocation.sku == sku
+                    AmazonLiveAllocation.sku == sku,
+                    AmazonLiveAllocation.status.notin_([AllocationStatus.RETURNED, AllocationStatus.REFUNDED])
                 ).first()
 
                 if alloc:
-                    # Associate allocation specifically with the physical FC that dispatched it
                     alloc.warehouse_id = target_wh_id
-                    alloc.reconciled_qty = max(alloc.reconciled_qty, alloc.reconciled_qty + shipped_qty)
-                    if alloc.reconciled_qty >= alloc.allocated_qty:
-                        alloc.closed = True
-                        alloc.status = AllocationStatus.SHIPPED
+                    alloc.amazon_network_at_allocation = net_type
+                    alloc.allocated_qty = max(alloc.allocated_qty or 0, shipped_qty)
+                    alloc.reconciled_qty = max(alloc.reconciled_qty or 0, shipped_qty)
+                    alloc.closed = True
+                    alloc.status = AllocationStatus.SHIPPED
+                    if ship_dt:
+                        alloc.shipment_date = ship_dt
+                        if not alloc.invoice_date:
+                            alloc.invoice_date = ship_dt
+                    if purch_dt and not alloc.order_date:
+                        alloc.order_date = purch_dt
+                    if ship_state or bill_state:
+                        alloc.state_name = ship_state or bill_state
+                    if buyer_name and not alloc.party_name:
+                        alloc.party_name = buyer_name
+                    if item_price is not None:
+                        alloc.gross_amount = round(item_price, 2)
+                        tax_v = round(item_tax or 0.0, 2)
+                        alloc.tax_amount = tax_v
+                        alloc.net_amount = round(item_price + tax_v, 2)
+                    alloc.updated_at = datetime.utcnow()
+                    counters["allocations_reconciled"] += 1
+                else:
+                    gross_v = round(item_price, 2) if item_price is not None else None
+                    tax_v = round(item_tax or 0.0, 2) if item_price is not None else None
+                    net_v = round(gross_v + tax_v, 2) if gross_v is not None else None
+                    db.add(AmazonLiveAllocation(
+                        company_id=company_id,
+                        order_id=order_id,
+                        amazon_line_item_id=line_item_id,
+                        sku=sku,
+                        warehouse_id=target_wh_id,
+                        amazon_network_at_allocation=net_type,
+                        allocated_qty=shipped_qty,
+                        reconciled_qty=shipped_qty,
+                        status=AllocationStatus.SHIPPED,
+                        closed=True,
+                        order_date=purch_dt,
+                        invoice_date=ship_dt or purch_dt,
+                        shipment_date=ship_dt,
+                        gross_amount=gross_v,
+                        tax_amount=tax_v,
+                        net_amount=net_v,
+                        party_name=buyer_name,
+                        state_name=ship_state or bill_state,
+                        created_at=purch_dt or datetime.utcnow(),
+                        updated_at=datetime.utcnow(),
+                    ))
+                    db.flush()
                     counters["allocations_reconciled"] += 1
 
                 counters["deductions_applied"] += 1
@@ -335,4 +430,161 @@ class AmazonReconciliationService:
             "fc_breakdown": counters["fc_breakdown"],
             "unknown_skus": list(counters["unknown_skus"]),
             "unmapped_fcs": list(counters["unmapped_fcs"])
+        }
+
+    @staticmethod
+    def reconcile_financial_events(
+        db: Session,
+        company_id: int,
+        days_back: int = 14,
+    ) -> Dict[str, Any]:
+        """
+        Pulls SP-API Finances ShipmentEventList & RefundEventList:
+        - Updates shipped allocations with exact Principal + Tax amounts and shipment_date.
+        - Upserts RETURNED allocations for every RefundEvent and syncs into amazon_returns
+          so instant/non-physical refunds are never missed.
+        """
+        from datetime import timedelta
+        from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+        from app.services.amazon_service import AmazonService
+        from app.services.amazon_returns_service import AmazonReturnsService
+
+        client = get_amazon_client(company_id=company_id, db=db)
+        if not isinstance(client, SPAPIAmazonClient):
+            return {"skipped": True, "reason": "SP-API client not enabled"}
+
+        end_dt = datetime.utcnow() - timedelta(minutes=3)
+        start_dt = end_dt - timedelta(days=days_back)
+        events = client.fetch_financial_events(start_date=start_dt, end_date=end_dt)
+
+        products = db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all()
+        known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
+        name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
+
+        shipments_updated = 0
+        refunds_synced = 0
+
+        def _parse_posted(val) -> Optional[datetime]:
+            if not val:
+                return None
+            try:
+                return datetime.fromisoformat(str(val).replace("Z", "+00:00")).replace(tzinfo=None)
+            except Exception:
+                return None
+
+        for sh in (events.get("shipments") or []):
+            sku = AmazonService.normalize_amazon_sku(sh["sku"], known_skus, name_to_sku=name_to_sku) or sh["sku"]
+            alloc = db.query(AmazonLiveAllocation).filter(
+                AmazonLiveAllocation.company_id == company_id,
+                AmazonLiveAllocation.order_id == sh["order_id"],
+                AmazonLiveAllocation.sku == sku,
+                AmazonLiveAllocation.status.notin_([AllocationStatus.RETURNED, AllocationStatus.REFUNDED]),
+            ).first()
+            if not alloc:
+                continue
+
+            posted_dt = _parse_posted(sh.get("posted_date"))
+            if alloc.status in (AllocationStatus.PENDING, AllocationStatus.UNSHIPPED):
+                alloc.status = AllocationStatus.SHIPPED
+                alloc.closed = True
+            if posted_dt and not alloc.shipment_date:
+                alloc.shipment_date = posted_dt
+            if (sh.get("principal") or 0) > 0:
+                gross_v = round(float(sh["principal"]), 2)
+                tax_v = round(float(sh["tax"] or 0.0), 2)
+                net_v = round(gross_v + tax_v, 2)
+                if not alloc.net_amount or alloc.net_amount == 0:
+                    alloc.gross_amount = gross_v
+                    alloc.tax_amount = tax_v
+                    alloc.net_amount = net_v
+            alloc.updated_at = datetime.utcnow()
+            shipments_updated += 1
+
+        seen_refund_keys = set()
+        for rf in (events.get("refunds") or []):
+            sku = AmazonService.normalize_amazon_sku(rf["sku"], known_skus, name_to_sku=name_to_sku) or rf["sku"]
+            oid = rf["order_id"]
+            posted_dt = _parse_posted(rf.get("posted_date")) or datetime.utcnow()
+            item_id = f"{rf['order_item_id']}_REF"
+
+            # Avoid duplicate inserts within the same Finances batch
+            if (oid, sku, item_id) in seen_refund_keys:
+                continue
+
+            orig_ship = db.query(AmazonLiveAllocation).filter(
+                AmazonLiveAllocation.company_id == company_id,
+                AmazonLiveAllocation.order_id == oid,
+                AmazonLiveAllocation.sku == sku,
+                AmazonLiveAllocation.status != AllocationStatus.RETURNED,
+            ).first()
+
+            existing_ref = db.query(AmazonLiveAllocation).filter(
+                AmazonLiveAllocation.order_id == oid,
+                AmazonLiveAllocation.sku == sku,
+                AmazonLiveAllocation.amazon_line_item_id == item_id,
+            ).first()
+            if not existing_ref:
+                existing_ref = db.query(AmazonLiveAllocation).filter(
+                    AmazonLiveAllocation.company_id == company_id,
+                    AmazonLiveAllocation.order_id == oid,
+                    AmazonLiveAllocation.sku == sku,
+                    AmazonLiveAllocation.status == AllocationStatus.RETURNED,
+                ).first()
+
+            gross_v = round(float(rf.get("principal") or 0.0), 2)
+            tax_v = round(float(rf.get("tax") or 0.0), 2)
+            net_v = round(gross_v + tax_v, 2)
+            qty = max(1, int(rf.get("quantity") or 1))
+            seen_refund_keys.add((oid, sku, item_id))
+
+            if existing_ref:
+                existing_ref.status = AllocationStatus.RETURNED
+                existing_ref.closed = True
+                if posted_dt and not existing_ref.shipment_date:
+                    existing_ref.shipment_date = posted_dt
+                if net_v > 0 and not existing_ref.net_amount:
+                    existing_ref.gross_amount = gross_v
+                    existing_ref.tax_amount = tax_v
+                    existing_ref.net_amount = net_v
+                existing_ref.updated_at = datetime.utcnow()
+            else:
+                db.add(AmazonLiveAllocation(
+                    company_id=company_id,
+                    order_id=oid,
+                    amazon_line_item_id=item_id,
+                    sku=sku,
+                    warehouse_id=orig_ship.warehouse_id if orig_ship else None,
+                    amazon_network_at_allocation=(
+                        orig_ship.amazon_network_at_allocation if orig_ship else AmazonNetworkType.AFN
+                    ),
+                    allocated_qty=qty,
+                    reconciled_qty=qty,
+                    status=AllocationStatus.RETURNED,
+                    closed=True,
+                    order_date=orig_ship.order_date if orig_ship else posted_dt,
+                    invoice_number=orig_ship.invoice_number if orig_ship else None,
+                    invoice_date=orig_ship.invoice_date if orig_ship else posted_dt,
+                    shipment_date=posted_dt,
+                    gross_amount=gross_v if net_v > 0 else (orig_ship.gross_amount if orig_ship else 0.0),
+                    tax_amount=tax_v if net_v > 0 else (orig_ship.tax_amount if orig_ship else 0.0),
+                    net_amount=net_v if net_v > 0 else (orig_ship.net_amount if orig_ship else 0.0),
+                    party_name=orig_ship.party_name if orig_ship else None,
+                    state_name=orig_ship.state_name if orig_ship else None,
+                    created_at=posted_dt,
+                    updated_at=datetime.utcnow(),
+                ))
+                db.flush()
+                refunds_synced += 1
+
+        db.commit()
+        ret_created, ret_updated = AmazonReturnsService.sync_returns_from_allocations(db, company_id=company_id)
+
+        return {
+            "status": "SUCCESS",
+            "shipments_events": len(events.get("shipments") or []),
+            "shipments_updated": shipments_updated,
+            "refund_events": len(events.get("refunds") or []),
+            "refund_allocations_created": refunds_synced,
+            "amazon_returns_created": ret_created,
+            "amazon_returns_updated": ret_updated,
         }

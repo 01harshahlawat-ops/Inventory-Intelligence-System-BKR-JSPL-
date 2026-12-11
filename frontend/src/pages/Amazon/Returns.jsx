@@ -13,7 +13,7 @@ import styles from './Returns.module.css';
 const AmazonReturns = () => {
     const [statusFilter, setStatusFilter] = useState('');
     const [verificationFilter, setVerificationFilter] = useState('ALL');
-    const [seriesFilter, setSeriesFilter] = useState('GGSR');
+    const [seriesFilter, setSeriesFilter] = useState('ALL');
     const [search, setSearch] = useState('');
     const [inspectingReturn, setInspectingReturn] = useState(null);
     const [inspectionDecision, setInspectionDecision] = useState('RESTOCK');
@@ -143,7 +143,18 @@ const AmazonReturns = () => {
     const selectedWarehouse = warehouses.find(w => String(w.id) === String(selectedWarehouseId));
 
     const columns = [
-        { key: 'invoice_number', label: 'Invoice No.', render: (val) => val ? <strong>{val}</strong> : '-' },
+        {
+            key: 'amazon_order_id',
+            label: 'Amazon Order ID',
+            render: (val) => val ? <strong style={{ fontFamily: 'monospace', color: '#0f172a' }}>{val}</strong> : '-'
+        },
+        {
+            key: 'invoice_number',
+            label: 'Invoice No.',
+            render: (val) => val
+                ? <strong>{val}</strong>
+                : <span style={{ color: '#b45309', background: '#fef3c7', padding: '2px 7px', borderRadius: '4px', fontSize: '11px', fontWeight: 600 }}>Pending MTR</span>
+        },
         {
             key: 'return_number',
             label: 'Return No.',
@@ -157,7 +168,6 @@ const AmazonReturns = () => {
                 : <span className={`${styles.badge} ${styles.Pending}`}>No Series</span>
         },
         { key: 'amazon_return_id', label: 'Return ID / LPN' },
-        { key: 'amazon_order_id', label: 'Amazon Order' },
         { key: 'sku', label: 'SKU' },
         { key: 'product_name', label: 'Product Name' },
         { key: 'quantity', label: 'Qty' },
@@ -261,9 +271,9 @@ const AmazonReturns = () => {
                     onChange={(e) => setSeriesFilter(e.target.value)}
                     className={styles.selectInput}
                 >
+                    <option value="ALL">All Amazon Returns (Incl. Pending MTR)</option>
                     <option value="GGSR">GGSR Series Only (VSHB / IN / KWZ)</option>
-                    <option value="ALL">All Amazon Warehouses</option>
-                    <option value="OTHER">Other FCs (No Series)</option>
+                    <option value="OTHER">Other FCs / Uninvoiced</option>
                 </select>
                 <select 
                     value={verificationFilter} 
