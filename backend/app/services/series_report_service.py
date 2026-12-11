@@ -2,7 +2,10 @@ import os
 import io
 import csv
 import re
-from datetime import datetime, date
+import logging
+from datetime import datetime, date, timedelta
+
+logger = logging.getLogger(__name__)
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, List, Dict, Any, Tuple, Union
 from sqlalchemy.orm import Session, selectinload, joinedload
@@ -51,6 +54,41 @@ def _format_excel_cell_whole(cell) -> None:
         cell.number_format = "0"
     except (ValueError, TypeError):
         pass
+
+
+def _append_extra_sheets(wb, extra_sheets, header_fill, header_font, thin_border, grand_fill) -> None:
+    """Append additional formatted summary/breakdown sheets to an openpyxl Workbook."""
+    if not extra_sheets:
+        return
+    from openpyxl.styles import Font, Alignment
+    from openpyxl.utils import get_column_letter
+
+    for ex_title, ex_headers, ex_rows, ex_num_cols in extra_sheets:
+        ews = wb.create_sheet(title=str(ex_title)[:31])
+        ews.append(ex_headers)
+        for c in range(1, len(ex_headers) + 1):
+            cell = ews.cell(row=1, column=c)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
+        for r_idx, er in enumerate(ex_rows, start=2):
+            ews.append(er)
+            is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
+            for c_idx in range(1, len(ex_headers) + 1):
+                cell = ews.cell(row=r_idx, column=c_idx)
+                cell.border = thin_border
+                cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
+                if is_tot:
+                    cell.fill = grand_fill
+                if c_idx in ex_num_cols:
+                    cell.alignment = Alignment(horizontal="right")
+                    _format_excel_cell_whole(cell)
+                vlen = len(str(cell.value or ""))
+                if vlen > ex_widths.get(c_idx, 0):
+                    ex_widths[c_idx] = vlen
+        for c_idx, max_len in ex_widths.items():
+            ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
 
 REPORT_COLUMNS = [
     "SNO.",
@@ -573,7 +611,8 @@ class SeriesReportService:
         filename_base: str,
         sheet_title: str,
         report_type_label: str,
-        file_format: str = "csv"
+        file_format: str = "csv",
+        extra_sheets: Optional[List[Tuple[str, List[str], List[List[Any]], set]]] = None
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Shared exporter converting data rows into CSV or styled Excel (.xlsx).
@@ -694,32 +733,7 @@ class SeriesReportService:
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
 
-            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
-                ews = wb.create_sheet(title=str(ex_title)[:31])
-                ews.append(ex_headers)
-                for c in range(1, len(ex_headers) + 1):
-                    cell = ews.cell(row=1, column=c)
-                    cell.fill = header_fill
-                    cell.font = header_font
-                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
-                for r_idx, er in enumerate(ex_rows, start=2):
-                    ews.append(er)
-                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
-                    for c_idx in range(1, len(ex_headers) + 1):
-                        cell = ews.cell(row=r_idx, column=c_idx)
-                        cell.border = thin_border
-                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
-                        if is_tot:
-                            cell.fill = grand_fill
-                        if c_idx in ex_num_cols:
-                            cell.alignment = Alignment(horizontal="right")
-                            _format_excel_cell_whole(cell)
-                        vlen = len(str(cell.value or ""))
-                        if vlen > ex_widths.get(c_idx, 0):
-                            ex_widths[c_idx] = vlen
-                for c_idx, max_len in ex_widths.items():
-                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
+            _append_extra_sheets(wb, extra_sheets, header_fill, header_font, thin_border, grand_fill)
 
             stream = io.BytesIO()
             wb.save(stream)
@@ -1517,7 +1531,8 @@ class SeriesReportService:
         filename_base: str,
         sheet_title: str,
         report_type_label: str,
-        file_format: str = "csv"
+        file_format: str = "csv",
+        extra_sheets: Optional[List[Tuple[str, List[str], List[List[Any]], set]]] = None
     ) -> Tuple[Union[str, bytes], str, str, int]:
         num_cols = len(PURCHASE_REPORT_COLUMNS)
         purchase_amount_cols = {11, 12, 14}
@@ -1609,32 +1624,7 @@ class SeriesReportService:
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
 
-            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
-                ews = wb.create_sheet(title=str(ex_title)[:31])
-                ews.append(ex_headers)
-                for c in range(1, len(ex_headers) + 1):
-                    cell = ews.cell(row=1, column=c)
-                    cell.fill = header_fill
-                    cell.font = header_font
-                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
-                for r_idx, er in enumerate(ex_rows, start=2):
-                    ews.append(er)
-                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
-                    for c_idx in range(1, len(ex_headers) + 1):
-                        cell = ews.cell(row=r_idx, column=c_idx)
-                        cell.border = thin_border
-                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
-                        if is_tot:
-                            cell.fill = grand_fill
-                        if c_idx in ex_num_cols:
-                            cell.alignment = Alignment(horizontal="right")
-                            _format_excel_cell_whole(cell)
-                        vlen = len(str(cell.value or ""))
-                        if vlen > ex_widths.get(c_idx, 0):
-                            ex_widths[c_idx] = vlen
-                for c_idx, max_len in ex_widths.items():
-                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
+            _append_extra_sheets(wb, extra_sheets, header_fill, header_font, thin_border, grand_fill)
 
             stream = io.BytesIO()
             wb.save(stream)
@@ -1749,32 +1739,7 @@ class SeriesReportService:
                 col_letter = get_column_letter(c_idx)
                 ws.column_dimensions[col_letter].width = min(max(max_len + 3, 10), 45)
 
-            for ex_title, ex_headers, ex_rows, ex_num_cols in (extra_sheets or []):
-                ews = wb.create_sheet(title=str(ex_title)[:31])
-                ews.append(ex_headers)
-                for c in range(1, len(ex_headers) + 1):
-                    cell = ews.cell(row=1, column=c)
-                    cell.fill = header_fill
-                    cell.font = header_font
-                    cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-                ex_widths = {c: len(str(ex_headers[c - 1])) for c in range(1, len(ex_headers) + 1)}
-                for r_idx, er in enumerate(ex_rows, start=2):
-                    ews.append(er)
-                    is_tot = bool(er and str(er[0]).upper() in ("TOTAL", "GRAND TOTAL", "GRAND TOTALS"))
-                    for c_idx in range(1, len(ex_headers) + 1):
-                        cell = ews.cell(row=r_idx, column=c_idx)
-                        cell.border = thin_border
-                        cell.font = Font(name="Calibri", size=10, bold=is_tot, color="92400E" if is_tot else "334155")
-                        if is_tot:
-                            cell.fill = grand_fill
-                        if c_idx in ex_num_cols:
-                            cell.alignment = Alignment(horizontal="right")
-                            _format_excel_cell_whole(cell)
-                        vlen = len(str(cell.value or ""))
-                        if vlen > ex_widths.get(c_idx, 0):
-                            ex_widths[c_idx] = vlen
-                for c_idx, max_len in ex_widths.items():
-                    ews.column_dimensions[get_column_letter(c_idx)].width = min(max(max_len + 3, 10), 48)
+            _append_extra_sheets(wb, extra_sheets, header_fill, header_font, thin_border, grand_fill)
 
             stream = io.BytesIO()
             wb.save(stream)
@@ -2030,7 +1995,8 @@ class SeriesReportService:
         )
 
         extra_sheets: List[Tuple[str, List[str], List[List[Any]], set]] = []
-        target_date = date_to or datetime.utcnow().date()
+        today_ist = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
+        target_date = min(date_to or today_ist, today_ist)
 
         if not use_scoped_closing:
             # Legacy ALL warehouses mode, now respecting date_to rollback accurately
@@ -2133,15 +2099,21 @@ class SeriesReportService:
                 try:
                     client = get_amazon_client(company_id=company_id, db=db) if company_id else None
                     if isinstance(client, SPAPIAmazonClient):
-                        raw_ledger = client.fetch_ledger_summary_report(target_date)
+                        raw_ledger = client.fetch_ledger_summary_report(target_date, max_wait_seconds=35)
+                        ledger_date_used = target_date
+                        if (not raw_ledger or not raw_ledger.strip()) and target_date >= today_ist:
+                            prev_d = today_ist - timedelta(days=1)
+                            raw_ledger = client.fetch_ledger_summary_report(prev_d, max_wait_seconds=35)
+                            if raw_ledger and raw_ledger.strip():
+                                ledger_date_used = prev_d
                         if raw_ledger and raw_ledger.strip():
                             sample_line = raw_ledger.splitlines()[0]
                             delim = "\t" if "\t" in sample_line else ","
                             reader = csv.DictReader(io.StringIO(raw_ledger), delimiter=delim)
                             target_dt_strs = {
-                                target_date.strftime("%m/%d/%Y"),
-                                target_date.strftime("%Y-%m-%d"),
-                                target_date.strftime("%d/%m/%Y"),
+                                ledger_date_used.strftime("%m/%d/%Y"),
+                                ledger_date_used.strftime("%Y-%m-%d"),
+                                ledger_date_used.strftime("%d/%m/%Y"),
                             }
                             fc_totals: Dict[str, Dict[str, Any]] = {}
                             for row in reader:

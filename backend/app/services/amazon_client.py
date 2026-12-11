@@ -403,7 +403,7 @@ class SPAPIAmazonClient(AmazonClient):
 
         raise TimeoutError(f"Timed out waiting for Amazon MTR report {report_type}.")
 
-    def fetch_ledger_summary_report(self, target_date) -> str:
+    def fetch_ledger_summary_report(self, target_date, max_wait_seconds: int = 35) -> str:
         """
         Fetch Amazon FBA Ledger Summary View (GET_LEDGER_SUMMARY_VIEW_DATA) for target_date (IST).
         Reuses an existing DONE report covering target_date if available, otherwise requests and downloads one.
@@ -415,6 +415,7 @@ class SPAPIAmazonClient(AmazonClient):
         from datetime import date as date_cls
         from sp_api.base import Marketplaces
 
+        today_ist = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
         if isinstance(target_date, datetime):
             target_d = target_date.date()
         elif isinstance(target_date, str):
@@ -422,7 +423,9 @@ class SPAPIAmazonClient(AmazonClient):
         elif isinstance(target_date, date_cls):
             target_d = target_date
         else:
-            target_d = datetime.utcnow().date()
+            target_d = today_ist
+        if target_d > today_ist:
+            target_d = today_ist
 
         # IST day window in UTC: (target_d - 1 day) 18:30:00Z .. target_d 18:29:59Z
         ist_start_utc = datetime.combine(target_d - timedelta(days=1), datetime.min.time()) + timedelta(hours=18, minutes=30)
@@ -468,7 +471,8 @@ class SPAPIAmazonClient(AmazonClient):
         if not report_id:
             raise RuntimeError(f"Failed to create Ledger report: {create_res}")
 
-        for _ in range(36):
+        attempts = max(1, int(max_wait_seconds // 5))
+        for _ in range(attempts):
             time.sleep(5)
             rep_res = reports_api.get_report(report_id)
             payload = rep_res.payload or {}
@@ -482,7 +486,8 @@ class SPAPIAmazonClient(AmazonClient):
             if status in ("CANCELLED", "FATAL", "DONE_NO_DATA"):
                 return ""
 
-        raise TimeoutError(f"Timed out waiting for Amazon Ledger report for {target_d}.")
+        logger.warning(f"Amazon Ledger report for {target_d} did not finish within {max_wait_seconds}s.")
+        return ""
 
 
 def _resolve_company_code(company_id: Optional[int] = None, company_code: Optional[str] = None, db=None) -> str:
