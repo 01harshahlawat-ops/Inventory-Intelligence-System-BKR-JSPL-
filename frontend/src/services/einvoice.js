@@ -29,6 +29,11 @@ export const einvoiceService = {
     return res.data;
   },
 
+  updateManualIRN: async (saleId, payload) => {
+    const res = await api.put(`/api/einvoice/manual/${saleId}`, payload);
+    return res.data;
+  },
+
   downloadSingleJson: async (saleId) => {
     const res = await api.get(`/api/einvoice/export-json/${saleId}`, {
       responseType: 'blob'

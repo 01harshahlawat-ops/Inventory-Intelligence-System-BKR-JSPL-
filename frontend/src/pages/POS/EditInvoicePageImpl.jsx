@@ -1080,8 +1080,8 @@ const EditInvoicePage = () => {
                   <th>Qty</th>
                   <th>Unit</th>
                   <th>Rate (₹)</th>
-                  <th>Disc %</th>
-                  <th>Disc (₹)</th>
+                  <th style={{ width: '74px', textAlign: 'right' }}>Disc %</th>
+                  <th style={{ width: '88px', textAlign: 'right' }}>Disc (₹)</th>
                   <th>GST %</th>
                   <th>Taxable</th>
                   {isInterState ? <th>IGST</th> : <><th>CGST</th><th>{isUnionTerritory ? 'UTGST' : 'SGST'}</th></>}

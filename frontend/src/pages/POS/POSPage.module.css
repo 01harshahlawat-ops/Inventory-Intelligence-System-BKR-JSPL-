@@ -485,14 +485,15 @@
 }
 
 .discPctInput {
-  width: 50px;
+  width: 68px;
   text-align: right;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .discInput {
-  width: 60px;
+  width: 82px;
   text-align: right;
+  font-weight: 500;
 }
 
 .hsnInput {

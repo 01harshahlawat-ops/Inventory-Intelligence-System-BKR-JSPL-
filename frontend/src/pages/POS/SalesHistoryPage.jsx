@@ -9,7 +9,8 @@ import Button from '../../components/forms/Button';
 import styles from './SalesHistoryPage.module.css';
 import { formatDate } from '../../utils/dateUtils';
 import useCompanyStore from '../../stores/useCompanyStore';
-import { FiEye, FiRefreshCw, FiCheck, FiX, FiClock, FiEdit, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
+import { FiEye, FiRefreshCw, FiCheck, FiX, FiClock, FiEdit, FiEdit2, FiCopy, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
+import ManualIRNModal from '../../components/einvoice/ManualIRNModal';
 
 const SalesHistoryPage = ({ serviceOnly = false }) => {
   const navigate = useNavigate();
@@ -34,6 +35,7 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
   const [retryingId, setRetryingId] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
   const [generatingIrnId, setGeneratingIrnId] = useState(null);
+  const [editingIrnSale, setEditingIrnSale] = useState(null);
   const [exportingBulkJson, setExportingBulkJson] = useState(false);
   const [importingResponse, setImportingResponse] = useState(false);
   const fileInputRef = React.useRef(null);
@@ -296,6 +298,69 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
     { key: 'return_status', label: 'Return Status', render: (val) => renderReturnStatus(val) },
     { key: 'tally_sync_status', label: 'Tally Sync', render: (_, sale) => renderTallyStatus(sale) },
     { key: 'einvoice_status', label: 'E-Invoice', render: (_, sale) => renderEInvoiceStatus(sale) },
+    {
+      key: 'einvoice_irn',
+      label: 'IRN Number',
+      render: (_, sale) => {
+        if (sale.invoice_type !== 'B2B') {
+          return <span style={{ color: '#94a3b8', fontSize: '12px' }}>—</span>;
+        }
+        const irn = sale.einvoice_irn || '';
+        const shortIrn = irn.length > 18 ? `${irn.slice(0, 10)}...${irn.slice(-6)}` : irn;
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start', minWidth: '155px' }}>
+            {irn ? (
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                <span
+                  title={irn}
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: '11.5px',
+                    fontWeight: 600,
+                    color: '#0f172a',
+                    background: '#f1f5f9',
+                    padding: '2px 6px',
+                    borderRadius: '4px',
+                    border: '1px solid #cbd5e1',
+                  }}
+                >
+                  {shortIrn}
+                </span>
+                <button
+                  type="button"
+                  title="Copy full IRN"
+                  onClick={() => navigator.clipboard?.writeText(irn)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#475569',
+                    cursor: 'pointer',
+                    padding: '2px',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                  }}
+                >
+                  <FiCopy size={12} />
+                </button>
+              </div>
+            ) : (
+              <span style={{ fontSize: '12px', color: '#94a3b8' }}>Not Updated</span>
+            )}
+            {sale.status !== 'Cancelled' && (
+              <button
+                type="button"
+                className={styles.actionBtn}
+                style={{ padding: '2px 7px', fontSize: '11px' }}
+                title={irn ? 'Edit E-Invoice IRN manually' : 'Update E-Invoice IRN manually'}
+                onClick={() => setEditingIrnSale(sale)}
+              >
+                <FiEdit2 size={11} /> {irn ? 'Edit IRN' : 'Update IRN'}
+              </button>
+            )}
+          </div>
+        );
+      }
+    },
     {
       key: 'actions',
       label: 'Actions',
@@ -608,6 +673,16 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
           />
         )}
       </div>
+
+      {editingIrnSale && (
+        <ManualIRNModal
+          sale={editingIrnSale}
+          onClose={() => setEditingIrnSale(null)}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['sales'] });
+          }}
+        />
+      )}
     </div>
   );
 };

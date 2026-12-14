@@ -467,40 +467,16 @@ def derive_gst_rate(
     return float(fallback_rate if fallback_rate is not None else 18.0)
 
 
-def get_allocation_date_expr(db: Session, is_in_series: bool):
+def get_allocation_date_expr(db: Session, is_in_series: bool = False):
     """
     Return the effective date column expression for Amazon allocations.
-    For IN and VSHB series, orders follow invoice_date unless a cross-month dispatch was delayed >= 6 days
-    into the following month (e.g., Sept invoice dispatched in Oct). Other warehouses keep shipment_date.
+    Amazon GST MTR reports assign orders by Shipment Date across all warehouses (including IN and VSHB),
+    falling back to invoice_date and order_date only when shipment_date is unavailable.
     """
-    if not is_in_series:
-        return func.coalesce(
-            AmazonLiveAllocation.shipment_date,
-            AmazonLiveAllocation.invoice_date,
-            AmazonLiveAllocation.order_date,
-        )
-
-    is_sqlite = bool(db.bind and db.bind.dialect.name == "sqlite")
-    if is_sqlite:
-        diff_month = func.strftime("%Y-%m", AmazonLiveAllocation.shipment_date) != func.strftime("%Y-%m", AmazonLiveAllocation.invoice_date)
-        lag_expr = func.julianday(AmazonLiveAllocation.shipment_date) - func.julianday(AmazonLiveAllocation.invoice_date)
-    else:
-        diff_month = func.to_char(AmazonLiveAllocation.shipment_date, "YYYY-MM") != func.to_char(AmazonLiveAllocation.invoice_date, "YYYY-MM")
-        lag_expr = func.extract("epoch", AmazonLiveAllocation.shipment_date - AmazonLiveAllocation.invoice_date) / 86400.0
-
-    delayed_cross_month = and_(
-        AmazonLiveAllocation.invoice_date.isnot(None),
-        AmazonLiveAllocation.shipment_date.isnot(None),
-        diff_month,
-        lag_expr >= 6.0,
-    )
-    return case(
-        (delayed_cross_month, AmazonLiveAllocation.shipment_date),
-        else_=func.coalesce(
-            AmazonLiveAllocation.invoice_date,
-            AmazonLiveAllocation.shipment_date,
-            AmazonLiveAllocation.order_date,
-        ),
+    return func.coalesce(
+        AmazonLiveAllocation.shipment_date,
+        AmazonLiveAllocation.invoice_date,
+        AmazonLiveAllocation.order_date,
     )
 
 class SeriesReportService:
@@ -984,15 +960,7 @@ class SeriesReportService:
                 alloc_query = alloc_query.filter(alloc_date_col >= datetime.combine(date_from, datetime.min.time()))
             if date_to:
                 alloc_query = alloc_query.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
-            sort_date_col = (
-                func.coalesce(
-                    AmazonLiveAllocation.invoice_date,
-                    AmazonLiveAllocation.shipment_date,
-                    AmazonLiveAllocation.order_date,
-                )
-                if is_in_series
-                else alloc_date_col
-            )
+            sort_date_col = alloc_date_col
             amazon_allocations = alloc_query.order_by(
                 sort_date_col.asc(),
                 AmazonLiveAllocation.invoice_number.asc(),
@@ -1138,7 +1106,7 @@ class SeriesReportService:
                 cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
                 is_credit = (sale.invoice_type or "B2C").strip().upper() == "B2B" or \
-                            (sale.payment_method or "").lower() in ["credit", "unpaid", "bank transfer", "cheque", "neft", "rtgs"]
+                            (sale.payment_method or "").strip().lower() in ["credit", "unpaid", "bank transfer", "transfer", "inter-company transfer", "cheque", "neft", "rtgs"]
                 
                 credit_col = net_amt if is_credit else ""
                 cash_col = net_amt if not is_credit else ""
@@ -3284,15 +3252,7 @@ class SeriesReportService:
         if date_to:
             alloc_query = alloc_query.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
 
-        sort_date_col = (
-            func.coalesce(
-                AmazonLiveAllocation.invoice_date,
-                AmazonLiveAllocation.shipment_date,
-                AmazonLiveAllocation.order_date,
-            )
-            if is_in_series
-            else alloc_date_col
-        )
+        sort_date_col = alloc_date_col
         allocations = alloc_query.order_by(
             sort_date_col.asc(),
             AmazonLiveAllocation.invoice_number.asc(),

@@ -1339,8 +1339,8 @@ const POSPage = ({ serviceMode = false }) => {
                     <th style={{ width: '45px', textAlign: 'center' }}>Qty</th>
                     <th style={{ width: '35px', textAlign: 'center' }}>Unit</th>
                     <th style={{ width: '100px', textAlign: 'right' }}>Rate (₹)</th>
-                    <th style={{ width: '55px', textAlign: 'right' }}>Disc %</th>
-                    <th style={{ width: '65px', textAlign: 'right' }}>Disc (₹)</th>
+                    <th style={{ width: '74px', textAlign: 'right' }}>Disc %</th>
+                    <th style={{ width: '88px', textAlign: 'right' }}>Disc (₹)</th>
                     <th style={{ width: '50px', textAlign: 'center' }}>GST %</th>
                     <th style={{ width: '70px', textAlign: 'right' }}>Taxable</th>
                     <th style={{ width: '65px', textAlign: 'right' }}>{isInterState ? 'IGST (₹)' : 'Taxes (₹)'}</th>
