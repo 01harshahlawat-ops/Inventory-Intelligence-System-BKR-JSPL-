@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { posService } from '../../services/pos';
 import { einvoiceService } from '../../services/einvoice';
 import { handleApiError } from '../../utils/errorHandler';
@@ -9,7 +9,8 @@ import Button from '../../components/forms/Button';
 import styles from './SalesHistoryPage.module.css';
 import { formatDate } from '../../utils/dateUtils';
 import useCompanyStore from '../../stores/useCompanyStore';
-import { FiEye, FiRefreshCw, FiCheck, FiX, FiClock, FiEdit, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
+import { FiEye, FiRefreshCw, FiCheck, FiX, FiEdit, FiEdit2, FiCopy, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
+import ManualIRNModal from '../../components/einvoice/ManualIRNModal';
 
 const SalesHistoryPage = ({ serviceOnly = false }) => {
   const navigate = useNavigate();
@@ -23,7 +24,6 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
   const [seriesFilter, setSeriesFilter] = useState(serviceOnly ? 'SERVICE' : '');
   const [invoiceType, setInvoiceType] = useState('');
   const [returnStatus, setReturnStatus] = useState('');
-  const [tallyStatus, setTallyStatus] = useState('');
   const [einvoiceStatus, setEinvoiceStatus] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -31,9 +31,9 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
   const [skip, setSkip] = useState(0);
   const limit = 20;
 
-  const [retryingId, setRetryingId] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
   const [generatingIrnId, setGeneratingIrnId] = useState(null);
+  const [editingIrnSale, setEditingIrnSale] = useState(null);
   const [exportingBulkJson, setExportingBulkJson] = useState(false);
   const [importingResponse, setImportingResponse] = useState(false);
   const fileInputRef = React.useRef(null);
@@ -41,7 +41,7 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
   const effectiveSeries = serviceOnly ? 'SERVICE' : seriesFilter;
 
   const { data, isLoading } = useQuery({
-    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, effectiveSeries, invoiceType, returnStatus, tallyStatus, einvoiceStatus, startDate, endDate],
+    queryKey: ['sales', currentCompany?.id, skip, limit, search, status, effectiveSeries, invoiceType, returnStatus, einvoiceStatus, startDate, endDate],
     queryFn: () => posService.getSalesHistory({
       skip, limit,
       company_id: currentCompany?.id,
@@ -50,7 +50,6 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
       series: effectiveSeries || undefined,
       invoice_type: invoiceType || undefined,
       return_status: returnStatus || undefined,
-      tally_status: tallyStatus || undefined,
       einvoice_status: einvoiceStatus || undefined,
       date_from: startDate || undefined,
       date_to: endDate || undefined,
@@ -64,37 +63,6 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
     total_invoices_count: 0,
     total_sold_units: 0,
     total_returned_units: 0
-  };
-
-  const retryTallyMutation = useMutation({
-    mutationFn: posService.retryTallySync,
-    onMutate: (saleId) => setRetryingId(saleId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['sales'] });
-    },
-    onError: (err) => {
-      handleApiError(err, "Failed to retry Tally sync");
-    },
-    onSettled: () => setRetryingId(null)
-  });
-
-  const handleRetryTally = (saleId) => {
-    retryTallyMutation.mutate(saleId);
-  };
-
-  const renderTallyStatus = (sale) => {
-    if (sale.invoice_type !== 'B2B') return <span className={styles.tallyBadgeNA}>N/A</span>;
-    
-    switch (sale.tally_sync_status) {
-      case 'SUCCESS':
-        return <span className={`${styles.tallyBadge} ${styles.tallySuccess}`} title={sale.tally_reference}><FiCheck /> Success</span>;
-      case 'FAILED':
-        return <span className={`${styles.tallyBadge} ${styles.tallyFailed}`} title={sale.tally_error_message}><FiX /> Failed</span>;
-      case 'PENDING':
-        return <span className={`${styles.tallyBadge} ${styles.tallyPending}`}><FiClock /> Pending</span>;
-      default:
-        return <span className={styles.tallyBadgeNA}>{sale.tally_sync_status}</span>;
-    }
   };
 
   const renderEInvoiceStatus = (sale) => {
@@ -163,27 +131,6 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
       window.URL.revokeObjectURL(url);
     } catch (err) {
       handleApiError(err, 'Failed to download E-Invoice JSON');
-    }
-  };
-
-  const handleDownloadTallyXml = async (sale) => {
-    try {
-      const response = await posService.getTallyPayload(sale.id);
-      const xmlData = response?.xml || response?.data?.xml;
-      if (!xmlData) {
-        throw new Error('No Tally XML data returned for this sale');
-      }
-      const url = window.URL.createObjectURL(new Blob([xmlData], { type: 'application/xml' }));
-      const link = document.createElement('a');
-      link.href = url;
-      const invNo = (sale.invoice_number || sale.bill_number || `Bill_${sale.id}`).replace(/[\/\\]/g, '_');
-      link.setAttribute('download', `Tally_${invNo}.xml`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      handleApiError(err, 'Failed to download Tally XML');
     }
   };
 
@@ -256,61 +203,114 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
   };
 
   const columns = [
-    { key: 'sale_date', label: 'Date', render: (val) => formatDate(val) },
-    { 
-      key: 'bill_number', 
-      label: 'Bill / Invoice No.', 
+    {
+      key: 'bill_number',
+      label: 'Bill No. & Date',
       render: (_, sale) => (
-        <>
-          <div className={styles.billNumber}>{sale.bill_number}</div>
-          {sale.invoice_number && <div className={styles.invoiceNumber}>{sale.invoice_number}</div>}
-          {sale.status === 'Cancelled' && (
-            <span style={{ display: 'inline-block', fontSize: '11px', fontWeight: 'bold', color: '#dc2626', background: '#fee2e2', padding: '1px 6px', borderRadius: '4px', marginTop: '2px' }}>
-              Cancelled
-            </span>
+        <div className={styles.billCell}>
+          <div className={styles.billTopRow}>
+            <span className={styles.billNumber}>{sale.invoice_number || sale.bill_number}</span>
+            <span className={styles.typeBadge}>{sale.invoice_type || 'B2C'}</span>
+          </div>
+          {sale.invoice_number && sale.bill_number && sale.invoice_number !== sale.bill_number && (
+            <div className={styles.invoiceNumber}>{sale.bill_number}</div>
           )}
-        </>
+          <div className={styles.billDateText}>{formatDate(sale.sale_date)}</div>
+          {sale.status === 'Cancelled' && (
+            <span className={styles.cancelledBadge}>Cancelled</span>
+          )}
+        </div>
       )
     },
-    { key: 'invoice_type', label: 'Type', render: (val) => <span className={styles.typeBadge}>{val || 'B2C'}</span> },
     {
       key: 'customer',
       label: 'Customer',
       render: (_, sale) => (
-        <>
+        <div className={styles.customerCell}>
           <div className={styles.customerName}>{sale.customer_name || 'Walk-in'}</div>
-          {sale.invoice_type === 'B2B' && sale.customer_gstin && <div className={styles.customerGstin}>{sale.customer_gstin}</div>}
-        </>
-      )
-    },
-    { key: 'grand_total', label: 'Total (₹)', render: (val) => <span style={{fontWeight: '600'}}>₹{Math.round(val || 0).toLocaleString('en-IN')}</span> },
-    {
-      key: 'quantities',
-      label: 'Sold/Ret/Net Qty',
-      render: (_, sale) => (
-        <div style={{ fontSize: '13px' }}>
-          <span title="Total Sold">{sale.total_sold || 0}</span> / <span title="Total Returned" style={{ color: sale.returned_quantity > 0 ? '#c2410c' : 'inherit' }}>{sale.returned_quantity || 0}</span> / <span title="Net Quantity" style={{ fontWeight: 'bold' }}>{sale.remaining_quantity || 0}</span>
+          {sale.invoice_type === 'B2B' && sale.customer_gstin && (
+            <div className={styles.customerGstin}>{sale.customer_gstin}</div>
+          )}
         </div>
       )
     },
-    { key: 'return_status', label: 'Return Status', render: (val) => renderReturnStatus(val) },
-    { key: 'tally_sync_status', label: 'Tally Sync', render: (_, sale) => renderTallyStatus(sale) },
-    { key: 'einvoice_status', label: 'E-Invoice', render: (_, sale) => renderEInvoiceStatus(sale) },
+    {
+      key: 'grand_total',
+      label: 'Total (₹)',
+      render: (val) => (
+        <span className={styles.totalAmount}>₹{Math.round(val || 0).toLocaleString('en-IN')}</span>
+      )
+    },
+    {
+      key: 'quantities',
+      label: 'Qty & Return',
+      render: (_, sale) => (
+        <div className={styles.qtyReturnCell}>
+          <div className={styles.qtyLine}>
+            <span title="Total Sold">{sale.total_sold || 0}</span> /{' '}
+            <span title="Total Returned" style={{ color: sale.returned_quantity > 0 ? '#c2410c' : 'inherit' }}>
+              {sale.returned_quantity || 0}
+            </span> /{' '}
+            <span title="Net Quantity" style={{ fontWeight: '700' }}>{sale.remaining_quantity ?? ((sale.total_sold || 0) - (sale.returned_quantity || 0))}</span>
+          </div>
+          {renderReturnStatus(sale.return_status)}
+        </div>
+      )
+    },
+    {
+      key: 'einvoice_irn',
+      label: 'E-Invoice / IRN',
+      render: (_, sale) => {
+        if (sale.invoice_type !== 'B2B') {
+          return <span className={styles.tallyBadgeNA}>B2C</span>;
+        }
+        const irn = sale.einvoice_irn || '';
+        const shortIrn = irn.length > 16 ? `${irn.slice(0, 8)}...${irn.slice(-6)}` : irn;
+        return (
+          <div className={styles.irnCell}>
+            {renderEInvoiceStatus(sale)}
+            {irn && (
+              <div className={styles.irnValueRow}>
+                <span title={irn} className={styles.irnCode}>{shortIrn}</span>
+                <button
+                  type="button"
+                  title="Copy full IRN"
+                  className={styles.copyIconBtn}
+                  onClick={() => navigator.clipboard?.writeText(irn)}
+                >
+                  <FiCopy size={11} />
+                </button>
+              </div>
+            )}
+            {sale.status !== 'Cancelled' && (
+              <button
+                type="button"
+                className={styles.inlineIrnBtn}
+                title={irn ? 'Edit E-Invoice IRN manually' : 'Update E-Invoice IRN manually'}
+                onClick={() => setEditingIrnSale(sale)}
+              >
+                <FiEdit2 size={11} /> {irn ? 'Edit IRN' : 'Update IRN'}
+              </button>
+            )}
+          </div>
+        );
+      }
+    },
     {
       key: 'actions',
       label: 'Actions',
       render: (_, sale) => (
         <div className={styles.actionsCell}>
-          <button 
-            className={styles.actionBtn} 
+          <button
+            className={styles.actionBtn}
             title="View Invoice"
             onClick={() => navigate(`/sales/${sale.id}/invoice`)}
           >
             <FiEye /> View
           </button>
           {sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
-            <button 
-              className={styles.actionBtn} 
+            <button
+              className={styles.actionBtn}
               title="Edit Invoice"
               onClick={() => navigate(`/sales/${sale.id}/edit`)}
             >
@@ -318,65 +318,44 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
             </button>
           )}
           {sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
-            <button 
-              className={styles.actionBtn} 
-              style={{ color: '#dc2626', borderColor: '#fca5a5' }}
+            <button
+              className={`${styles.actionBtn} ${styles.cancelActionBtn}`}
               title="Cancel Bill"
               onClick={() => handleCancelSale(sale)}
               disabled={cancellingId === sale.id}
             >
               <FiXCircle className={cancellingId === sale.id ? styles.spinning : ''} />
-              {cancellingId === sale.id ? ' Cancelling...' : ' Cancel'}
+              {cancellingId === sale.id ? 'Cancelling...' : 'Cancel'}
             </button>
           )}
           {sale.linked_sales_return_ids?.length > 0 && (
-            <button 
-              className={styles.actionBtn} 
+            <button
+              className={styles.actionBtn}
               title="View Returns"
               onClick={() => navigate(`/sales-returns/${sale.linked_sales_return_ids[0]}`)}
             >
               <FiRefreshCw /> Returns
             </button>
           )}
-          {sale.invoice_type === 'B2B' && (sale.tally_sync_status === 'FAILED' || sale.tally_sync_status === 'PENDING') && (
-            <button 
-              className={`${styles.actionBtn} ${styles.retryBtn}`} 
-              title="Retry Tally Sync"
-              onClick={() => handleRetryTally(sale.id)}
-              disabled={retryingId === sale.id}
-            >
-              <FiRefreshCw className={retryingId === sale.id ? styles.spinning : ''} /> Retry
-            </button>
-          )}
           {sale.invoice_type === 'B2B' && sale.status !== 'Cancelled' && sale.einvoice_status !== 'GENERATED' && (
-            <button 
-              className={`${styles.actionBtn} ${styles.retryBtn}`} 
+            <button
+              className={`${styles.actionBtn} ${styles.retryBtn}`}
               title={sale.einvoice_status === 'FAILED' ? "Retry E-Invoice IRN" : "Generate E-Invoice IRN & QR"}
               onClick={() => handleGenerateEInvoice(sale)}
               disabled={generatingIrnId === sale.id}
             >
               <FiRefreshCw className={generatingIrnId === sale.id ? styles.spinning : ''} />
-              {generatingIrnId === sale.id ? ' Generating...' : (sale.einvoice_status === 'FAILED' ? ' Retry IRN' : ' Gen IRN')}
+              {generatingIrnId === sale.id ? 'Gen...' : (sale.einvoice_status === 'FAILED' ? 'Retry IRN' : 'Gen IRN')}
             </button>
           )}
           {sale.invoice_type === 'B2B' && sale.status !== 'Cancelled' && (
-            <>
-              <button 
-                className={`${styles.actionBtn} ${styles.jsonBtn}`} 
-                title="Download Government E-Invoice JSON (INV-01)"
-                onClick={() => handleDownloadSingleJson(sale)}
-              >
-                <FiDownload /> JSON
-              </button>
-              <button 
-                className={`${styles.actionBtn} ${styles.jsonBtn}`} 
-                style={{ background: '#f8fafc', color: '#0369a1', borderColor: '#bae6fd' }}
-                title="Download TallyPrime XML Voucher"
-                onClick={() => handleDownloadTallyXml(sale)}
-              >
-                <FiDownload /> Tally XML
-              </button>
-            </>
+            <button
+              className={`${styles.actionBtn} ${styles.jsonBtn}`}
+              title="Download Government E-Invoice JSON (INV-01)"
+              onClick={() => handleDownloadSingleJson(sale)}
+            >
+              <FiDownload /> JSON
+            </button>
           )}
         </div>
       )
@@ -519,20 +498,6 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
             <option value="Partially Returned">Partially Returned</option>
             <option value="Fully Returned">Fully Returned</option>
           </select>
-          <select 
-            className={styles.filterSelect}
-            value={tallyStatus}
-            onChange={(e) => {
-              setTallyStatus(e.target.value);
-              setSkip(0);
-            }}
-          >
-            <option value="">All Tally Statuses</option>
-            <option value="SUCCESS">Success</option>
-            <option value="FAILED">Failed</option>
-            <option value="PENDING">Pending</option>
-            <option value="NOT_APPLICABLE">Not Applicable</option>
-          </select>
           <select
             className={styles.filterSelect}
             value={einvoiceStatus}
@@ -549,7 +514,15 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
           </select>
           
           <button className={styles.clearBtn} onClick={() => {
-            setSearch(''); setStatus(''); setInvoiceType(''); setReturnStatus(''); setTallyStatus(''); setEinvoiceStatus(''); setStartDate(''); setEndDate(''); setSkip(0);
+            setSearch('');
+            if (!serviceOnly) setSeriesFilter('');
+            setStatus('');
+            setInvoiceType('');
+            setReturnStatus('');
+            setEinvoiceStatus('');
+            setStartDate('');
+            setEndDate('');
+            setSkip(0);
           }}>Clear Filters</button>
 
           <button 
@@ -581,7 +554,7 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
       </div>
 
       <div className={styles.tableContainer}>
-        <DataTable>
+        <DataTable className={styles.salesTableCard}>
           <TableHeader columns={columns} />
           <tbody>
             {isLoading ? (
@@ -608,6 +581,16 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
           />
         )}
       </div>
+
+      {editingIrnSale && (
+        <ManualIRNModal
+          sale={editingIrnSale}
+          onClose={() => setEditingIrnSale(null)}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['sales'] });
+          }}
+        />
+      )}
     </div>
   );
 };

@@ -70,8 +70,8 @@ const REPORT_CATEGORIES = [
     id: 'sales_returns', 
     label: 'POS Sales Returns', 
     icon: FiRotateCcw,
-    title: 'Offline POS Returns & Credit Notes (Accountant 47-Column Format)',
-    desc: 'Retail counter sales returns, customer credit notes, and tax reversals formatted for your accountant.'
+    title: 'Offline POS & Website Returns (Accountant 35-Column Format)',
+    desc: 'Retail counter and Halte.in website sales returns (SR series), credit notes, and tax reversals formatted for your accountant (excludes Amazon GGSR returns).'
   }
 ];
 
@@ -181,7 +181,40 @@ const DownloadCentre = () => {
   // MTR Warehouse List
   const [mtrWarehouses, setMtrWarehouses] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
+  const [isSyncingMtr, setIsSyncingMtr] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
+  const [mtrSyncError, setMtrSyncError] = useState('');
+
+  const handleSyncMtrFromSpapi = async () => {
+    setIsSyncingMtr(true);
+    setMtrSyncError('');
+    setUploadResult(null);
+    try {
+      const res = await reportsService.syncAmazonMtrFromSpapi(30);
+      const data = res?.data || res || {};
+      const b2c = data.GET_GST_MTR_B2C_CUSTOM || {};
+      const b2b = data.GET_GST_MTR_B2B_CUSTOM || {};
+      const totalRows = (b2c.total_rows_parsed || 0) + (b2b.total_rows_parsed || 0);
+      const shipCount = (b2c.shipments?.count || 0) + (b2b.shipments?.count || 0);
+      const shipNet = (b2c.shipments?.net_amount || 0) + (b2b.shipments?.net_amount || 0);
+      const refCount = (b2c.refunds?.count || 0) + (b2b.refunds?.count || 0);
+      const refNet = (b2c.refunds?.net_amount || 0) + (b2b.refunds?.net_amount || 0);
+      setUploadResult({
+        total_rows_parsed: totalRows,
+        shipments: { count: shipCount, net_amount: shipNet },
+        refunds: { count: refCount, net_amount: refNet },
+      });
+      reportsService.getAmazonMtrWarehouses().then(wRes => {
+        const list = wRes?.data || (Array.isArray(wRes) ? wRes : []);
+        setMtrWarehouses(list);
+      });
+      loadHistory();
+    } catch (err) {
+      setMtrSyncError(err.response?.data?.detail || err.message || 'SP-API MTR sync failed');
+    } finally {
+      setIsSyncingMtr(false);
+    }
+  };
 
   const handleUploadMtr = async (e) => {
     const file = e.target.files?.[0];
@@ -521,7 +554,18 @@ const DownloadCentre = () => {
                 <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                   Filter By Warehouse / Fulfillment Center (FC)
                 </div>
-                <div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={styles.pillBtn}
+                    style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e40af', fontWeight: 600 }}
+                    disabled={isSyncingMtr || isUploading}
+                    onClick={handleSyncMtrFromSpapi}
+                    title="Pull last 30 days of GST MTR (B2C + B2B) directly from Amazon SP-API"
+                  >
+                    <FiRefreshCw style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+                    {isSyncingMtr ? 'Pulling SP-API MTR...' : 'Sync MTR via SP-API (30d)'}
+                  </button>
                   <input
                     type="file"
                     id="mtr-upload-input"
@@ -533,7 +577,7 @@ const DownloadCentre = () => {
                     type="button"
                     className={styles.pillBtn}
                     style={{ background: '#f8fafc', border: '1px solid #cbd5e1', color: '#0f172a', fontWeight: 500 }}
-                    disabled={isUploading}
+                    disabled={isUploading || isSyncingMtr}
                     onClick={() => document.getElementById('mtr-upload-input')?.click()}
                   >
                     <FiUpload style={{ marginRight: '6px', verticalAlign: 'middle' }} />
@@ -541,6 +585,12 @@ const DownloadCentre = () => {
                   </button>
                 </div>
               </div>
+
+              {mtrSyncError && (
+                <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', padding: '10px 14px', borderRadius: '6px', fontSize: '13px', marginBottom: '12px' }}>
+                  <strong>SP-API MTR Sync Blocked:</strong> {mtrSyncError}
+                </div>
+              )}
 
               {uploadResult && (
                 <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '10px 14px', borderRadius: '6px', fontSize: '13px', marginBottom: '12px' }}>

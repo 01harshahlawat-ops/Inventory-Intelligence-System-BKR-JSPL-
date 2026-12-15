@@ -3,6 +3,7 @@ import { useNotificationStore } from '../../stores/notificationStore';
 import useCompanyStore from '../../stores/useCompanyStore';
 import styles from './JSPLReplenishmentView.module.css';
 import api from '../../services/api';
+import { posService } from '../../services/pos';
 import { useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
 
@@ -22,24 +23,93 @@ const JSPLReplenishmentView = () => {
   const [destWarehouseId, setDestWarehouseId] = useState('');
   const [confirmText, setConfirmText] = useState('');
   const [autoGenerateBill, setAutoGenerateBill] = useState(true);
+  const [invoicePrefix, setInvoicePrefix] = useState('GST');
+  const [billPreview, setBillPreview] = useState(null);
+  const [loadingBillPreview, setLoadingBillPreview] = useState(false);
+  const [companySeriesPrev, setCompanySeriesPrev] = useState({ bkr: null, jspl: null });
   const [completedInvoice, setCompletedInvoice] = useState(null);
   const isCrossCompanyEnabled = import.meta.env.VITE_CROSS_COMPANY_TRANSFERS === 'true';
 
+  const getCompanyLabel = (cId) => {
+    if (cId === 2) return 'BKR';
+    if (cId === 3) return 'JSPL';
+    return cId ? `Company ${cId}` : '';
+  };
+
   useEffect(() => {
     if (warehouses.length > 0) {
+      const currentCompId = companyId || 3;
+      const defaultSourceCompId = currentCompId === 2 ? 3 : 2;
+      const defaultDestCompId = currentCompId;
+
       if (!sourceWarehouseId) {
-        const bkrWh = warehouses.find(w => w.company_id === 2 && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.id === 39))
-          || warehouses.find(w => w.company_id === 2);
-        if (bkrWh) setSourceWarehouseId(bkrWh.id.toString());
+        const srcWh = warehouses.find(w => w.company_id === defaultSourceCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.code === 'VSHB' || w.id === 39 || w.id === 14))
+          || warehouses.find(w => w.company_id === defaultSourceCompId)
+          || warehouses.find(w => w.company_id === 2)
+          || warehouses[0];
+        if (srcWh) setSourceWarehouseId(srcWh.id.toString());
       }
       if (!destWarehouseId) {
-        const targetCompanyId = companyId || 3;
-        const jsplWh = warehouses.find(w => w.company_id === targetCompanyId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.id === 14))
-          || warehouses.find(w => w.company_id === targetCompanyId);
-        if (jsplWh) setDestWarehouseId(jsplWh.id.toString());
+        const dstWh = warehouses.find(w => w.company_id === defaultDestCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.code === 'BKR_CENTRAL' || w.id === 14 || w.id === 39))
+          || warehouses.find(w => w.company_id === defaultDestCompId)
+          || warehouses[0];
+        if (dstWh) setDestWarehouseId(dstWh.id.toString());
       }
     }
   }, [warehouses, companyId]);
+
+  const sourceWh = useMemo(
+    () => warehouses.find(w => w.id === parseInt(sourceWarehouseId, 10)),
+    [warehouses, sourceWarehouseId]
+  );
+  const destWh = useMemo(
+    () => warehouses.find(w => w.id === parseInt(destWarehouseId, 10)),
+    [warehouses, destWarehouseId]
+  );
+  const sellerCompanyId = sourceWh ? sourceWh.company_id : (companyId === 2 ? 3 : 2);
+  const buyerCompanyId = destWh ? destWh.company_id : (companyId || 3);
+  const sellerLabel = getCompanyLabel(sellerCompanyId);
+  const buyerLabel = getCompanyLabel(buyerCompanyId);
+  const isCrossCompany = sellerCompanyId !== buyerCompanyId;
+  const effectivePrefix = sellerCompanyId === 2 ? 'GST' : (invoicePrefix || 'GST');
+
+  useEffect(() => {
+    if (sellerCompanyId === 2 && invoicePrefix !== 'GST') {
+      setInvoicePrefix('GST');
+    }
+  }, [sellerCompanyId, invoicePrefix]);
+
+  const fetchCompanySeriesSummaries = async () => {
+    const [bkrRes, jsplRes] = await Promise.allSettled([
+      posService.getNextInvoiceNumber('GST', 2),
+      posService.getNextInvoiceNumber('GST', 3),
+    ]);
+    setCompanySeriesPrev({
+      bkr: bkrRes.status === 'fulfilled' ? bkrRes.value : null,
+      jspl: jsplRes.status === 'fulfilled' ? jsplRes.value : null,
+    });
+  };
+
+  useEffect(() => {
+    fetchCompanySeriesSummaries();
+  }, [companyId]);
+
+  useEffect(() => {
+    if (!sellerCompanyId) return;
+    let active = true;
+    setLoadingBillPreview(true);
+    posService.getNextInvoiceNumber(effectivePrefix, sellerCompanyId)
+      .then(res => {
+        if (active) setBillPreview(res);
+      })
+      .catch(() => {
+        if (active) setBillPreview(null);
+      })
+      .finally(() => {
+        if (active) setLoadingBillPreview(false);
+      });
+    return () => { active = false; };
+  }, [sellerCompanyId, effectivePrefix, showModal]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -103,18 +173,15 @@ const JSPLReplenishmentView = () => {
         .filter(r => selectedItems.has(r.id))
         .map(r => ({ product_id: r.id, requested_qty: r.requiredQty, sku: r.sku }));
 
-      const destWh = warehouses.find(w => w.id === parseInt(destWarehouseId));
-      const sourceWh = warehouses.find(w => w.id === parseInt(sourceWarehouseId));
-      
       const payload = {
-        source_company_id: sourceWh ? sourceWh.company_id : 2, 
-        destination_company_id: destWh ? destWh.company_id : (companyId || 3),
-        from_company_id: sourceWh ? sourceWh.company_id : 2, 
-        to_company_id: destWh ? destWh.company_id : (companyId || 3),
-        source_warehouse_id: sourceWarehouseId ? parseInt(sourceWarehouseId) : null,
-        destination_warehouse_id: destWarehouseId ? parseInt(destWarehouseId) : null,
+        source_company_id: sellerCompanyId, 
+        destination_company_id: buyerCompanyId,
+        from_company_id: sellerCompanyId, 
+        to_company_id: buyerCompanyId,
+        source_warehouse_id: sourceWarehouseId ? parseInt(sourceWarehouseId, 10) : null,
+        destination_warehouse_id: destWarehouseId ? parseInt(destWarehouseId, 10) : null,
         auto_generate_bill: autoGenerateBill,
-        invoice_prefix: 'GST',
+        invoice_prefix: effectivePrefix,
         items: itemsToApprove.map(i => ({ product_id: i.product_id, requested_qty: i.requested_qty, product_sku: i.sku }))
       };
 
@@ -126,6 +193,9 @@ const JSPLReplenishmentView = () => {
         setCompletedInvoice({
           id: response.data.invoice_id,
           invoiceNumber: response.data.invoice_number,
+          prevInvoiceNumber: response.data.prev_invoice_number || billPreview?.formatted_last_number || null,
+          seriesPrefix: response.data.invoice_prefix || effectivePrefix,
+          sellerLabel: response.data.billing_company_code || sellerLabel,
           grandTotal: response.data.grand_total,
           itemCount: itemsToApprove.length
         });
@@ -134,8 +204,9 @@ const JSPLReplenishmentView = () => {
           title: 'Replenishment & Bill Generated', 
           message: `Official B2B Bill ${response.data.invoice_number} generated for ${itemsToApprove.length} items.` 
         });
+        fetchCompanySeriesSummaries();
       } else {
-        addNotification({ type: 'success', title: 'Success', message: 'Replenishment request sent to BKR successfully' });
+        addNotification({ type: 'success', title: 'Success', message: `Replenishment request sent to ${sellerLabel} successfully` });
       }
       
       const newTransfer = {
@@ -187,7 +258,7 @@ const JSPLReplenishmentView = () => {
                 <option value="">Select Source...</option>
                 {warehouses.map(w => (
                   <option key={w.id} value={w.id}>
-                    {w.name} {w.company_id !== 1 && isCrossCompanyEnabled ? `(Cross-Company: ${w.company?.code || w.company_id})` : ''}
+                    {w.name} {w.company_id !== (companyId || 3) && isCrossCompanyEnabled ? `(Cross-Company: ${w.company?.code || getCompanyLabel(w.company_id)})` : `(${getCompanyLabel(w.company_id)})`}
                   </option>
                 ))}
               </select>
@@ -197,7 +268,7 @@ const JSPLReplenishmentView = () => {
                 <option value="">Select Destination...</option>
                 {warehouses.map(w => (
                   <option key={w.id} value={w.id}>
-                    {w.name} {w.company_id !== 1 && isCrossCompanyEnabled ? `(Cross-Company: ${w.company?.code || w.company_id})` : ''}
+                    {w.name} {w.company_id !== (companyId || 3) && isCrossCompanyEnabled ? `(Cross-Company: ${w.company?.code || getCompanyLabel(w.company_id)})` : `(${getCompanyLabel(w.company_id)})`}
                   </option>
                 ))}
               </select>
@@ -212,12 +283,47 @@ const JSPLReplenishmentView = () => {
                   style={{ width: '18px', height: '18px', cursor: 'pointer' }}
                 />
                 <span style={{ fontWeight: 600, color: '#166534', fontSize: '0.9rem' }}>
-                  Generate B2B Tax Invoice & Dispatch immediately (GST Series)
+                  Generate B2B Tax Invoice & Dispatch immediately ({sellerLabel} — {effectivePrefix} Series)
                 </span>
               </label>
               <p style={{ margin: '4px 0 0 26px', fontSize: '0.8rem', color: '#15803d' }}>
-                Automatically generates official B2B bill from BKR to JSPL, deducts from BKR stock, and adds stock to JSPL in one click.
+                Automatically generates official B2B bill from {sellerLabel} to {buyerLabel}, deducts from {sellerLabel} stock, and adds stock to {buyerLabel} in one click.
               </p>
+
+              {autoGenerateBill && (
+                <div style={{ marginTop: '0.75rem', marginLeft: '26px', padding: '0.65rem 0.75rem', backgroundColor: '#ffffff', border: '1px solid #86efac', borderRadius: '6px', fontSize: '0.82rem' }}>
+                  {sellerCompanyId === 3 && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', gap: '0.5rem' }}>
+                      <span style={{ color: '#374151', fontWeight: 600 }}>JSPL GST Series:</span>
+                      <select
+                        value={effectivePrefix}
+                        onChange={e => setInvoicePrefix(e.target.value)}
+                        style={{ padding: '0.25rem 0.5rem', border: '1px solid #d1d5db', borderRadius: '4px', fontSize: '0.82rem', fontWeight: 600 }}
+                      >
+                        <option value="GST">GST- (JSPL B2B)</option>
+                        <option value="JGST">JGST- (JSPL)</option>
+                      </select>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
+                    <span style={{ color: '#4b5563' }}>Prev Bill No. ({sellerLabel} {effectivePrefix}):</span>
+                    <strong style={{ color: '#111827' }}>
+                      {loadingBillPreview ? 'Loading...' : (billPreview?.formatted_last_number || 'None')}
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ color: '#4b5563' }}>Next Auto Bill No.:</span>
+                    <strong style={{ color: '#15803d' }}>
+                      {loadingBillPreview ? '...' : (billPreview?.formatted_next_number || `${effectivePrefix}-...`)}
+                    </strong>
+                  </div>
+                  {!isCrossCompany && (
+                    <div style={{ marginTop: '0.4rem', color: '#b45309', fontSize: '0.78rem' }}>
+                      Note: Both warehouses belong to {sellerLabel}; B2B Tax Invoice auto-generates only for cross-company transfers.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {sourceWarehouseId && destWarehouseId && warehouses.find(w=>w.id===parseInt(sourceWarehouseId))?.company_id !== warehouses.find(w=>w.id===parseInt(destWarehouseId))?.company_id && (
@@ -261,13 +367,21 @@ const JSPLReplenishmentView = () => {
             </p>
 
             <div style={{ backgroundColor: '#f3f4f6', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem', textAlign: 'left' }}>
+              {completedInvoice.prevInvoiceNumber && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+                  <span style={{ color: '#6b7280', fontSize: '0.875rem' }}>Prev Bill Number:</span>
+                  <span style={{ fontWeight: 600, color: '#4b5563', fontSize: '0.9rem' }}>{completedInvoice.prevInvoiceNumber}</span>
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                 <span style={{ color: '#6b7280', fontSize: '0.875rem' }}>Invoice Number:</span>
                 <span style={{ fontWeight: 700, color: '#111827', fontSize: '1rem' }}>{completedInvoice.invoiceNumber}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
                 <span style={{ color: '#6b7280', fontSize: '0.875rem' }}>Series:</span>
-                <span style={{ fontWeight: 600, color: '#2563eb', fontSize: '0.875rem' }}>BKR Inter-Company (GST)</span>
+                <span style={{ fontWeight: 600, color: '#2563eb', fontSize: '0.875rem' }}>
+                  {completedInvoice.sellerLabel || 'BKR'} Inter-Company ({completedInvoice.seriesPrefix || 'GST'})
+                </span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: '#6b7280', fontSize: '0.875rem' }}>Total Amount:</span>
@@ -331,8 +445,37 @@ const JSPLReplenishmentView = () => {
             backgroundColor: '#ffffff'
           }}
         />
-        <div style={{ fontSize: '0.875rem', color: '#4b5563', fontWeight: 500 }}>
-          Showing {filteredRecommendations.length} of {recommendations.length} items needing replenishment
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {(companySeriesPrev.bkr || companySeriesPrev.jspl) && (
+            <div style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.75rem',
+              padding: '0.4rem 0.75rem',
+              backgroundColor: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              borderRadius: '6px',
+              fontSize: '0.82rem',
+              color: '#334155'
+            }}>
+              {companySeriesPrev.bkr && (
+                <span>
+                  BKR Prev Bill (GST): <strong style={{ color: '#0f172a' }}>{companySeriesPrev.bkr.formatted_last_number || 'None'}</strong>
+                </span>
+              )}
+              {companySeriesPrev.bkr && companySeriesPrev.jspl && (
+                <span style={{ color: '#94a3b8' }}>|</span>
+              )}
+              {companySeriesPrev.jspl && (
+                <span>
+                  JSPL Prev Bill (GST): <strong style={{ color: '#0f172a' }}>{companySeriesPrev.jspl.formatted_last_number || 'None'}</strong>
+                </span>
+              )}
+            </div>
+          )}
+          <div style={{ fontSize: '0.875rem', color: '#4b5563', fontWeight: 500 }}>
+            Showing {filteredRecommendations.length} of {recommendations.length} items needing replenishment
+          </div>
         </div>
       </div>
 

@@ -467,40 +467,16 @@ def derive_gst_rate(
     return float(fallback_rate if fallback_rate is not None else 18.0)
 
 
-def get_allocation_date_expr(db: Session, is_in_series: bool):
+def get_allocation_date_expr(db: Session, is_in_series: bool = False):
     """
     Return the effective date column expression for Amazon allocations.
-    For IN and VSHB series, orders follow invoice_date unless a cross-month dispatch was delayed >= 6 days
-    into the following month (e.g., Sept invoice dispatched in Oct). Other warehouses keep shipment_date.
+    Amazon GST MTR reports assign orders by Shipment Date across all warehouses (including IN and VSHB),
+    falling back to invoice_date and order_date only when shipment_date is unavailable.
     """
-    if not is_in_series:
-        return func.coalesce(
-            AmazonLiveAllocation.shipment_date,
-            AmazonLiveAllocation.invoice_date,
-            AmazonLiveAllocation.order_date,
-        )
-
-    is_sqlite = bool(db.bind and db.bind.dialect.name == "sqlite")
-    if is_sqlite:
-        diff_month = func.strftime("%Y-%m", AmazonLiveAllocation.shipment_date) != func.strftime("%Y-%m", AmazonLiveAllocation.invoice_date)
-        lag_expr = func.julianday(AmazonLiveAllocation.shipment_date) - func.julianday(AmazonLiveAllocation.invoice_date)
-    else:
-        diff_month = func.to_char(AmazonLiveAllocation.shipment_date, "YYYY-MM") != func.to_char(AmazonLiveAllocation.invoice_date, "YYYY-MM")
-        lag_expr = func.extract("epoch", AmazonLiveAllocation.shipment_date - AmazonLiveAllocation.invoice_date) / 86400.0
-
-    delayed_cross_month = and_(
-        AmazonLiveAllocation.invoice_date.isnot(None),
-        AmazonLiveAllocation.shipment_date.isnot(None),
-        diff_month,
-        lag_expr >= 6.0,
-    )
-    return case(
-        (delayed_cross_month, AmazonLiveAllocation.shipment_date),
-        else_=func.coalesce(
-            AmazonLiveAllocation.invoice_date,
-            AmazonLiveAllocation.shipment_date,
-            AmazonLiveAllocation.order_date,
-        ),
+    return func.coalesce(
+        AmazonLiveAllocation.shipment_date,
+        AmazonLiveAllocation.invoice_date,
+        AmazonLiveAllocation.order_date,
     )
 
 class SeriesReportService:
@@ -984,15 +960,7 @@ class SeriesReportService:
                 alloc_query = alloc_query.filter(alloc_date_col >= datetime.combine(date_from, datetime.min.time()))
             if date_to:
                 alloc_query = alloc_query.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
-            sort_date_col = (
-                func.coalesce(
-                    AmazonLiveAllocation.invoice_date,
-                    AmazonLiveAllocation.shipment_date,
-                    AmazonLiveAllocation.order_date,
-                )
-                if is_in_series
-                else alloc_date_col
-            )
+            sort_date_col = alloc_date_col
             amazon_allocations = alloc_query.order_by(
                 sort_date_col.asc(),
                 AmazonLiveAllocation.invoice_number.asc(),
@@ -1138,7 +1106,7 @@ class SeriesReportService:
                 cost_amt = _round_whole(pur_rate * qty) if pur_rate > 0 else ""
 
                 is_credit = (sale.invoice_type or "B2C").strip().upper() == "B2B" or \
-                            (sale.payment_method or "").lower() in ["credit", "unpaid", "bank transfer", "cheque", "neft", "rtgs"]
+                            (sale.payment_method or "").strip().lower() in ["credit", "unpaid", "bank transfer", "transfer", "inter-company transfer", "cheque", "neft", "rtgs"]
                 
                 credit_col = net_amt if is_credit else ""
                 cash_col = net_amt if not is_credit else ""
@@ -2561,10 +2529,11 @@ class SeriesReportService:
         grand_net = 0.0
 
         include_pos = returns_filter in ("all", "pos", "billing", "sr", "offline", "website")
-        include_amazon = returns_filter in ("all", "amazon")
+        include_amazon = returns_filter in ("all", "amazon", "ggsr")
 
-        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Confirmed only, SR series: SR-19+)
+        # 1. POS & WEBSITE (HALTE) SALES RETURNS (Confirmed only, SR series: SR-20+)
         if include_pos:
+            from app.models.schema import HalteWebsiteOrder
             pos_q = db.query(SalesReturn).filter(
                 SalesReturn.status == "Completed",
                 ~SalesReturn.return_type.ilike("%AMAZON%"),
@@ -2602,8 +2571,35 @@ class SeriesReportService:
                     else (f"JGST-{ret.sale_id}" if ret.sale_id else "")
                 )
 
-                # State
+                # State & Website metadata enrichment when no linked Sale row
                 sale_state = ret.sale.customer_state if (ret.sale and ret.sale.customer_state) else "Chandigarh"
+                cust_mobile = (ret.sale.customer_mobile or ret.sale.customer_phone) if ret.sale else None
+                order_no_val = " "
+                if not ret.sale and ("WEBSITE" in (ret.return_type or "").upper() or "HALTE" in (ret.return_type or "").upper()) and ret.customer_name:
+                    cname_clean = ret.customer_name.strip()
+                    first_sku = (items[0].sku_snapshot or "").strip().upper()
+                    h_candidates = db.query(HalteWebsiteOrder).filter(
+                        func.lower(func.trim(HalteWebsiteOrder.customer_name)) == cname_clean.lower()
+                    ).order_by(HalteWebsiteOrder.order_time.desc()).all()
+                    matched_ho = None
+                    for hc in h_candidates:
+                        ho_skus = {str(it.get("sku", "")).strip().upper() for it in (hc.items or [])}
+                        if first_sku and first_sku in ho_skus:
+                            matched_ho = hc
+                            break
+                    if not matched_ho and len(h_candidates) == 1:
+                        matched_ho = h_candidates[0]
+                    if matched_ho:
+                        order_no_val = f"HN-{matched_ho.order_id}"
+                        if not cust_mobile and matched_ho.customer_phone:
+                            cust_mobile = matched_ho.customer_phone
+                        if matched_ho.ship_state:
+                            cand_state, cand_code = get_state_info(matched_ho.ship_state)
+                            if cand_code != "00":
+                                sale_state = cand_state
+                        if not original_bill:
+                            original_bill = f"HALTE-{matched_ho.order_id}"
+
                 gst_state_name, gst_state_code = get_state_info(sale_state)
                 gst_no = (
                     ret.sale.customer_gstin
@@ -2661,11 +2657,11 @@ class SeriesReportService:
                         None,                                           # 25: CASH
                         None,                                           # 26: SCHEME(RS.)
                         original_bill,                                  # 27: REMARKS-1
-                        (ret.sale.customer_mobile or ret.sale.customer_phone) if ret.sale else None,  # 28: RCU MOBILE NO.
+                        cust_mobile,                                    # 28: RCU MOBILE NO.
                         " ",                                            # 29: REMARKS-2
                         None,                                           # 30: RCU DISCOUNT CARD NO.
                         None,                                           # 31: RCU EMAIL ID
-                        " ",                                            # 32: ORDER NO.
+                        order_no_val,                                   # 32: ORDER NO.
                         hsn_code,                                       # 33: HSN CODE
                         hsn_desc                                        # 34: HSN DESCRIPTION
                     ]
@@ -3117,7 +3113,18 @@ class SeriesReportService:
 
         timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
         comp_label = "JSPL" if company_id == 3 else ("BKR" if company_id == 2 else "All")
-        filename_base = f"Sales_Returns_{comp_label}_{timestamp_str}"
+        if returns_filter in ("pos", "billing", "sr", "offline", "website"):
+            filename_base = f"POS_Sales_Returns_{comp_label}_{timestamp_str}"
+            sheet_title = "POS_Sales_Returns"
+            report_type_label = f"Accountant POS Returns ({comp_label})"
+        elif returns_filter in ("amazon", "ggsr"):
+            filename_base = f"Amazon_Returns_{comp_label}_{timestamp_str}"
+            sheet_title = "Amazon_Returns"
+            report_type_label = f"Accountant Amazon Returns ({comp_label})"
+        else:
+            filename_base = f"Sales_Returns_{comp_label}_{timestamp_str}"
+            sheet_title = "Sales_Returns"
+            report_type_label = f"Accountant Sales Returns ({comp_label})"
 
         return SeriesReportService._export_sales_return_dataset(
             db=db,
@@ -3125,8 +3132,8 @@ class SeriesReportService:
             data_rows=data_rows,
             title_str=title_str,
             filename_base=filename_base,
-            sheet_title="Sales_Returns",
-            report_type_label=f"Accountant Sales Returns ({comp_label})",
+            sheet_title=sheet_title,
+            report_type_label=report_type_label,
             file_format=file_format
         )
 
@@ -3156,17 +3163,19 @@ class SeriesReportService:
         company_id: Optional[int] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
+        returns_filter: str = "pos",
         file_format: str = "excel"
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
-        Generates Sales Returns (POS billing + Amazon returns) in the exact 35-column format matching SALE RETURN FORMAT.xlsx.
+        Generates POS & Website Sales Returns (SR series only, excluding Amazon GGSR)
+        in the exact 35-column format matching SALE RETURN FORMAT.xlsx.
         """
         return SeriesReportService.generate_accountant_sales_returns_report(
             db=db,
             company_id=company_id,
             date_from=date_from,
             date_to=date_to,
-            returns_filter="all",
+            returns_filter=returns_filter or "pos",
             file_format=file_format
         )
 
@@ -3243,15 +3252,7 @@ class SeriesReportService:
         if date_to:
             alloc_query = alloc_query.filter(alloc_date_col <= datetime.combine(date_to, datetime.max.time()))
 
-        sort_date_col = (
-            func.coalesce(
-                AmazonLiveAllocation.invoice_date,
-                AmazonLiveAllocation.shipment_date,
-                AmazonLiveAllocation.order_date,
-            )
-            if is_in_series
-            else alloc_date_col
-        )
+        sort_date_col = alloc_date_col
         allocations = alloc_query.order_by(
             sort_date_col.asc(),
             AmazonLiveAllocation.invoice_number.asc(),
@@ -3680,6 +3681,7 @@ class SeriesReportService:
                 company_id=company_id,
                 date_from=date_from,
                 date_to=date_to,
+                returns_filter="pos",
                 file_format=file_format
             )
         elif rt in ("amazon_mtr", "amazon-mtr", "mtr"):

@@ -50,7 +50,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
             let cdDisplay = '';
             if (gross > 0 && discount > 0) {
               const cdPct = ((discount / gross) * 100).toFixed(2);
-              cdDisplay = `${cdPct} %`;
+              cdDisplay = `${cdPct}%`;
             }
 
             const taxableVal = item.taxable_value !== undefined 
@@ -83,7 +83,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
                 <td className={`${styles.tdCenter} ${styles.tdHSN}`}>{item.hsn_sac || item.hsn || ''}</td>
                 <td className={styles.tdQty}>{qty.toFixed(2)}</td>
                 <td className={styles.tdRate}>{formatNum(rate)}</td>
-                <td className={styles.tdRight}>{cdDisplay}</td>
+                <td className={styles.tdCD}>{cdDisplay}</td>
                 <td className={styles.tdCenter}>{taxLabel}</td>
                 {isInterState ? (
                   <>

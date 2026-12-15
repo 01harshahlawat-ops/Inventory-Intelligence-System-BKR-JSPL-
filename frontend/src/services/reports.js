@@ -118,6 +118,10 @@ export const reportsService = {
     });
     return normalizeResponse(response.data);
   },
+  syncAmazonMtrFromSpapi: async (daysBack = 30) => {
+    const response = await api.post(`/api/reports/amazon-mtr/sync-spapi?days_back=${encodeURIComponent(daysBack)}`);
+    return normalizeResponse(response.data);
+  },
   downloadPurchasesReport: async ({ vendorId, dateFrom, dateTo, format = 'excel' }) => {
     const params = {
       ...(vendorId ? { vendor_id: vendorId } : {}),

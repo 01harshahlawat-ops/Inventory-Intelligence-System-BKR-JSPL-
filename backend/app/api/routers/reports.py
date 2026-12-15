@@ -195,9 +195,13 @@ def export_returns_report(
             content, filename, media_type, row_count = SeriesReportService.generate_amazon_returns_report(
                 db=db, company_id=company_id, date_from=parsed_date_from, date_to=parsed_date_to, file_format=format
             )
-        else:
+        elif return_source == "pos":
             content, filename, media_type, row_count = SeriesReportService.generate_sales_returns_report(
-                db=db, company_id=company_id, date_from=parsed_date_from, date_to=parsed_date_to, file_format=format
+                db=db, company_id=company_id, date_from=parsed_date_from, date_to=parsed_date_to, returns_filter="pos", file_format=format
+            )
+        else:
+            content, filename, media_type, row_count = SeriesReportService.generate_accountant_sales_returns_report(
+                db=db, company_id=company_id, date_from=parsed_date_from, date_to=parsed_date_to, returns_filter="all", file_format=format
             )
         return Response(
             content=content,
@@ -316,6 +320,41 @@ async def upload_amazon_mtr_report(
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Failed to ingest Amazon MTR file: {str(e)}")
+
+
+@router.post("/amazon-mtr/sync-spapi")
+def sync_amazon_mtr_via_spapi(
+    days_back: int = Query(30, ge=1, le=90, description="Number of past days to pull GST MTR (B2C + B2B) from SP-API"),
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    manager_user = Depends(require_manager)
+):
+    """
+    Plan A trigger: pulls GET_GST_MTR_B2C_CUSTOM and GET_GST_MTR_B2B_CUSTOM directly
+    from Amazon SP-API and ingests real GST Invoice & Credit Note numbers into ERP.
+    """
+    from app.services.amazon_client import get_amazon_connection_status
+    from app.services.scheduler_service import daily_amazon_mtr_sync
+
+    conn = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn.get("configured"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"SP-API credentials not configured for {conn.get('company_code')}. Missing: {', '.join(conn.get('missing_fields') or [])}",
+        )
+
+    res = daily_amazon_mtr_sync(db=db, company_id=company_id, days_back=days_back)
+    unauth = [k for k, v in res.items() if isinstance(v, dict) and v.get("unauthorized")]
+    if unauth and len(unauth) == len(res):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Amazon SP-API returned 403 Unauthorized for GST MTR reports. "
+                "Enable Finance & Accounting / Tax Compliance (GST MTR) role in Seller Central -> Develop Apps, "
+                "re-authorize the app, and update LWA_REFRESH_TOKEN on Render."
+            ),
+        )
+    return {"data": res}
 
 
 

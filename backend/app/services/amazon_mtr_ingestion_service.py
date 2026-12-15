@@ -111,7 +111,12 @@ def ingest_amazon_mtr(
         try:
             df = pd.read_excel(io.BytesIO(file_bytes))
         except Exception:
-            df = pd.read_csv(io.BytesIO(file_bytes))
+            try:
+                df = pd.read_csv(io.BytesIO(file_bytes))
+                if len(df.columns) <= 1:
+                    df = pd.read_csv(io.BytesIO(file_bytes), sep="\t")
+            except Exception:
+                df = pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python")
     elif file_path and os.path.exists(file_path):
         if file_path.endswith(".csv"):
             df = pd.read_csv(file_path)
@@ -120,24 +125,46 @@ def ingest_amazon_mtr(
     else:
         raise ValueError("Either file_bytes or a valid file_path must be provided.")
 
+    if df is None or df.empty:
+        return {
+            "success": True,
+            "total_rows_parsed": 0,
+            "records_updated": 0,
+            "records_inserted": 0,
+            "shipments": {"count": 0, "quantity": 0, "gross_amount": 0.0, "tax_amount": 0.0, "net_amount": 0.0},
+            "refunds": {"count": 0, "quantity": 0, "gross_amount": 0.0, "tax_amount": 0.0, "net_amount": 0.0},
+        }
+
+    # Build normalized column lookup so both Seller Central Excel Title Case & SP-API CSV/TSV headers match
+    col_lookup = {}
+    for c in df.columns:
+        norm_c = re.sub(r"[^a-z0-9]+", "", str(c).lstrip("\ufeff").strip().lower())
+        if norm_c and norm_c not in col_lookup:
+            col_lookup[norm_c] = c
+
+    def _get(row_obj, *aliases):
+        for alias in aliases:
+            if alias in row_obj:
+                return row_obj.get(alias)
+            key = re.sub(r"[^a-z0-9]+", "", alias.lower())
+            orig_col = col_lookup.get(key)
+            if orig_col is not None:
+                return row_obj.get(orig_col)
+        return None
+
     conn = psycopg2.connect(DATABASE_URL)
     cur = conn.cursor()
 
-    # Load active warehouses
+    # Load active warehouses scoped per company
     cur.execute("SELECT id, UPPER(code), company_id FROM warehouses WHERE status = 'ACTIVE';")
-    wh_code_to_id = {}
+    wh_by_company = {}
     for wid, wcode, wcomp in cur.fetchall():
         if wcode:
-            wh_code_to_id[wcode] = wid
+            wh_by_company.setdefault(wcomp, {})[wcode] = wid
 
-    if "IN" not in wh_code_to_id:
-        wh_code_to_id["IN"] = 38
-    if "VSHB" not in wh_code_to_id:
-        wh_code_to_id["VSHB"] = 14
-
-    # Preload existing allocations
+    # Preload existing allocations scoped by company_id
     cur.execute("""
-        SELECT id, order_id, sku, amazon_line_item_id, warehouse_id, status
+        SELECT id, company_id, order_id, sku, amazon_line_item_id, warehouse_id, status
         FROM amazon_live_allocations;
     """)
     existing_records = cur.fetchall()
@@ -146,15 +173,15 @@ def ingest_amazon_mtr(
     db_by_line_item_id = {}
 
     for row in existing_records:
-        rec_id, o_id, sku, line_id, wid, stat = row
+        rec_id, rec_comp_id, o_id, sku, line_id, wid, stat = row
         o_clean = (o_id or "").strip()
         s_clean = " ".join((sku or "").strip().upper().split())
         l_clean = (line_id or "").strip()
         stat_clean = (stat or "").strip().upper()
 
         if o_clean and s_clean and stat_clean:
-            if (o_clean, s_clean, stat_clean) not in db_by_order_sku_status:
-                db_by_order_sku_status[(o_clean, s_clean, stat_clean)] = rec_id
+            if (rec_comp_id, o_clean, s_clean, stat_clean) not in db_by_order_sku_status:
+                db_by_order_sku_status[(rec_comp_id, o_clean, s_clean, stat_clean)] = rec_id
         if l_clean:
             db_by_line_item_id[l_clean] = (rec_id, stat_clean)
 
@@ -163,14 +190,14 @@ def ingest_amazon_mtr(
     row_count = 0
 
     for _, row in df.iterrows():
-        order_id = clean_str(row.get("Order Id"))
-        sku = clean_str(row.get("Sku"))
+        order_id = clean_str(_get(row, "Order Id", "order-id", "amazon-order-id"))
+        sku = clean_str(_get(row, "Sku", "sku", "Seller Sku", "merchant-sku"))
         if not order_id or not sku:
             continue
 
         sku_upper = " ".join(sku.upper().split())
 
-        raw_line_id = clean_str(row.get("Shipment Item Id"))
+        raw_line_id = clean_str(_get(row, "Shipment Item Id", "shipment-item-id", "Order Item Id"))
         if raw_line_id and "." in raw_line_id:
             try:
                 raw_line_id = str(int(float(raw_line_id)))
@@ -180,60 +207,68 @@ def ingest_amazon_mtr(
         if not raw_line_id:
             raw_line_id = f"MTR_{order_id}_{sku_upper}"
 
-        tx_type = clean_str(row.get("Transaction Type"))
+        tx_type = clean_str(_get(row, "Transaction Type", "transaction-type"))
         status = map_transaction_status(tx_type)
 
-        if tx_type == "Refund":
+        if tx_type and tx_type.lower() == "refund":
             cnt = ref_counts.get((order_id, raw_line_id), 0) + 1
             ref_counts[(order_id, raw_line_id)] = cnt
             line_item_id = f"{raw_line_id}_REF_{cnt}" if cnt > 1 else f"{raw_line_id}_REF"
-        elif tx_type in ("Cancel", "Cancelled"):
+        elif tx_type and tx_type.lower() in ("cancel", "cancelled", "canceled"):
             line_item_id = f"{raw_line_id}_CANCEL"
-        elif tx_type == "FreeReplacement":
+        elif tx_type and tx_type.lower() == "freereplacement":
             line_item_id = f"{raw_line_id}_REPL"
         else:
             line_item_id = raw_line_id
 
-        inv_num = clean_str(row.get("Invoice Number"))
-        inv_date = clean_dt(row.get("Invoice Date"))
-        ship_date = clean_dt(row.get("Shipment Date"))
-        if tx_type == "Refund":
-            cn_date = clean_dt(row.get("Credit Note Date"))
+        inv_num = clean_str(_get(row, "Invoice Number", "invoice-number"))
+        inv_date = clean_dt(_get(row, "Invoice Date", "invoice-date"))
+        ship_date = clean_dt(_get(row, "Shipment Date", "shipment-date"))
+        if tx_type and tx_type.lower() == "refund":
+            cn_date = clean_dt(_get(row, "Credit Note Date", "credit-note-date"))
             if cn_date:
                 ship_date = cn_date
-        order_date = clean_dt(row.get("Order Date")) or inv_date
+        order_date = clean_dt(_get(row, "Order Date", "order-date")) or inv_date
 
-        seller_gstin = clean_str(row.get("Seller Gstin")) or ""
+        seller_gstin = clean_str(_get(row, "Seller Gstin", "seller-gstin")) or ""
         company_id = 2 if seller_gstin.startswith("04AEFPS") else (target_company_id or 3)
 
-        warehouse_id = deduce_warehouse_id(inv_num, wh_code_to_id, default_wh=14)
+        wh_code_to_id = dict(wh_by_company.get(company_id) or {})
+        if company_id == 3:
+            wh_code_to_id.setdefault("IN", 38)
+            wh_code_to_id.setdefault("VSHB", 14)
+            default_wh_id = 14
+        else:
+            default_wh_id = next(iter(wh_code_to_id.values()), 14)
+        warehouse_id = deduce_warehouse_id(inv_num, wh_code_to_id, default_wh=default_wh_id)
 
-        f_channel = clean_str(row.get("Fulfillment Channel")) or ""
+        f_channel = clean_str(_get(row, "Fulfillment Channel", "fulfillment-channel")) or ""
         is_mfn = (
-            warehouse_id == 38 or
+            (company_id == 3 and warehouse_id == 38) or
             (inv_num and inv_num.startswith("IN-")) or
             f_channel.upper() == "MFN"
         )
         amazon_network = "MFN" if is_mfn else "AFN"
 
-        qty = clean_int(row.get("Quantity"), 1)
-        gross_amt = clean_float(row.get("Tax Exclusive Gross"))
-        tax_amt = clean_float(row.get("Total Tax Amount"))
-        net_amt = clean_float(row.get("Invoice Amount"))
+        qty = clean_int(_get(row, "Quantity", "quantity"), 1)
+        gross_amt = clean_float(_get(row, "Tax Exclusive Gross", "tax-exclusive-gross"))
+        tax_amt = clean_float(_get(row, "Total Tax Amount", "total-tax-amount"))
+        net_amt = clean_float(_get(row, "Invoice Amount", "invoice-amount"))
 
         if net_amt is not None and gross_amt is None:
             gst_pct = 18.0
-            if "gst_rate" in row and pd.notna(row["gst_rate"]):
-                gst_pct = clean_float(row["gst_rate"]) or 18.0
+            gst_val = _get(row, "gst_rate", "Gst Rate")
+            if gst_val is not None and pd.notna(gst_val):
+                gst_pct = clean_float(gst_val) or 18.0
             gross_amt = round(net_amt / (1.0 + (gst_pct / 100.0)), 2)
             tax_amt = round(net_amt - gross_amt, 2)
 
-        buyer_name = clean_str(row.get("Buyer Name"))
-        state_name = clean_str(row.get("Ship To State"))
-        hsn_code = clean_hsn(row.get("Hsn/sac"))
-        cust_gstin = clean_str(row.get("Customer Bill To Gstid")) or clean_str(row.get("Customer Ship To Gstid"))
+        buyer_name = clean_str(_get(row, "Buyer Name", "buyer-name", "Ship To Name"))
+        state_name = clean_str(_get(row, "Ship To State", "ship-to-state", "Customer Ship To State"))
+        hsn_code = clean_hsn(_get(row, "Hsn/sac", "hsn-sac", "Hsn"))
+        cust_gstin = clean_str(_get(row, "Customer Bill To Gstid", "Customer Ship To Gstid", "Buyer Gstin", "customer-bill-to-gstid"))
 
-        item_key = (order_id, line_item_id)
+        item_key = (company_id, order_id, line_item_id)
         unified_records[item_key] = {
             "company_id": company_id,
             "order_id": order_id,
@@ -279,12 +314,12 @@ def ingest_amazon_mtr(
             and db_by_line_item_id[raw_line_id][0] not in matched_db_ids
         ):
             matched_id = db_by_line_item_id[raw_line_id][0]
-        elif (order_id, sku_upper, item_status) in db_by_order_sku_status:
-            cand_id = db_by_order_sku_status[(order_id, sku_upper, item_status)]
+        elif (item["company_id"], order_id, sku_upper, item_status) in db_by_order_sku_status:
+            cand_id = db_by_order_sku_status[(item["company_id"], order_id, sku_upper, item_status)]
             if cand_id not in matched_db_ids:
                 matched_id = cand_id
-        elif item_status == "SHIPPED" and (order_id, sku_upper, "PENDING") in db_by_order_sku_status:
-            cand_id = db_by_order_sku_status[(order_id, sku_upper, "PENDING")]
+        elif item_status == "SHIPPED" and (item["company_id"], order_id, sku_upper, "PENDING") in db_by_order_sku_status:
+            cand_id = db_by_order_sku_status[(item["company_id"], order_id, sku_upper, "PENDING")]
             if cand_id not in matched_db_ids:
                 matched_id = cand_id
 

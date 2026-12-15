@@ -327,11 +327,11 @@ def resequence_sr_returns(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
-    """Re-number all active combined Offline + Halte Website SR returns chronologically by date starting at SR-19."""
+    """Re-number all active combined Offline + Halte Website SR returns chronologically from Oct 1 starting at SR-20."""
     try:
-        count = SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=19)
+        count = SalesReturnService.resequence_sr_series(db, company_id=company_id, start_number=20)
         db.commit()
-        return {"success": True, "resequenced_count": count, "start_number": 19}
+        return {"success": True, "resequenced_count": count, "start_number": 20}
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(e))

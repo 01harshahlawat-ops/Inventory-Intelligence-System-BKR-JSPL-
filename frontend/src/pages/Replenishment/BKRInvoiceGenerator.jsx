@@ -7,6 +7,7 @@ import useCompanyStore from '../../stores/useCompanyStore';
 import styles from './BKRInvoiceGenerator.module.css';
 import { useQuery } from '@tanstack/react-query';
 import { warehouseService } from '../../services/warehouse';
+import { posService } from '../../services/pos';
 import api from '../../services/api';
 
 const BKRInvoiceGenerator = () => {
@@ -19,6 +20,7 @@ const BKRInvoiceGenerator = () => {
   const [generating, setGenerating] = useState(false);
   const [items, setItems] = useState([]);
   const [dummyInvoice, setDummyInvoice] = useState(null);
+  const [billPreview, setBillPreview] = useState(null);
 
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
 
@@ -26,9 +28,21 @@ const BKRInvoiceGenerator = () => {
     queryKey: ['activeWarehouses', currentCompany?.code],
     queryFn: async () => {
       const all = await warehouseService.getWarehouses();
-      return all.filter(w => w.status === 'Active');
+      return all.filter(w => (w.status || '').toUpperCase() === 'ACTIVE');
     }
   });
+
+  useEffect(() => {
+    let active = true;
+    posService.getNextInvoiceNumber('GST', currentCompany?.id || 2)
+      .then(res => {
+        if (active) setBillPreview(res);
+      })
+      .catch(() => {
+        if (active) setBillPreview(null);
+      });
+    return () => { active = false; };
+  }, [currentCompany?.id]);
 
   useEffect(() => {
     if (activeWarehouses.length > 0 && !selectedWarehouseId) {
@@ -71,7 +85,7 @@ const BKRInvoiceGenerator = () => {
     fetchTransfer();
   }, [id, addNotification]);
 
-  const updateDummyInvoice = (currentItems) => {
+  const updateDummyInvoice = (currentItems, nextInvoiceNo = billPreview?.formatted_next_number) => {
     let subtotal = 0;
     let cgst = 0;
     let sgst = 0;
@@ -99,7 +113,7 @@ const BKRInvoiceGenerator = () => {
     });
 
     setDummyInvoice({
-      invoice_number: 'PREVIEW-' + id,
+      invoice_number: nextInvoiceNo || ('PREVIEW-' + id),
       date: new Date().toISOString(),
       invoice_type: 'B2B',
       payment_method: 'TRANSFER',
@@ -133,8 +147,14 @@ const BKRInvoiceGenerator = () => {
       return item;
     });
     setItems(newItems);
-    updateDummyInvoice(newItems);
+    updateDummyInvoice(newItems, billPreview?.formatted_next_number);
   };
+
+  useEffect(() => {
+    if (billPreview?.formatted_next_number) {
+      setDummyInvoice(prev => prev ? { ...prev, invoice_number: billPreview.formatted_next_number } : prev);
+    }
+  }, [billPreview]);
 
   const handleGenerate = async () => {
     const invalidItems = items.filter(item => {
@@ -228,7 +248,24 @@ const BKRInvoiceGenerator = () => {
           <button className={styles.backBtn} onClick={() => navigate(ROUTES.REPLENISHMENT_BKR)}>&larr; Back</button>
           <h1>Generate B2B Invoice for {id}</h1>
         </div>
-        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          {billPreview && (
+            <div style={{
+              padding: '6px 12px',
+              backgroundColor: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              borderRadius: '6px',
+              fontSize: '0.85rem',
+              color: '#334155',
+              display: 'flex',
+              gap: '0.75rem',
+              alignItems: 'center'
+            }}>
+              <span>Prev Bill ({billPreview.company_code || 'BKR'} {billPreview.prefix}): <strong>{billPreview.formatted_last_number || 'None'}</strong></span>
+              <span style={{ color: '#94a3b8' }}>|</span>
+              <span>Next: <strong style={{ color: '#15803d' }}>{billPreview.formatted_next_number}</strong></span>
+            </div>
+          )}
           <select 
             value={selectedWarehouseId} 
             onChange={e => setSelectedWarehouseId(e.target.value)}

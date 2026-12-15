@@ -73,8 +73,12 @@ export const posService = {
     }
   },
 
-  getNextInvoiceNumber: async (prefix) => {
-    const res = await api.get('/api/pos/next-invoice-number', { params: { prefix } });
+  getNextInvoiceNumber: async (prefix, targetCompanyId = null) => {
+    const params = { prefix };
+    if (targetCompanyId) {
+      params.target_company_id = targetCompanyId;
+    }
+    const res = await api.get('/api/pos/next-invoice-number', { params });
     return normalizeResponse(res.data);
   },
 

@@ -141,6 +141,13 @@ def create_transfer(req: CreateTransferRequest, db: Session = Depends(get_db), c
 
         fy = _get_fiscal_year_string(datetime.today().date())
         invoice_pref = (req.invoice_prefix or "GST").strip().upper()
+        prev_preview = DocumentNumberService.get_next_number_preview(
+            db=db,
+            company_id=src_comp,
+            document_type=DocumentTypeEnum.SALE,
+            fiscal_year=fy,
+            prefix_override=invoice_pref
+        )
         invoice_number = DocumentNumberService.generate_number(
             db=db,
             company_id=src_comp,
@@ -266,6 +273,10 @@ def create_transfer(req: CreateTransferRequest, db: Session = Depends(get_db), c
             "transfer_number": transfer.transfer_number,
             "invoice_id": sale.id,
             "invoice_number": sale.invoice_number,
+            "prev_invoice_number": prev_preview.get("formatted_last_number"),
+            "invoice_prefix": invoice_pref,
+            "billing_company_id": src_comp,
+            "billing_company_code": src_company.code if src_company else None,
             "grand_total": sale.grand_total,
             "message": f"Replenishment transfer created and B2B Bill {sale.invoice_number} generated successfully!"
         }

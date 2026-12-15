@@ -216,15 +216,15 @@ def _orchestrate_daily_halte_reconciliation():
     default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
     execute_job_with_logging("Daily HalteDB Reconciliation", run_daily_halte_reconciliation, company_id=default_co_id)
 
-def daily_amazon_mtr_sync(db, company_id: int):
+def daily_amazon_mtr_sync(db, company_id: int, days_back: int = 14):
     from datetime import datetime, timedelta
     from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
     from app.services.amazon_mtr_ingestion_service import ingest_amazon_mtr
     client = get_amazon_client(company_id=company_id, db=db)
     if not isinstance(client, SPAPIAmazonClient):
         return {"skipped": True, "reason": "SP-API client not enabled"}
-    end_dt = datetime.utcnow()
-    start_dt = end_dt - timedelta(days=7)
+    end_dt = datetime.utcnow() - timedelta(minutes=2)
+    start_dt = end_dt - timedelta(days=days_back)
     results = {}
     for rtype in ("GET_GST_MTR_B2C_CUSTOM", "GET_GST_MTR_B2B_CUSTOM"):
         try:
@@ -233,6 +233,9 @@ def daily_amazon_mtr_sync(db, company_id: int):
                 results[rtype] = ingest_amazon_mtr(file_bytes=doc_text.encode("utf-8"), target_company_id=company_id)
             else:
                 results[rtype] = {"empty": True}
+        except PermissionError as pe:
+            logger.warning(f"SP-API MTR permission missing for {rtype}: {pe}")
+            results[rtype] = {"unauthorized": True, "error": str(pe)}
         except Exception as e:
             logger.error(f"SP-API MTR sync failed for {rtype}: {e}")
             results[rtype] = {"error": str(e)}

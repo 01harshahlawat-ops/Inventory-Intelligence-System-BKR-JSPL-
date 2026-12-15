@@ -25,6 +25,14 @@ class BulkExportRequest(BaseModel):
     date_to: Optional[str] = None
     series: Optional[str] = None
 
+class ManualIRNUpdateRequest(BaseModel):
+    irn: Optional[str] = None
+    ack_no: Optional[str] = None
+    ack_date: Optional[str] = None
+    signed_qr: Optional[str] = None
+    eway_bill_number: Optional[str] = None
+    clear_irn: bool = False
+
 class EInvoiceSettingsUpdate(BaseModel):
     einvoice_enabled: bool = False
     einvoice_provider: str = "CLEARTAX"
@@ -338,4 +346,100 @@ async def import_government_response(
         "updated_count": updated_count,
         "message": f"Successfully updated {updated_count} invoice(s) with Government IRN & Signed QR data.",
         "errors": errors if errors else []
+    }
+
+
+def _parse_optional_ack_date(raw_val: Optional[str]) -> Optional[datetime]:
+    if not raw_val or not str(raw_val).strip():
+        return None
+    s = str(raw_val).strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s.replace(" ", "T"))
+    except ValueError:
+        return None
+
+
+@router.put("/manual/{sale_id}")
+def update_manual_irn(
+    sale_id: int,
+    payload: ManualIRNUpdateRequest,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Manually update or clear E-Invoice IRN, Ack No., Ack Date, Signed QR, and E-Way Bill on the portal."""
+    sale = db.query(Sale).filter(Sale.id == sale_id, Sale.company_id == company_id).first()
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale invoice not found for this company")
+    if sale.status == "Cancelled":
+        raise HTTPException(status_code=400, detail="Cannot update IRN for a cancelled invoice")
+
+    if payload.clear_irn:
+        sale.einvoice_irn = None
+        sale.einvoice_ack_no = None
+        sale.einvoice_ack_date = None
+        sale.einvoice_qr_code_data = None
+        sale.einvoice_status = "NOT_GENERATED"
+        sale.einvoice_error_message = None
+        db.commit()
+        return {
+            "success": True,
+            "id": sale.id,
+            "invoice_number": sale.invoice_number or sale.bill_number,
+            "einvoice_status": sale.einvoice_status,
+            "einvoice_irn": None,
+            "message": f"IRN cleared for {sale.invoice_number or sale.bill_number}.",
+        }
+
+    irn_clean = (payload.irn or "").strip()
+    if not irn_clean:
+        raise HTTPException(status_code=400, detail="IRN Number is required")
+
+    sale.einvoice_irn = irn_clean
+    sale.einvoice_status = "GENERATED"
+    sale.einvoice_error_message = None
+
+    if payload.ack_no is not None:
+        ack_clean = payload.ack_no.strip()
+        sale.einvoice_ack_no = ack_clean or None
+
+    if payload.ack_date is not None:
+        if payload.ack_date.strip():
+            parsed_dt = _parse_optional_ack_date(payload.ack_date)
+            if not parsed_dt:
+                raise HTTPException(status_code=400, detail="Invalid Ack Date format. Use YYYY-MM-DD or DD/MM/YYYY.")
+            sale.einvoice_ack_date = parsed_dt
+        else:
+            sale.einvoice_ack_date = None
+    elif not sale.einvoice_ack_date:
+        sale.einvoice_ack_date = datetime.utcnow()
+
+    if payload.signed_qr is not None:
+        qr_clean = payload.signed_qr.strip()
+        if qr_clean:
+            sale.einvoice_qr_code_data = qr_clean
+
+    if payload.eway_bill_number is not None:
+        ewb_clean = payload.eway_bill_number.strip()
+        sale.eway_bill_number = ewb_clean or None
+        if ewb_clean and not sale.eway_bill_date:
+            sale.eway_bill_date = sale.einvoice_ack_date or datetime.utcnow()
+
+    db.commit()
+    db.refresh(sale)
+    return {
+        "success": True,
+        "id": sale.id,
+        "invoice_number": sale.invoice_number or sale.bill_number,
+        "einvoice_status": sale.einvoice_status,
+        "einvoice_irn": sale.einvoice_irn,
+        "einvoice_ack_no": sale.einvoice_ack_no,
+        "einvoice_ack_date": sale.einvoice_ack_date,
+        "eway_bill_number": sale.eway_bill_number,
+        "message": f"IRN updated successfully for {sale.invoice_number or sale.bill_number}.",
     }

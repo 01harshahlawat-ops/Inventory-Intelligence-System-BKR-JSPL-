@@ -378,30 +378,124 @@ class SPAPIAmazonClient(AmazonClient):
         marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
         reports_api = self.Reports(credentials=self.credentials, marketplace=marketplace)
 
-        end_dt = end_date or datetime.utcnow()
+        safe_end = datetime.utcnow() - timedelta(minutes=2)
+        end_dt = min(end_date, safe_end) if end_date else safe_end
+        if start_date >= end_dt:
+            start_date = end_dt - timedelta(days=1)
+
+        # Reuse an existing DONE MTR report covering [start_date, end_dt] generated in last 3 hours
+        try:
+            existing = reports_api.get_reports(
+                reportTypes=[report_type],
+                processingStatuses=["DONE"],
+                pageSize=5,
+            )
+            now_utc = datetime.utcnow()
+            for r in (existing.payload or {}).get("reports", []):
+                doc_id = r.get("reportDocumentId")
+                ct_str = r.get("createdTime")
+                ds_str = r.get("dataStartTime")
+                if not (doc_id and ct_str and ds_str):
+                    continue
+                ct_dt = datetime.fromisoformat(ct_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                ds_dt = datetime.fromisoformat(ds_str.replace("Z", "+00:00")).replace(tzinfo=None)
+                if (now_utc - ct_dt) <= timedelta(hours=3) and ds_dt <= start_date + timedelta(hours=6):
+                    doc_res = reports_api.get_report_document(doc_id, download=True)
+                    txt = (doc_res.payload or {}).get("document", "")
+                    if txt and txt.strip():
+                        return txt
+        except Exception as reuse_err:
+            err_str = str(reuse_err)
+            if "Unauthorized" in err_str or "forbidden" in err_str.lower() or "403" in err_str:
+                raise PermissionError(
+                    f"Amazon SP-API denied access to {report_type} (403 Unauthorized). "
+                    "Enable the Tax Compliance / Finance & Accounting / Tax Invoicing role in Seller Central and re-authorize LWA_REFRESH_TOKEN."
+                ) from reuse_err
+            logger.warning(f"Could not reuse existing {report_type}: {reuse_err}")
+
         logger.info(f"Requesting Amazon MTR Report ({report_type}) from {start_date} to {end_dt}...")
-        create_res = reports_api.create_report(
-            reportType=report_type,
-            dataStartTime=start_date.isoformat(),
-            dataEndTime=end_dt.isoformat(),
-        )
+        try:
+            create_res = reports_api.create_report(
+                reportType=report_type,
+                dataStartTime=start_date.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                dataEndTime=end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+        except Exception as cr_err:
+            err_str = str(cr_err)
+            if "Unauthorized" in err_str or "forbidden" in err_str.lower() or "403" in err_str:
+                raise PermissionError(
+                    f"Amazon SP-API denied access to {report_type} (403 Unauthorized). "
+                    "Enable the Tax Compliance / Finance & Accounting / Tax Invoicing role in Seller Central and re-authorize LWA_REFRESH_TOKEN."
+                ) from cr_err
+            raise
+
         report_id = (create_res.payload or {}).get("reportId")
         if not report_id:
             raise RuntimeError(f"Failed to create MTR report {report_type}: {create_res}")
 
-        for attempt in range(40):
+        for _ in range(40):
             time.sleep(10)
             rep_res = reports_api.get_report(report_id)
             payload = rep_res.payload or {}
             status = payload.get("processingStatus")
             if status == "DONE":
                 doc_id = payload.get("reportDocumentId")
+                if not doc_id:
+                    return ""
                 doc_res = reports_api.get_report_document(doc_id, download=True)
                 return (doc_res.payload or {}).get("document", "")
+            if status == "DONE_NO_DATA":
+                return ""
             if status in ("CANCELLED", "FATAL"):
                 raise RuntimeError(f"MTR report {report_type} failed with status: {status}")
 
         raise TimeoutError(f"Timed out waiting for Amazon MTR report {report_type}.")
+
+    def check_spapi_permissions(self) -> Dict[str, Any]:
+        """
+        Lightweight diagnostic checking which SP-API scopes/reports are authorized on current credentials.
+        """
+        from sp_api.base import Marketplaces
+        marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
+        results: Dict[str, Any] = {}
+
+        if self.Orders:
+            try:
+                oapi = self.Orders(credentials=self.credentials, marketplace=marketplace)
+                oapi.get_orders(LastUpdatedAfter=(datetime.utcnow() - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+                results["orders_api"] = {"authorized": True}
+            except Exception as e:
+                results["orders_api"] = {"authorized": False, "error": str(e)}
+
+        if self.Finances:
+            try:
+                fapi = self.Finances(credentials=self.credentials, marketplace=marketplace)
+                fapi.list_financial_events(
+                    PostedAfter=(datetime.utcnow() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    PostedBefore=(datetime.utcnow() - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    MaxResultsPerPage=1,
+                )
+                results["finances_api"] = {"authorized": True}
+            except Exception as e:
+                results["finances_api"] = {"authorized": False, "error": str(e)}
+
+        if self.Reports:
+            rapi = self.Reports(credentials=self.credentials, marketplace=marketplace)
+            for key, rtype in [
+                ("fulfilled_shipments", "GET_AMAZON_FULFILLED_SHIPMENTS_DATA_GENERAL"),
+                ("fba_returns", "GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA"),
+                ("mfn_returns", "GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE"),
+                ("ledger_summary", "GET_LEDGER_SUMMARY_VIEW_DATA"),
+                ("gst_mtr_b2c", "GET_GST_MTR_B2C_CUSTOM"),
+                ("gst_mtr_b2b", "GET_GST_MTR_B2B_CUSTOM"),
+            ]:
+                try:
+                    rapi.get_reports(reportTypes=[rtype], pageSize=1)
+                    results[key] = {"authorized": True, "report_type": rtype}
+                except Exception as e:
+                    results[key] = {"authorized": False, "report_type": rtype, "error": str(e)}
+
+        return results
 
     def fetch_ledger_summary_report(self, target_date, max_wait_seconds: int = 35) -> str:
         """

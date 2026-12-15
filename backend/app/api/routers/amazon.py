@@ -405,3 +405,40 @@ def get_fc_inventory_summary(
         })
 
     return summary
+
+
+@router.get("/spapi-permissions")
+def check_amazon_spapi_permissions(
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """
+    Plan A readiness check: inspects company-scoped SP-API env config and probes
+    whether GST MTR, Orders, Finances, Fulfilled Shipments, Returns, and Ledger are authorized.
+    """
+    conn = get_amazon_connection_status(company_id=company_id, db=db)
+    if not conn.get("configured"):
+        return {
+            "connection": conn,
+            "permissions": {},
+            "mtr_ready": False,
+            "message": f"Missing SP-API credentials for {conn.get('company_code')}: {', '.join(conn.get('missing_fields') or [])}",
+        }
+
+    client = get_amazon_client(company_id=company_id, db=db)
+    if not hasattr(client, "check_spapi_permissions"):
+        return {
+            "connection": conn,
+            "permissions": {},
+            "mtr_ready": False,
+            "message": "SP-API client not initialized",
+        }
+
+    perms = client.check_spapi_permissions()
+    mtr_ready = bool(perms.get("gst_mtr_b2c", {}).get("authorized")) and bool(perms.get("gst_mtr_b2b", {}).get("authorized"))
+    return {
+        "connection": conn,
+        "permissions": perms,
+        "mtr_ready": mtr_ready,
+    }

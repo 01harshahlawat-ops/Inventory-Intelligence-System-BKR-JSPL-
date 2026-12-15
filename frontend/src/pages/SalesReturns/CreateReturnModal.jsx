@@ -313,7 +313,7 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           <div>
             <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700 }}>Register Sales Return</h3>
             <span style={{ fontSize: '12px', color: '#6b7280' }}>
-              Series: <strong>{returnType === 'AMAZON' ? 'GGSR (Amazon Return)' : (returnType === 'WEBSITE' ? 'SR (Halte.in Website Return - Combined SR-19+)' : 'SR (Offline Return - Combined SR-19+)')}</strong>
+              Series: <strong>{returnType === 'AMAZON' ? 'GGSR (Amazon Return)' : (returnType === 'WEBSITE' ? 'SR (Halte.in Website Return - Combined SR-20+)' : 'SR (Offline Return - Combined SR-20+)')}</strong>
             </span>
           </div>
           <button onClick={onClose} style={{ background: 'none', border: 'none', fontSize: '1.5rem', cursor: 'pointer' }}>&times;</button>
@@ -333,7 +333,7 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
                 type="text"
                 value={customReturnNumber}
                 onChange={(e) => setCustomReturnNumber(e.target.value)}
-                placeholder={nextNumber || (returnType === 'AMAZON' ? 'GGSR-261' : 'SR-19')}
+                placeholder={nextNumber || (returnType === 'AMAZON' ? 'GGSR-261' : 'SR-20')}
                 style={{
                   padding: '5px 10px', borderRadius: '4px', border: '1px solid #93c5fd',
                   fontSize: '15px', fontWeight: 700, color: '#1e3a8a', width: '165px', background: '#fff'

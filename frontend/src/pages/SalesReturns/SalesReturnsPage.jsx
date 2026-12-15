@@ -151,7 +151,7 @@ export default function SalesReturnsPage() {
         <div>
           <h2 style={{ margin: 0 }}>Sales Returns</h2>
           <span style={{ fontSize: '12px', color: '#64748b' }}>
-            Combined Offline Returns + Halte.in Website Returns (SR Series starting SR-19 chronologically by date) &amp; Amazon Returns (GGSR)
+            Combined Offline Returns + Halte.in Website Returns (SR Series starting SR-20 chronologically by date from Oct 1) &amp; Amazon Returns (GGSR)
           </span>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -164,7 +164,7 @@ export default function SalesReturnsPage() {
               padding: '8px 14px', borderRadius: '6px', border: '1px solid #cbd5e1',
               background: '#fff', color: '#334155', fontWeight: 600, fontSize: '13px', cursor: 'pointer'
             }}
-            title="Sort and re-number combined Offline + Website returns chronologically starting SR-19"
+            title="Sort and re-number combined Offline + Website returns chronologically from Oct 1 starting SR-20"
           >
             <FiRefreshCw /> {resequencing ? 'Sorting SR...' : 'Sort SR by Date'}
           </button>
@@ -342,7 +342,7 @@ export default function SalesReturnsPage() {
                   type="text"
                   value={confirmReturnNumber}
                   onChange={(e) => setConfirmReturnNumber(e.target.value)}
-                  placeholder={confirmSuggestedNumber || 'SR-19'}
+                  placeholder={confirmSuggestedNumber || 'SR-20'}
                   required
                   style={{ width: '100%', padding: '9px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '15px', fontWeight: 700 }}
                 />

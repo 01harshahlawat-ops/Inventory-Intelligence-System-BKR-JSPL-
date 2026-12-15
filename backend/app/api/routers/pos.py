@@ -920,7 +920,8 @@ def get_sales_history(
             (Sale.bill_number.ilike(search_term)) |
             (Sale.customer_name.ilike(search_term)) |
             (Sale.customer_mobile.ilike(search_term)) |
-            (Sale.invoice_number.ilike(search_term))
+            (Sale.invoice_number.ilike(search_term)) |
+            (Sale.einvoice_irn.ilike(search_term))
         )
         
     if status:
@@ -1054,6 +1055,8 @@ def get_sales_history(
             "einvoice_irn": s.einvoice_irn,
             "einvoice_ack_no": s.einvoice_ack_no,
             "einvoice_ack_date": s.einvoice_ack_date,
+            "einvoice_qr_code_data": s.einvoice_qr_code_data,
+            "eway_bill_number": s.eway_bill_number,
             "einvoice_error_message": s.einvoice_error_message
         })
     
@@ -1293,6 +1296,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
             "ack_no": sale.einvoice_ack_no,
             "ack_date": sale.einvoice_ack_date.isoformat() if sale.einvoice_ack_date else None,
             "qr_code_data": sale.einvoice_qr_code_data,
+            "eway_bill_number": sale.eway_bill_number,
             "error_message": sale.einvoice_error_message,
             "canceled_at": sale.einvoice_canceled_at.isoformat() if sale.einvoice_canceled_at else None,
             "cancel_reason": sale.einvoice_cancel_reason,
@@ -1302,6 +1306,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
         "einvoice_ack_no": sale.einvoice_ack_no,
         "einvoice_ack_date": sale.einvoice_ack_date.isoformat() if sale.einvoice_ack_date else None,
         "einvoice_qr_code_data": sale.einvoice_qr_code_data,
+        "eway_bill_number": sale.eway_bill_number,
         "einvoice_status": sale.einvoice_status or ("GENERATED" if sale.einvoice_irn else "NOT_GENERATED"),
         "items": dto_items,
         "related_returns": returns_summary
@@ -1344,6 +1349,7 @@ def get_invoice_by_number(invoice_number: str, company_id: int = Depends(get_cur
 @router.get("/next-invoice-number")
 def get_next_invoice_number(
     prefix: str = "GST",
+    target_company_id: Optional[int] = None,
     company_id: int = Depends(get_current_company_id),
     db: Session = Depends(get_db)
 ):
@@ -1351,11 +1357,22 @@ def get_next_invoice_number(
     from app.services.invoice_number_service import _get_fiscal_year_string
     from app.models.schema import DocumentTypeEnum
     from datetime import datetime
+    import os
+
+    effective_company_id = company_id
+    if target_company_id is not None and target_company_id != company_id:
+        cross_enabled = os.getenv("CROSS_COMPANY_TRANSFERS", "true").lower() == "true"
+        if not cross_enabled:
+            raise HTTPException(status_code=403, detail="Cross-company sequence lookup is disabled")
+        target_company = db.query(Company).filter(Company.id == target_company_id).first()
+        if not target_company:
+            raise HTTPException(status_code=404, detail="Target company not found")
+        effective_company_id = target_company_id
 
     fy = _get_fiscal_year_string(datetime.today().date())
     result = DocumentNumberService.get_next_number_preview(
         db=db,
-        company_id=company_id,
+        company_id=effective_company_id,
         document_type=DocumentTypeEnum.SALE,
         fiscal_year=fy,
         prefix_override=prefix

@@ -9,15 +9,18 @@ from app.models.schema import Warehouse, InventoryMovement
 class SalesReturnService:
 
     @staticmethod
-    def resequence_sr_series(db: Session, company_id: int, start_number: int = 19) -> int:
+    def resequence_sr_series(db: Session, company_id: int, start_number: int = 20) -> int:
         """
-        Combine all confirmed (Completed) SR-series returns (Offline + Halte Website returns,
-        excluding closed historical Oct SR-001) and assign sequential SR-19, SR-20, SR-21...
+        Combine all confirmed (Completed) SR-series returns from October 1, 2026 onwards
+        (Offline + Halte Website returns) and assign sequential SR-20, SR-21, SR-22...
         numbers chronologically by return_date. Drafts keep temporary DRAFT-* placeholders until confirmed.
         """
         from sqlalchemy import func
+        from datetime import datetime as dt
         from app.models.schema import DocumentSequence, DocumentTypeEnum
+        from app.services.invoice_number_service import _get_fiscal_year_string
 
+        oct_start = dt(2026, 10, 1)
         sr_returns = (
             db.query(SalesReturn)
             .filter(
@@ -25,7 +28,7 @@ class SalesReturnService:
                 SalesReturn.status == "Completed",
                 ~SalesReturn.return_type.ilike("%AMAZON%"),
                 ~SalesReturn.return_type.ilike("%GGSR%"),
-                SalesReturn.return_number != "SR-001",
+                func.coalesce(SalesReturn.return_date, SalesReturn.created_at) >= oct_start,
             )
             .order_by(func.coalesce(SalesReturn.return_date, SalesReturn.created_at).asc(), SalesReturn.id.asc())
             .all()
@@ -47,7 +50,7 @@ class SalesReturnService:
                 ret.return_number = f"TMP-SR-{ret.id}-{uuid.uuid4().hex[:6]}"
             db.flush()
 
-            # Pass 2: Assign final chronological SR-19, SR-20... numbers and sync movement refs
+            # Pass 2: Assign final chronological SR-20, SR-21... numbers and sync movement refs
             for ret, old_no, target_no in updates:
                 ret.return_number = target_no
                 if old_no:
@@ -68,8 +71,17 @@ class SalesReturnService:
             )
             .all()
         )
-        for s in seqs:
-            s.last_number = max_assigned
+        if seqs:
+            for s in seqs:
+                s.last_number = max_assigned
+        else:
+            db.add(DocumentSequence(
+                company_id=company_id,
+                document_type=DocumentTypeEnum.RETURN,
+                fiscal_year=_get_fiscal_year_string(dt.today().date()),
+                prefix="SR",
+                last_number=max_assigned,
+            ))
         db.flush()
         return len(sr_returns)
 
@@ -79,7 +91,7 @@ class SalesReturnService:
         from datetime import datetime as dt
         return_type = (return_data.get("return_type") or "OFFLINE").strip().upper()
         is_offline_or_website = "AMAZON" not in return_type and "GGSR" not in return_type
-        # Drafts do NOT consume official SR-19+ or GGSR-261+ numbers; numbers are generated on confirmation.
+        # Drafts do NOT consume official SR-20+ or GGSR-261+ numbers; numbers are generated on confirmation.
         prefix_tag = "SR" if is_offline_or_website else "GGSR"
         return_number = f"DRAFT-{prefix_tag}-{dt.utcnow().strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
 
@@ -262,7 +274,7 @@ class SalesReturnService:
                     target_warehouse_id = w.id
                     break
 
-        # Always generate the permanent return number on confirmation (SR-19+ or GGSR-261+)
+        # Always generate the permanent return number on confirmation (SR-20+ or GGSR-261+)
         from app.services.document_number_service import DocumentNumberService
         from app.models.schema import DocumentTypeEnum
         from app.services.invoice_number_service import _get_fiscal_year_string

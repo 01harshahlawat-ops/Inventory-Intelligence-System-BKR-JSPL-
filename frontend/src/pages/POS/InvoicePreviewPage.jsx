@@ -19,6 +19,7 @@ import { handleApiError } from '../../utils/errorHandler';
 import InvoiceRenderer from '../../components/invoice/InvoiceRenderer';
 import { downloadInvoicePdf } from '../../services/invoicePdfService';
 import { formatDate } from '../../utils/dateUtils';
+import ManualIRNModal from '../../components/einvoice/ManualIRNModal';
 import styles from './InvoicePreviewPage.module.css';
 
 export default function InvoicePreviewPage() {
@@ -102,6 +103,7 @@ export default function InvoicePreviewPage() {
   };
 
   const [generatingIrn, setGeneratingIrn] = useState(false);
+  const [showManualIrnModal, setShowManualIrnModal] = useState(false);
 
   const handleGenerateEInvoice = async () => {
     if (!invoice?.id) return;
@@ -313,6 +315,16 @@ export default function InvoicePreviewPage() {
                   >
                     <FiRefreshCw className={generatingIrn ? styles.spin : ''} />
                     {generatingIrn ? 'Generating...' : (einvoiceStatus === 'FAILED' ? 'Retry IRN' : 'Gen IRN')}
+                  </button>
+                )}
+                {invoice.status !== 'Cancelled' && (
+                  <button
+                    className={styles.actionButton}
+                    onClick={() => setShowManualIrnModal(true)}
+                    title="Manually enter or edit Government IRN Number on portal"
+                    style={{ marginLeft: '6px' }}
+                  >
+                    <FiEdit /> {invoice.einvoice_irn || invoice.einvoice?.irn ? 'Edit IRN' : 'Update IRN'}
                   </button>
                 )}
                 <button 
@@ -551,6 +563,17 @@ export default function InvoicePreviewPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {showManualIrnModal && (
+        <ManualIRNModal
+          sale={invoice}
+          onClose={() => setShowManualIrnModal(false)}
+          onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ['sale', saleId] });
+            await queryClient.invalidateQueries({ queryKey: ['sales'] });
+          }}
+        />
       )}
     </div>
   );

@@ -40,6 +40,7 @@ class FCDispatchBatchRequest(BaseModel):
     edited_invoice_number: Optional[str] = None
     edited_invoice_date: Optional[str] = None
     edited_notes: Optional[str] = None
+    payment_method: Optional[str] = None
 
 class FCDispatchService:
     @staticmethod
@@ -366,7 +367,7 @@ class FCDispatchService:
                     customer_state_code=hub.state_code,
                     invoice_type="B2B",
                     invoice_prefix=company_code,
-                    payment_method="CASH", # Default
+                    payment_method=(request.payment_method or "Credit").strip() if request.payment_method else "Credit",
                     total_taxable_amount=taxable_total,
                     total_tax=tax_total,
                     grand_total=taxable_total + tax_total,
