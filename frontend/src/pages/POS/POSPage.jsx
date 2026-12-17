@@ -457,6 +457,7 @@ const POSPage = ({ serviceMode = false }) => {
       item.gst_needs_confirmation = false;
     }
     if (field === 'hsn_sac') item.hsn_sac = value;
+    if (field === 'product_name') item.product_name = value;
 
     const qty = Number(item.quantity) || 0;
     const price = Number(item.selling_price) || 0;
@@ -1360,7 +1361,13 @@ const POSPage = ({ serviceMode = false }) => {
                               <span className={styles.serviceBadge}>SERVICE</span>
                             )}
                           </div>
-                          <div className={styles.productTitle}>{item.product_name || item.name}</div>
+                          <textarea
+                            rows={2}
+                            value={item.product_name ?? item.name ?? ''}
+                            placeholder="Full product name shown on bill"
+                            onChange={(e) => updateCartItem(index, 'product_name', e.target.value)}
+                            className={`${styles.tableInput} ${styles.productNameInput}`}
+                          />
                         </td>
                         <td>
                           <input
