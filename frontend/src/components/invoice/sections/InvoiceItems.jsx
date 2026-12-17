@@ -17,7 +17,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
         <thead>
           <tr>
             <th className={styles.thSN}>SN</th>
-            <th className={styles.thItemName}>ITEM NAME</th>
+            <th className={isInterState ? styles.thItemNameInter : styles.thItemName}>ITEM NAME</th>
             <th className={styles.thPackGrade}>PACK/GRADE</th>
             <th className={styles.thHSN}>HSN</th>
             <th className={styles.thQty}>QTY.</th>

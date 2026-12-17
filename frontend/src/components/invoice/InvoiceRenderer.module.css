@@ -328,18 +328,19 @@
 
 /* Exact Column Percentages summing to 100% in Portrait */
 .thSN { width: 3.5%; text-align: center; }
-.thItemName { width: 21%; text-align: left; }
-.thPackGrade { width: 6%; text-align: left; }
-.thHSN { width: 8.5%; text-align: center; }
-.thQty { width: 5%; text-align: right; }
+.thItemName { width: 21.5%; text-align: left; }
+.thItemNameInter { width: 25.5%; text-align: left; }
+.thPackGrade { width: 5.5%; text-align: left; }
+.thHSN { width: 8%; text-align: center; }
+.thQty { width: 8%; text-align: right; }
 .thRate { width: 8.5%; text-align: right; }
-.thCD { width: 6.5%; text-align: right; overflow: visible !important; text-overflow: clip !important; }
+.thCD { width: 6%; text-align: right; overflow: visible !important; text-overflow: clip !important; }
 .thTax { width: 8%; text-align: center; }
-.thGstRate { width: 5%; text-align: right; }
-.thGstAmt { width: 6.5%; text-align: right; }
-.thIgstRate { width: 8%; text-align: right; }
-.thIgstAmt { width: 15%; text-align: right; }
-.thAmount { width: 10%; text-align: right; }
+.thGstRate { width: 4.5%; text-align: right; }
+.thGstAmt { width: 5.75%; text-align: right; }
+.thIgstRate { width: 6%; text-align: right; }
+.thIgstAmt { width: 10.5%; text-align: right; }
+.thAmount { width: 10.5%; text-align: right; }
 
 .tdCenter { text-align: center; }
 .tdLeft {
@@ -377,6 +378,9 @@
   font-size: 12.5px !important; 
   font-weight: 700 !important; 
   color: #000000 !important; 
+  white-space: nowrap !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
 }
 .tdHSN {
   text-align: center;
