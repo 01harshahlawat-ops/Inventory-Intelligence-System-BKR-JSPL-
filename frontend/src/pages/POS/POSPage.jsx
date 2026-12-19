@@ -1337,7 +1337,7 @@ const POSPage = ({ serviceMode = false }) => {
                   <tr>
                     <th style={{ minWidth: '150px' }}>Product Details</th>
                     <th style={{ width: '95px', textAlign: 'center' }}>HSN</th>
-                    <th style={{ width: '45px', textAlign: 'center' }}>Qty</th>
+                    <th style={{ width: '64px', textAlign: 'center' }}>Qty</th>
                     <th style={{ width: '35px', textAlign: 'center' }}>Unit</th>
                     <th style={{ width: '100px', textAlign: 'right' }}>Rate (₹)</th>
                     <th style={{ width: '74px', textAlign: 'right' }}>Disc %</th>
