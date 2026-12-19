@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { Outlet } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
+import useCompanyStore from '../../stores/useCompanyStore';
 import styles from './MainLayout.module.css';
 
 const PageLoader = () => (
@@ -29,6 +30,7 @@ const PageLoader = () => (
 );
 
 const MainLayout = () => {
+  const companyId = useCompanyStore((state) => state.companyId);
   return (
     <div className={styles.layout}>
       <Sidebar />
@@ -37,7 +39,7 @@ const MainLayout = () => {
         <main className={styles.main}>
           <div className={styles.pageContent}>
             <Suspense fallback={<PageLoader />}>
-              <Outlet />
+              <Outlet key={companyId} />
             </Suspense>
           </div>
         </main>

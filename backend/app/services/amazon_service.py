@@ -153,6 +153,7 @@ class AmazonService:
         db.add(sync_log)
         db.commit()
         db.refresh(sync_log)
+        sync_log_id = sync_log.id
 
         # 2. Pre-fetch existing order IDs & pending/unshipped orders needing item refresh
         existing_order_tuples = db.query(AmazonLiveAllocation.order_id).filter(
@@ -204,11 +205,19 @@ class AmazonService:
 
         afn_warehouse_id = afn_wh.id if afn_wh else mfn_warehouse_id
 
-        # Cache products for fast in-memory lookup
+        # Cache products and warehouse codes for fast in-memory lookup
+        wh_codes = {
+            wid: wcode.upper()
+            for wid, wcode in db.query(Warehouse.id, Warehouse.code).filter(Warehouse.company_id == company_id).all()
+            if wcode
+        }
         products = db.query(Product.sku, Product.name, Product.default_gst_rate).filter(Product.company_id == company_id).all()
         known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
         name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
         gst_by_sku = {p.sku.strip().upper(): float(p.default_gst_rate) for p in products if p.sku and p.default_gst_rate is not None}
+
+        # End setup read transaction so DB connection is not held idle during slow SP-API HTTP pagination
+        db.commit()
 
         # Status Map
         status_map = {
@@ -228,6 +237,30 @@ class AmazonService:
         }
 
         def process_page(orders_page: List[Dict[str, Any]]):
+            # Trigger pool_pre_ping at start of page batch after long SP-API HTTP waits
+            try:
+                db.query(AmazonSyncLog.id).filter(AmazonSyncLog.id == sync_log_id).first()
+            except Exception:
+                db.rollback()
+                db.query(AmazonSyncLog.id).filter(AmazonSyncLog.id == sync_log_id).first()
+
+            page_order_ids = [o.get("order_id") for o in orders_page if o.get("order_id")]
+            page_allocs = (
+                db.query(AmazonLiveAllocation)
+                .filter(
+                    AmazonLiveAllocation.company_id == company_id,
+                    AmazonLiveAllocation.order_id.in_(page_order_ids),
+                )
+                .all()
+                if page_order_ids else []
+            )
+            allocs_by_oid: Dict[str, List[AmazonLiveAllocation]] = {}
+            inv_by_oid: Dict[str, str] = {}
+            for pa in page_allocs:
+                allocs_by_oid.setdefault(pa.order_id, []).append(pa)
+                if pa.invoice_number and str(pa.invoice_number).strip() and pa.order_id not in inv_by_oid:
+                    inv_by_oid[pa.order_id] = str(pa.invoice_number).strip()
+
             for order in orders_page:
                 order_id = order.get("order_id")
                 amazon_status = order.get("status")
@@ -266,20 +299,12 @@ class AmazonService:
                 network = AmazonNetworkType.MFN if channel == "MFN" else AmazonNetworkType.AFN
                 target_warehouse_id = mfn_warehouse_id if network == AmazonNetworkType.MFN else afn_warehouse_id
 
-                wh_code = "IN" if network == AmazonNetworkType.MFN else "AMZ"
-                if target_warehouse_id:
-                    wh_obj = db.query(Warehouse.code).filter(Warehouse.id == target_warehouse_id).first()
-                    if wh_obj and wh_obj[0]:
-                        wh_code = wh_obj[0].upper()
+                wh_code = wh_codes.get(target_warehouse_id) or ("IN" if network == AmazonNetworkType.MFN else "AMZ")
                 # Resolve authoritative Amazon invoice number if provided; never synthesize fake sequential IN-xxx numbers
-                existing_inv = db.query(AmazonLiveAllocation.invoice_number).filter(
-                    AmazonLiveAllocation.order_id == order_id,
-                    AmazonLiveAllocation.invoice_number.isnot(None),
-                    AmazonLiveAllocation.invoice_number != ""
-                ).first()
+                existing_inv_no = inv_by_oid.get(order_id)
 
-                if existing_inv and existing_inv[0]:
-                    invoice_number = existing_inv[0]
+                if existing_inv_no:
+                    invoice_number = existing_inv_no
                 elif raw_inv_no:
                     invoice_number = str(raw_inv_no).strip()
                 else:
@@ -287,10 +312,7 @@ class AmazonService:
 
                 # If this order was already known and had no items fetched
                 if order.get("is_known_order") and not order.get("items"):
-                    existing_allocations = db.query(AmazonLiveAllocation).filter(
-                        AmazonLiveAllocation.order_id == order_id,
-                        AmazonLiveAllocation.company_id == company_id
-                    ).all()
+                    existing_allocations = allocs_by_oid.get(order_id, [])
 
                     status_changed = False
                     for alloc in existing_allocations:
@@ -471,11 +493,13 @@ class AmazonService:
                         logger.error(f"Failed processing item {sku} on order {order_id}: {item_err}")
                         counters["failed"] += 1
 
-            # Commit after each page with live telemetry
-            sync_log.orders_processed = counters["processed"]
-            sync_log.skipped_duplicates = counters["skipped"]
-            sync_log.failed_items = counters["failed"]
-            sync_log.unknown_skus = json.dumps(list(counters["unknown_skus"]))
+            # Commit after each page with live telemetry, then release idle transaction before next SP-API page
+            log_row = db.query(AmazonSyncLog).filter(AmazonSyncLog.id == sync_log_id).first()
+            if log_row:
+                log_row.orders_processed = counters["processed"]
+                log_row.skipped_duplicates = counters["skipped"]
+                log_row.failed_items = counters["failed"]
+                log_row.unknown_skus = json.dumps(list(counters["unknown_skus"]))
             db.commit()
 
         try:
@@ -490,22 +514,21 @@ class AmazonService:
             end_time = datetime.utcnow()
             duration = (end_time - start_time).total_seconds()
 
-            sync_log.status = "SUCCESS"
-            sync_log.sync_end_time = end_time
-            sync_log.orders_processed = counters["processed"]
-            sync_log.skipped_duplicates = counters["skipped"]
-            sync_log.failed_items = counters["failed"]
-            # High-watermark advancement:
-            # Watermark tracks the furthest time horizon successfully synchronized.
-            # A watermark must NEVER regress backwards into the past.
             prior_watermark = watermark or latest_alloc_date or since
             if max_pages:
                 candidate_wm = counters.get("max_purchase_date") or counters.get("max_order_date") or prior_watermark
             else:
                 candidate_wm = max(counters.get("max_purchase_date") or start_time, start_time)
-
             watermark_ts = max(prior_watermark, candidate_wm)
-            sync_log.api_response_status = f"watermark:{watermark_ts.isoformat()}"
+
+            log_row = db.query(AmazonSyncLog).filter(AmazonSyncLog.id == sync_log_id).first()
+            if log_row:
+                log_row.status = "SUCCESS"
+                log_row.sync_end_time = end_time
+                log_row.orders_processed = counters["processed"]
+                log_row.skipped_duplicates = counters["skipped"]
+                log_row.failed_items = counters["failed"]
+                log_row.api_response_status = f"watermark:{watermark_ts.isoformat()}"
             db.commit()
 
             return {
@@ -519,10 +542,16 @@ class AmazonService:
             }
         except Exception as sync_err:
             logger.error(f"Amazon sync failed: {sync_err}", exc_info=True)
-            sync_log.status = "FAILED"
-            sync_log.sync_end_time = datetime.utcnow()
-            sync_log.errors = str(sync_err)
-            db.commit()
+            try:
+                db.rollback()
+                log_row = db.query(AmazonSyncLog).filter(AmazonSyncLog.id == sync_log_id).first()
+                if log_row:
+                    log_row.status = "FAILED"
+                    log_row.sync_end_time = datetime.utcnow()
+                    log_row.errors = str(sync_err)
+                    db.commit()
+            except Exception as log_err:
+                logger.error(f"Failed recording FAILED sync_log state: {log_err}")
             raise sync_err
 
     @staticmethod

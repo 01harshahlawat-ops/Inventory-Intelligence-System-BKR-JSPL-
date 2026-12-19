@@ -4,15 +4,16 @@ import styles from './InterCompanyHistory.module.css';
 import api from '../../services/api';
 import { formatDate } from '../../utils/dateUtils';
 import { useNotificationStore } from '../../stores/notificationStore';
+import useCompanyStore from '../../stores/useCompanyStore';
 
 const InterCompanyHistory = () => {
   const addNotification = useNotificationStore(state => state.addNotification);
+  const { companyId } = useCompanyStore();
   const [transfers, setTransfers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const navigate = useNavigate();
 
   useEffect(() => {
-    // Mocking the backend for now as requested
     const fetchHistory = async () => {
       setIsLoading(true);
       try {
@@ -27,7 +28,7 @@ const InterCompanyHistory = () => {
     };
 
     fetchHistory();
-  }, []);
+  }, [companyId]);
 
   return (
     <div className={styles.container}>
@@ -61,7 +62,7 @@ const InterCompanyHistory = () => {
                     <td>{formatDate(trf.created_at)}</td>
                     <td>{trf.from_company_name}</td>
                     <td>{trf.to_company_name}</td>
-                    <td>{trf.invoice_id || '-'}</td>
+                    <td>{trf.invoice_number || trf.invoice_id || '-'}</td>
                     <td>{trf.total_qty}</td>
                     <td>₹{(trf.total_amount || 0).toFixed(2)}</td>
                     <td>

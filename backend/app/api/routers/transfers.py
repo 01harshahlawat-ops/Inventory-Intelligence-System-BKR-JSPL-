@@ -431,9 +431,14 @@ def list_transfers(
     ).order_by(StockTransfer.created_at.desc())
     transfers = query.all()
     
-    # Pre-fetch companies for fast mapping
+    # Pre-fetch companies and linked sale invoice numbers for fast mapping
     companies_settings = {c.company_id: c.legal_name for c in db.query(CompanySettings).all()}
     companies_names = {c.id: c.name for c in db.query(Company).all()}
+    inv_ids = [t.invoice_id for t in transfers if t.invoice_id]
+    inv_num_map = {}
+    if inv_ids:
+        for sid, ino, bno in db.query(Sale.id, Sale.invoice_number, Sale.bill_number).filter(Sale.id.in_(inv_ids)).all():
+            inv_num_map[sid] = ino or bno
     
     result = []
     for t in transfers:
@@ -453,6 +458,7 @@ def list_transfers(
             "to_company_name": to_name,
             "created_at": t.created_at,
             "invoice_id": t.invoice_id,
+            "invoice_number": inv_num_map.get(t.invoice_id) if t.invoice_id else None,
             "total_qty": total_qty,
             "total_amount": total_amount,
             "items_count": len(t.items),

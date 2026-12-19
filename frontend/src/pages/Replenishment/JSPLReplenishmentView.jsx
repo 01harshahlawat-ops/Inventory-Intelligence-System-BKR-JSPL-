@@ -42,19 +42,16 @@ const JSPLReplenishmentView = () => {
       const defaultSourceCompId = currentCompId === 2 ? 3 : 2;
       const defaultDestCompId = currentCompId;
 
-      if (!sourceWarehouseId) {
-        const srcWh = warehouses.find(w => w.company_id === defaultSourceCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.code === 'VSHB' || w.id === 39 || w.id === 14))
-          || warehouses.find(w => w.company_id === defaultSourceCompId)
-          || warehouses.find(w => w.company_id === 2)
-          || warehouses[0];
-        if (srcWh) setSourceWarehouseId(srcWh.id.toString());
-      }
-      if (!destWarehouseId) {
-        const dstWh = warehouses.find(w => w.company_id === defaultDestCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.code === 'BKR_CENTRAL' || w.id === 14 || w.id === 39))
-          || warehouses.find(w => w.company_id === defaultDestCompId)
-          || warehouses[0];
-        if (dstWh) setDestWarehouseId(dstWh.id.toString());
-      }
+      const srcWh = warehouses.find(w => w.company_id === defaultSourceCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.code === 'VSHB' || w.id === 39 || w.id === 14))
+        || warehouses.find(w => w.company_id === defaultSourceCompId)
+        || warehouses.find(w => w.company_id === 2)
+        || warehouses[0];
+      setSourceWarehouseId(srcWh ? srcWh.id.toString() : '');
+
+      const dstWh = warehouses.find(w => w.company_id === defaultDestCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.code === 'BKR_CENTRAL' || w.id === 14 || w.id === 39))
+        || warehouses.find(w => w.company_id === defaultDestCompId)
+        || warehouses[0];
+      setDestWarehouseId(dstWh ? dstWh.id.toString() : '');
     }
   }, [warehouses, companyId]);
 
@@ -363,7 +360,7 @@ const JSPLReplenishmentView = () => {
               Replenishment Bill Generated!
             </h2>
             <p style={{ color: '#4b5563', fontSize: '0.95rem', margin: '0 0 1.5rem 0' }}>
-              Urgent items have been replenished and the official B2B Tax Invoice has been generated in BKR.
+              Urgent items have been replenished and the official B2B Tax Invoice has been generated in {completedInvoice.sellerLabel || sellerLabel}.
             </p>
 
             <div style={{ backgroundColor: '#f3f4f6', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem', textAlign: 'left' }}>
@@ -446,7 +443,7 @@ const JSPLReplenishmentView = () => {
           }}
         />
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          {(companySeriesPrev.bkr || companySeriesPrev.jspl) && (
+          {(sellerCompanyId === 2 ? companySeriesPrev.bkr : companySeriesPrev.jspl) && (
             <div style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -458,19 +455,15 @@ const JSPLReplenishmentView = () => {
               fontSize: '0.82rem',
               color: '#334155'
             }}>
-              {companySeriesPrev.bkr && (
+              {sellerCompanyId === 2 && companySeriesPrev.bkr ? (
                 <span>
                   BKR Prev Bill (GST): <strong style={{ color: '#0f172a' }}>{companySeriesPrev.bkr.formatted_last_number || 'None'}</strong>
                 </span>
-              )}
-              {companySeriesPrev.bkr && companySeriesPrev.jspl && (
-                <span style={{ color: '#94a3b8' }}>|</span>
-              )}
-              {companySeriesPrev.jspl && (
+              ) : companySeriesPrev.jspl ? (
                 <span>
                   JSPL Prev Bill (GST): <strong style={{ color: '#0f172a' }}>{companySeriesPrev.jspl.formatted_last_number || 'None'}</strong>
                 </span>
-              )}
+              ) : null}
             </div>
           )}
           <div style={{ fontSize: '0.875rem', color: '#4b5563', fontWeight: 500 }}>

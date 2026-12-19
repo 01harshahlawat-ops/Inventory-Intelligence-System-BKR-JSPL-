@@ -70,7 +70,16 @@ const CollapsibleSection = ({ title, defaultOpen = false, children }) => {
 // POSPage Component
 // ---------------------------------------------------------------------------
 const POSPage = ({ serviceMode = false }) => {
-  const POS_STORAGE_KEY = serviceMode ? 'pos_service_draft_state_v1' : 'pos_draft_state_v1';
+  const currentCompany = useCompanyStore(state => state.currentCompany);
+  const companyName = currentCompany?.name || 'POS';
+  const companyCode = useCompanyStore(state => state.companyCode) || '';
+  const companyScopeId = currentCompany?.id || companyCode || 'default';
+  const isBkr = (companyCode || '').toUpperCase() === 'BKR';
+  const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
+
+  const POS_STORAGE_KEY = serviceMode
+    ? `pos_service_draft_state_${companyScopeId}_v1`
+    : `pos_draft_state_${companyScopeId}_v1`;
   const getSavedState = () => {
     try {
       const saved = localStorage.getItem(POS_STORAGE_KEY);
@@ -123,18 +132,12 @@ const POSPage = ({ serviceMode = false }) => {
     }
   }, [location.state]);
 
-  const currentCompany = useCompanyStore(state => state.currentCompany);
-  const companyName = currentCompany?.name || 'POS';
-  const companyCode = useCompanyStore(state => state.companyCode) || '';
-  const isBkr = (companyCode || '').toUpperCase() === 'BKR';
-  const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
-
   const validSeriesOptions = React.useMemo(() => {
-    if (serviceMode) return ['SERVICE', 'SERV'];
+    if (serviceMode) return isJspl ? ['SERVICE'] : ['SERVICE', 'SERV'];
     const base = ['GST', 'JGST', 'AFN', 'MFN'];
-    if (!isBkr) base.push('SERVICE', 'SERV', 'JSPL');
+    if (!isBkr) base.push('SERVICE');
     if (!isJspl) base.push('BKR');
-    if (companyCode && !base.includes(companyCode)) base.push(companyCode);
+    if (companyCode && !isJspl && !base.includes(companyCode)) base.push(companyCode);
     return base;
   }, [serviceMode, isJspl, isBkr, companyCode]);
 
@@ -142,22 +145,25 @@ const POSPage = ({ serviceMode = false }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [invoicePrefix, setInvoicePrefix] = useState(() => {
     if (serviceMode) return 'SERVICE';
-    const init = savedState.invoicePrefix || companyCode || 'GST';
-    if (isJspl && init === 'BKR') return 'GST';
-    if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init)) return 'GST';
+    const fallbackPrefix = isJspl ? 'GST' : (companyCode || 'GST');
+    const init = savedState.invoicePrefix || fallbackPrefix;
+    if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(init.toUpperCase())) return 'GST';
+    if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init.toUpperCase())) return 'GST';
     return init;
   });
 
   useEffect(() => {
     if (serviceMode) {
-      if (!['SERVICE', 'SERV'].includes((invoicePrefix || '').toUpperCase())) {
+      const upperPref = (invoicePrefix || '').toUpperCase();
+      if (!['SERVICE', 'SERV'].includes(upperPref) || (isJspl && upperPref === 'SERV')) {
         setInvoicePrefix('SERVICE');
       }
       return;
     }
-    if (isJspl && invoicePrefix === 'BKR') {
+    const upperPref = (invoicePrefix || '').toUpperCase();
+    if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(upperPref)) {
       setInvoicePrefix('GST');
-    } else if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(invoicePrefix)) {
+    } else if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(upperPref)) {
       setInvoicePrefix('GST');
     }
   }, [serviceMode, isJspl, isBkr, invoicePrefix]);
@@ -986,7 +992,7 @@ const POSPage = ({ serviceMode = false }) => {
                     {serviceMode ? (
                       <>
                         <option value="SERVICE">SERVICE-</option>
-                        <option value="SERV">SERV-</option>
+                        {!isJspl && <option value="SERV">SERV-</option>}
                       </>
                     ) : (
                       <>
@@ -995,10 +1001,8 @@ const POSPage = ({ serviceMode = false }) => {
                         <option value="AFN">AFN-</option>
                         <option value="MFN">MFN-</option>
                         {!isBkr && <option value="SERVICE">SERVICE-</option>}
-                        {!isBkr && <option value="SERV">SERV-</option>}
                         {!isJspl && <option value="BKR">BKR-</option>}
-                        {!isBkr && <option value="JSPL">JSPL-</option>}
-                        {companyCode && !validSeriesOptions.includes(companyCode) && (
+                        {companyCode && !isJspl && !validSeriesOptions.includes(companyCode) && (
                           <option value={companyCode}>{companyCode}-</option>
                         )}
                         <option value="CUSTOM">Custom</option>
