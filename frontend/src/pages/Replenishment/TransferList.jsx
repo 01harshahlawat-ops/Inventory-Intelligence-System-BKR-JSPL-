@@ -1,26 +1,43 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ROUTES } from '../../constants/routes';
+import api from '../../services/api';
+import { formatDate } from '../../utils/dateUtils';
+import useCompanyStore from '../../stores/useCompanyStore';
 import styles from './TransferList.module.css';
 
 const TransferList = () => {
   const navigate = useNavigate();
+  const { companyId } = useCompanyStore();
   const [transfers, setTransfers] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Mock API call
-    setTimeout(() => {
-      setTransfers([
-        { id: 'TRF-001', from: 'Main Warehouse', to: 'Store A', status: 'Draft', createdDate: '2023-10-01', dispatchDate: '-', value: 1200 },
-        { id: 'TRF-002', from: 'Main Warehouse', to: 'Store B', status: 'Pending Approval', createdDate: '2023-10-02', dispatchDate: '-', value: 3400 },
-        { id: 'TRF-003', from: 'Supplier C', to: 'Main Warehouse', status: 'Approved', createdDate: '2023-10-03', dispatchDate: '-', value: 5000 },
-        { id: 'TRF-004', from: 'Main Warehouse', to: 'Store D', status: 'Dispatched', createdDate: '2023-10-04', dispatchDate: '2023-10-05', value: 2500 },
-        { id: 'TRF-005', from: 'Main Warehouse', to: 'Store E', status: 'Completed', createdDate: '2023-09-28', dispatchDate: '2023-09-29', value: 4100 },
-      ]);
-      setLoading(false);
-    }, 500);
-  }, []);
+    let active = true;
+    setLoading(true);
+    api.get('/api/transfers/')
+      .then((res) => {
+        if (!active) return;
+        const rows = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+        setTransfers(rows.map((t) => ({
+          id: t.id,
+          transferNumber: t.transfer_number || `TRF-${t.id}`,
+          from: t.from_company_name || '-',
+          to: t.to_company_name || '-',
+          status: t.status || 'Pending',
+          createdDate: t.created_at ? formatDate(t.created_at) : '-',
+          dispatchDate: t.status === 'Completed' && t.created_at ? formatDate(t.created_at) : '-',
+          value: Number(t.total_amount || 0),
+        })));
+      })
+      .catch(() => {
+        if (active) setTransfers([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [companyId]);
 
   const getStatusBadge = (status) => {
     const statusClass = status.replace(/\s+/g, '').toLowerCase();
@@ -55,7 +72,7 @@ const TransferList = () => {
           <tbody>
             {transfers.map((trf) => (
               <tr key={trf.id}>
-                <td>{trf.id}</td>
+                <td>{trf.transferNumber || trf.id}</td>
                 <td>{trf.from}</td>
                 <td>{trf.to}</td>
                 <td>{getStatusBadge(trf.status)}</td>

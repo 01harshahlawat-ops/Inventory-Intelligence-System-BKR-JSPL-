@@ -11,11 +11,13 @@ import styles from './BatchDispatchCreator.module.css';
 import InvoiceRenderer from '../../components/invoice/InvoiceRenderer';
 import DeliveryChallanRenderer from '../../components/delivery-challans/DeliveryChallanRenderer';
 import useCompanyStore from '../../stores/useCompanyStore';
+import { posService } from '../../services/pos';
 
 const BatchDispatchCreator = () => {
   const queryClient = useQueryClient();
   const { currentCompany } = useCompanyStore();
   const isBkr = currentCompany?.name?.toLowerCase().includes('bkr') || currentCompany?.code === 'BKR';
+  const draftStorageKey = `fc_dispatch_draft_${currentCompany?.id || 'default'}`;
   
   const location = useLocation();
   const navigate = useNavigate();
@@ -26,7 +28,7 @@ const BatchDispatchCreator = () => {
 
   const loadDraft = () => {
     try {
-      const draft = localStorage.getItem('jspl_wizard_draft');
+      const draft = localStorage.getItem(draftStorageKey);
       if (draft) return JSON.parse(draft);
     } catch(e) {}
     return null;
@@ -56,18 +58,37 @@ const BatchDispatchCreator = () => {
   const [products, setProducts] = useState(draft?.products || []); 
   const [loadingInventory, setLoadingInventory] = useState(false);
   const [editedFields, setEditedFields] = useState(draft?.editedFields || {});
-  const [topLevelEdits, setTopLevelEdits] = useState(draft?.topLevelEdits || { invoice_number: '', invoice_date: '', notes: '' });
+  const [topLevelEdits, setTopLevelEdits] = useState({
+    invoice_number: '',
+    invoice_date: '',
+    notes: draft?.topLevelEdits?.notes || ''
+  });
+  const [autoNextInvoice, setAutoNextInvoice] = useState(null);
+
+  useEffect(() => {
+    if (!currentCompany?.id) return;
+    let active = true;
+    posService.getNextInvoiceNumber('GST', currentCompany.id)
+      .then(res => {
+        if (active) setAutoNextInvoice(res);
+      })
+      .catch(() => {
+        if (active) setAutoNextInvoice(null);
+      });
+    return () => { active = false; };
+  }, [currentCompany?.id, step]);
 
   useEffect(() => {
     try {
       const draftState = {
-        step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, topLevelEdits
+        step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields,
+        topLevelEdits: { notes: topLevelEdits.notes || '' }
       };
-      localStorage.setItem('jspl_wizard_draft', JSON.stringify(draftState));
+      localStorage.setItem(draftStorageKey, JSON.stringify(draftState));
     } catch (e) {
       console.warn('Failed to save draft to localStorage', e);
     }
-  }, [step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, topLevelEdits]);
+  }, [draftStorageKey, step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, topLevelEdits.notes]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -166,9 +187,9 @@ const BatchDispatchCreator = () => {
     const destFC = warehouses.find(w => w.id === selectedFC);
     const destHub = hubs.find(h => h.id === selectedHub) || destFC;
     
-    // In actual implementation, backend generates these numbers
-    const mockInvNo = `PI-${Math.floor(Math.random() * 10000)}`;
-    const mockDate = new Date().toISOString();
+    // Use real next automated GST bill number and live current date unless user explicitly overrides
+    const autoInvNo = autoNextInvoice?.formatted_next_number || 'AUTO-GST';
+    const currentNowIso = new Date().toISOString();
     
     const seller = {
       name: currentCompany?.legal_name || currentCompany?.name || 'Seller Name (Configure in Settings)',
@@ -244,8 +265,8 @@ const BatchDispatchCreator = () => {
     });
 
     const mockInvoice = {
-      invoice_number: topLevelEdits.invoice_number || mockInvNo,
-      date: topLevelEdits.invoice_date || mockDate,
+      invoice_number: topLevelEdits.invoice_number || autoInvNo,
+      date: topLevelEdits.invoice_date || currentNowIso,
       delivery_note: topLevelEdits.notes,
       invoice_type: 'B2B',
       company: seller,
@@ -263,8 +284,8 @@ const BatchDispatchCreator = () => {
     };
     
     const mockChallan = {
-      challan_number: `DC-${Math.floor(Math.random() * 10000)}`,
-      challan_date: mockDate,
+      challan_number: `DC-AUTO`,
+      challan_date: topLevelEdits.invoice_date || currentNowIso,
       seller_snapshot: seller,
       buyer_snapshot: buyer,
       shipping_snapshot: shipping,
@@ -310,15 +331,20 @@ const BatchDispatchCreator = () => {
       
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       queryClient.invalidateQueries({ queryKey: ['dispatches'] });
+      queryClient.invalidateQueries({ queryKey: ['nextInvoiceNumber'] });
       toast.success('Dispatch created successfully');
       try {
+        localStorage.removeItem(draftStorageKey);
         localStorage.removeItem('jspl_wizard_draft');
       } catch (e) {}
       setStep(1);
       setProducts([]);
       setInventory([]);
+      setEditedFields({});
+      setTopLevelEdits({ invoice_number: '', invoice_date: '', notes: '' });
       setSelectedHub('');
       setSelectedFC('');
+      posService.getNextInvoiceNumber('GST', currentCompany?.id).then(setAutoNextInvoice).catch(() => {});
     } catch (err) {
       console.error(err);
       let errorMsg = 'Error creating dispatch';
@@ -359,7 +385,10 @@ const BatchDispatchCreator = () => {
              <button 
                onClick={() => {
                  if(window.confirm('Are you sure you want to clear your current draft and start over?')) {
-                   try { localStorage.removeItem('jspl_wizard_draft'); } catch(e) {}
+                   try {
+                     localStorage.removeItem(draftStorageKey);
+                     localStorage.removeItem('jspl_wizard_draft');
+                   } catch(e) {}
                    window.location.reload();
                  }
                }}
@@ -650,7 +679,7 @@ const BatchDispatchCreator = () => {
                       className={styles.inputField} 
                       value={topLevelEdits.invoice_number} 
                       onChange={e => setTopLevelEdits({...topLevelEdits, invoice_number: e.target.value})} 
-                      placeholder="Leave blank for auto-generation"
+                      placeholder={autoNextInvoice?.formatted_next_number ? `Leave blank for auto (${autoNextInvoice.formatted_next_number})` : 'Leave blank for auto-generation'}
                     />
                   </div>
                   <div style={{flex: '1 1 200px'}}>

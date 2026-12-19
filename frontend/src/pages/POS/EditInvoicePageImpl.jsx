@@ -119,25 +119,26 @@ const EditInvoicePage = () => {
 
   const validSeriesOptions = React.useMemo(() => {
     const base = ['GST', 'JGST', 'AFN', 'MFN'];
-    if (!isBkr) base.push('SERVICE', 'SERV', 'JSPL');
+    if (!isBkr) base.push('SERVICE');
     if (!isJspl) base.push('BKR');
-    if (companyCode && !base.includes(companyCode)) base.push(companyCode);
+    if (companyCode && !isJspl && !base.includes(companyCode)) base.push(companyCode);
     return base;
   }, [isJspl, isBkr, companyCode]);
 
   // Clean form state for editing
   const [searchTerm, setSearchTerm] = useState('');
   const [invoicePrefix, setInvoicePrefix] = useState(() => {
-    const init = companyCode || 'GST';
-    if (isJspl && init === 'BKR') return 'GST';
-    if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init)) return 'GST';
+    const init = isJspl ? 'GST' : (companyCode || 'GST');
+    if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(init.toUpperCase())) return 'GST';
+    if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init.toUpperCase())) return 'GST';
     return init;
   });
 
   useEffect(() => {
-    if (isJspl && invoicePrefix === 'BKR') {
+    const upperPref = (invoicePrefix || '').toUpperCase();
+    if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(upperPref)) {
       setInvoicePrefix('GST');
-    } else if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(invoicePrefix)) {
+    } else if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(upperPref)) {
       setInvoicePrefix('GST');
     }
   }, [isJspl, isBkr, invoicePrefix]);
@@ -1291,10 +1292,8 @@ const EditInvoicePage = () => {
                 <option value="AFN">AFN-</option>
                 <option value="MFN">MFN-</option>
                 {!isBkr && <option value="SERVICE">SERVICE-</option>}
-                {!isBkr && <option value="SERV">SERV-</option>}
                 {!isJspl && <option value="BKR">BKR-</option>}
-                {!isBkr && <option value="JSPL">JSPL-</option>}
-                {companyCode && !validSeriesOptions.includes(companyCode) && (
+                {companyCode && !isJspl && !validSeriesOptions.includes(companyCode) && (
                   <option value={companyCode}>{companyCode}-</option>
                 )}
                 <option value="CUSTOM">Custom</option>

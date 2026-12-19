@@ -35,16 +35,22 @@ const CompanySelector = () => {
   useEffect(() => {
     if (
       selectedCompany &&
-      JSON.stringify(currentCompany) !== JSON.stringify(selectedCompany)
+      (currentCompany?.id !== selectedCompany.id ||
+        currentCompany?.code !== selectedCompany.code ||
+        currentCompany?.name !== selectedCompany.name)
     ) {
       setCompany(selectedCompany.id, selectedCompany.code, selectedCompany.name, selectedCompany);
     }
-  }, [currentCompany, selectedCompany, setCompany]);
+  }, [currentCompany?.id, currentCompany?.code, currentCompany?.name, selectedCompany, setCompany]);
 
   const handleChange = (e) => {
     const newId = parseInt(e.target.value, 10);
     const selected = availableCompanies.find((company) => company.id === newId);
-    setCompany(newId, selected?.code || '', selected?.name || selected?.code || '', selected);
+    if (!selected || selected.id === currentCompany?.id) return;
+    setCompany(newId, selected.code || '', selected.name || selected.code || '', selected);
+    queryClient.removeQueries({
+      predicate: (query) => query.queryKey?.[0] !== 'companies',
+    });
     queryClient.invalidateQueries();
     navigate('/');
   };

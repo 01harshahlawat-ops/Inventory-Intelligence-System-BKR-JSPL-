@@ -366,7 +366,7 @@ class FCDispatchService:
                     customer_state=hub.state,
                     customer_state_code=hub.state_code,
                     invoice_type="B2B",
-                    invoice_prefix=company_code,
+                    invoice_prefix="GST",
                     payment_method=(request.payment_method or "Credit").strip() if request.payment_method else "Credit",
                     total_taxable_amount=taxable_total,
                     total_tax=tax_total,

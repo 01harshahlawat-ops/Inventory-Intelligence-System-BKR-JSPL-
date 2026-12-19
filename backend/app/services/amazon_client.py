@@ -92,9 +92,19 @@ class SPAPIAmazonClient(AmazonClient):
                         return call_fn(*args, **kwargs)
                     except Exception as e:
                         err_str = str(e)
-                        if "TooManyRequests" in err_str or "QuotaExceeded" in err_str or "429" in err_str:
+                        err_low = err_str.lower()
+                        is_retryable = (
+                            "TooManyRequests" in err_str
+                            or "QuotaExceeded" in err_str
+                            or "429" in err_str
+                            or "timed out" in err_low
+                            or "timeout" in err_low
+                            or "connection reset" in err_low
+                            or "remotedisconnected" in err_low
+                        )
+                        if is_retryable:
                             wait_time = 2 ** (attempt + 1)
-                            logger.warning(f"SP-API throttled (attempt {attempt + 1}/{retries}). Backing off for {wait_time}s...")
+                            logger.warning(f"SP-API transient error/throttle (attempt {attempt + 1}/{retries}): {err_str}. Backing off for {wait_time}s...")
                             time.sleep(wait_time)
                             continue
                         raise e
@@ -183,10 +193,7 @@ class SPAPIAmazonClient(AmazonClient):
 
                 # Incremental commit callback
                 if on_page_callback and callable(on_page_callback):
-                    try:
-                        on_page_callback(page_orders)
-                    except Exception as cb_err:
-                        logger.error(f"Error in on_page_callback: {cb_err}", exc_info=True)
+                    on_page_callback(page_orders)
 
                 if not next_token:
                     logger.info("Reached last page of Amazon orders (no NextToken).")
