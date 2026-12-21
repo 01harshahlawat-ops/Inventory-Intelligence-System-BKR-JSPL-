@@ -54,6 +54,7 @@ const Sidebar = () => {
         { path: ROUTES.SERVICE_BILLS, label: 'Service Series Bills', icon: FiTool },
         { path: ROUTES.HALTE_ORDERS, label: 'Halte Orders Sync', icon: FiGlobe },
         { path: ROUTES.SALES_RETURNS, label: 'Sales Returns', icon: FiRefreshCw },
+        { path: ROUTES.SALES_CHALLANS, label: 'Sales Challan', icon: FiFileText },
         { path: ROUTES.DELIVERY_CHALLANS, label: 'Delivery Challans', icon: FiFileText },
       ]
     }] : []),
