@@ -23,6 +23,7 @@ export const ROUTES = {
   ACCOUNTING_MAPPING: '/accounting/mapping',
   ACCOUNTING_CONFIG: '/accounting/config',
   SALES_RETURNS: '/sales-returns',
+  SALES_CHALLANS: '/sales-challans',
   DELIVERY_CHALLANS: '/delivery-challans',
   DELIVERY_CHALLAN_CREATE: '/delivery-challans/create',
   DELIVERY_CHALLAN_PREVIEW: '/delivery-challans/:id',

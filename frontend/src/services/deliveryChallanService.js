@@ -27,4 +27,24 @@ export const deliveryChallanService = {
     const response = await api.post(`${API_ROUTES.DELIVERY_CHALLANS}/${id}/cancel`);
     return normalizeResponse(response.data);
   },
+
+  getNextSalesChallanNumber: async (prefix = 'SCH') => {
+    const response = await api.get(`${API_ROUTES.DELIVERY_CHALLANS}/next-number`, { params: { prefix } });
+    return normalizeResponse(response.data);
+  },
+
+  createSalesChallan: async (payload) => {
+    const response = await api.post(`${API_ROUTES.DELIVERY_CHALLANS}/sales-challan`, payload);
+    return normalizeResponse(response.data);
+  },
+
+  getSalesChallans: async () => {
+    const response = await api.get(`${API_ROUTES.DELIVERY_CHALLANS}/sales-challans`);
+    return normalizeResponse(response.data);
+  },
+
+  convertChallanToBill: async (id, payload) => {
+    const response = await api.post(`${API_ROUTES.DELIVERY_CHALLANS}/${id}/convert-to-bill`, payload);
+    return normalizeResponse(response.data);
+  },
 };

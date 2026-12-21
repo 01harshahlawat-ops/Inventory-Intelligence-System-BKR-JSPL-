@@ -5,6 +5,7 @@ import { posService } from '../../services/pos';
 import { handleApiError } from '../../utils/errorHandler';
 import api from '../../services/api';
 import { warehouseService } from '../../services/warehouse';
+import { deliveryChallanService } from '../../services/deliveryChallanService';
 import styles from './POSPage.module.css';
 import ReceiptModal from './ReceiptModal';
 import InvoicePreviewModal from './InvoicePreviewModal';
@@ -805,6 +806,70 @@ const POSPage = ({ serviceMode = false }) => {
     checkoutMutation.mutate(payload);
   };
 
+  const [creatingChallan, setCreatingChallan] = useState(false);
+  const handleCreateSalesChallanFromPOS = async () => {
+    setError('');
+    if (cart.length === 0) {
+      setError('Cart is empty. Add items before creating a Sales Challan.');
+      return;
+    }
+    if (!customerInfo.name || !customerInfo.name.trim()) {
+      setError('Customer name is required to create a Sales Challan.');
+      return;
+    }
+    setCreatingChallan(true);
+    try {
+      const created = await deliveryChallanService.createSalesChallan({
+        challan_prefix: 'SCH',
+        auto_increment: true,
+        challan_date: invoiceInfo.custom_invoice_date || null,
+        warehouse_id: selectedWarehouseId ? parseInt(selectedWarehouseId, 10) : null,
+        deduct_inventory: true,
+        save_customer: true,
+        customer_name: customerInfo.name.trim(),
+        customer_mobile: customerInfo.mobile || null,
+        customer_phone: customerInfo.phone || customerInfo.mobile || null,
+        customer_email: customerInfo.email || null,
+        customer_gstin: invoiceType === 'B2B' ? (customerInfo.gstin || null) : null,
+        customer_address: customerInfo.address || null,
+        customer_state: customerInfo.state || 'Chandigarh',
+        customer_state_code: customerInfo.state_code || '04',
+        place_of_supply: customerInfo.place_of_supply || customerInfo.state || 'Chandigarh',
+        invoice_type: invoiceType,
+        payment_terms: (paymentMethod || 'CREDIT').toUpperCase(),
+        salesman: 'NIL',
+        vehicle_number: invoiceInfo.vehicle_number || null,
+        remarks: invoiceInfo.delivery_note || null,
+        items: cart.map((item) => ({
+          product_id: item.product_id || null,
+          sku: item.sku,
+          product_name: item.product_name || item.name,
+          pack_grade: item.pack_grade || '',
+          hsn_sac: item.hsn_sac || '',
+          unit: item.unit || 'PCS',
+          quantity: Math.max(1, parseInt(item.quantity, 10) || 1),
+          free_qty: 0,
+          selling_price: Number(item.selling_price) || 0,
+          cd_percent: Number(item.discount_percent) || 0,
+          sch_value: '',
+          gst_rate: Number(item.gst_rate) || 0,
+        })),
+      });
+      setCart([]);
+      setCustomerInfo({ name: '', mobile: '', gstin: '', address: '', state: '', state_code: '', place_of_supply: '', email: '', phone: '' });
+      localStorage.removeItem(POS_STORAGE_KEY);
+      queryClient.invalidateQueries({ queryKey: ['customers'] });
+      queryClient.invalidateQueries({ queryKey: ['salesChallans'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      navigate('/sales-challans');
+      alert(`Sales Challan ${created.challan_number} created!`);
+    } catch (err) {
+      setError(err.response?.data?.detail || err.message || 'Failed to create Sales Challan');
+    } finally {
+      setCreatingChallan(false);
+    }
+  };
+
 
   // Auto-save state to localStorage
   useEffect(() => {
@@ -1574,6 +1639,18 @@ const POSPage = ({ serviceMode = false }) => {
               <FiCheckCircle size={18} />
               {checkoutMutation.isPending ? 'Processing Sale...' : hasUnconfirmedGst ? "Confirm Highlighted GST" : `Complete Sale`}
             </button>
+            {!serviceMode && (
+              <button
+                type="button"
+                className={styles.previewBtn}
+                disabled={cart.length === 0 || creatingChallan || checkoutMutation.isPending}
+                onClick={handleCreateSalesChallanFromPOS}
+                style={{ background: '#f8fafc', borderColor: '#2563eb', color: '#1d4ed8' }}
+              >
+                <FiFileText size={16} />
+                {creatingChallan ? 'Saving Challan...' : 'Make Sales Challan (SCH)'}
+              </button>
+            )}
           </div>
         </div>
       </div>
