@@ -39,6 +39,7 @@ const Mapping = lazy(() => import('./pages/Accounting/Mapping'));
 const Configuration = lazy(() => import('./pages/Accounting/Configuration'));
 
 const SalesReturnsPage = lazy(() => import('./pages/SalesReturns/SalesReturnsPage'));
+const SalesChallansPage = lazy(() => import('./pages/DeliveryChallans/SalesChallansPage'));
 const DeliveryChallansPage = lazy(() => import('./pages/DeliveryChallans/DeliveryChallansPage'));
 const CreateChallanPage = lazy(() => import('./pages/DeliveryChallans/CreateChallanPage'));
 
@@ -124,6 +125,7 @@ const App = () => {
                 {/* Phase 6 Routes */}
                 <Route path={ROUTES.SALES_RETURNS} element={<SalesReturnsPage />} />
                 <Route path="/sales-returns/:returnId" element={<SalesReturnsPage />} />
+                <Route path={ROUTES.SALES_CHALLANS} element={<SalesChallansPage />} />
                 <Route path={ROUTES.DELIVERY_CHALLANS} element={<DeliveryChallansPage />} />
                 <Route path={ROUTES.DELIVERY_CHALLAN_CREATE} element={<CreateChallanPage />} />
                 

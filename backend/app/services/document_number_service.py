@@ -123,6 +123,168 @@ class DocumentNumberService:
         return max_num, found_len
 
     @staticmethod
+    def get_last_sales_challan_number(db: Session, company_id: int, prefix: str = "SCH") -> tuple[int, int]:
+        """Scan DeliveryChallans for prefix (e.g., SCH-262) returning (max_num, digits_len)."""
+        from app.models.schema import DeliveryChallan
+        prefix_clean = (prefix or "SCH").strip().upper()
+        rows = db.query(DeliveryChallan.challan_number).filter(
+            DeliveryChallan.company_id == company_id,
+            DeliveryChallan.status != "Cancelled",
+        ).all()
+
+        pattern = re.compile(rf"^{re.escape(prefix_clean)}[-/]?(\d+)$", re.IGNORECASE)
+        max_num = 0
+        found_len = 0
+        for (val,) in rows:
+            if not val:
+                continue
+            m = pattern.match(val.strip())
+            if m:
+                num_str = m.group(1)
+                num = int(num_str)
+                if num > max_num:
+                    max_num = num
+                    found_len = len(num_str)
+        return max_num, found_len
+
+    @staticmethod
+    def sync_sales_challan_sequence(
+        db: Session,
+        company_id: int,
+        prefix: str,
+        fiscal_year: str,
+        number_used: int,
+    ):
+        """Set CHALLAN DocumentSequence last_number so next Sales Challan continues from prev + 1."""
+        pref = (prefix or "SCH").strip().upper()
+        rows = db.query(DocumentSequence).filter(
+            DocumentSequence.company_id == company_id,
+            DocumentSequence.document_type == DocumentTypeEnum.CHALLAN,
+            DocumentSequence.prefix == pref,
+        ).with_for_update().all()
+
+        if rows:
+            for r in rows:
+                r.last_number = number_used
+        else:
+            db.add(DocumentSequence(
+                company_id=company_id,
+                document_type=DocumentTypeEnum.CHALLAN,
+                fiscal_year=fiscal_year,
+                prefix=pref,
+                last_number=number_used,
+            ))
+        db.flush()
+
+    @staticmethod
+    def get_sales_challan_preview(
+        db: Session,
+        company_id: int,
+        fiscal_year: str,
+        prefix: str = "SCH",
+    ) -> dict:
+        """Preview next auto-increment Sales Challan number (e.g., SCH-263) without incrementing."""
+        from app.models.schema import DeliveryChallan
+        pref = (prefix or "SCH").strip().upper()
+        last_num, _ = DocumentNumberService.get_last_sales_challan_number(db, company_id, pref)
+        seq = db.query(DocumentSequence).filter(
+            DocumentSequence.company_id == company_id,
+            DocumentSequence.document_type == DocumentTypeEnum.CHALLAN,
+            DocumentSequence.prefix == pref,
+        ).order_by(DocumentSequence.id.desc()).first()
+
+        # Default floor 262 for BKR SCH series per shared SCH-262 reference challan
+        floor_min = 262 if (pref == "SCH" and company_id == 2) else 0
+        base_num = seq.last_number if (seq is not None and seq.last_number is not None) else max(last_num, floor_min)
+        next_num = base_num + 1
+        formatted = f"{pref}-{next_num}"
+        while db.query(DeliveryChallan.id).filter(DeliveryChallan.challan_number == formatted).first():
+            next_num += 1
+            formatted = f"{pref}-{next_num}"
+
+        last_disp = next_num - 1
+        return {
+            "company_id": company_id,
+            "prefix": pref,
+            "last_number": last_disp,
+            "formatted_last_number": f"{pref}-{last_disp}" if last_disp > 0 else None,
+            "next_number": next_num,
+            "formatted_next_number": formatted,
+        }
+
+    @staticmethod
+    def resolve_and_sync_sales_challan_number(
+        db: Session,
+        company_id: int,
+        prefix: str,
+        fiscal_year: str,
+        custom_number: Optional[str] = None,
+        auto_increment: bool = True,
+    ) -> str:
+        """
+        Validate a user-entered Sales Challan number (or auto-increment prev + 1)
+        and synchronize DocumentSequence so subsequent challans auto-increment cleanly.
+        """
+        from app.models.schema import DeliveryChallan
+        pref = (prefix or "SCH").strip().upper()
+
+        if custom_number is not None and str(custom_number).strip():
+            raw = str(custom_number).strip().upper()
+            if re.fullmatch(r"\d+", raw):
+                num_val = int(raw)
+                formatted = f"{pref}-{num_val}"
+            else:
+                m_pref = re.fullmatch(rf"{re.escape(pref)}[-\s/]*0*(\d+)", raw)
+                if m_pref:
+                    num_val = int(m_pref.group(1))
+                    formatted = f"{pref}-{num_val}"
+                else:
+                    formatted = raw
+                    m_tail = re.search(r"(\d+)$", raw)
+                    num_val = int(m_tail.group(1)) if m_tail else None
+
+            if db.query(DeliveryChallan.id).filter(DeliveryChallan.challan_number == formatted).first():
+                raise ValueError(f"Sales Challan number '{formatted}' already exists. Please use a different number.")
+
+            if auto_increment and num_val is not None:
+                DocumentNumberService.sync_sales_challan_sequence(db, company_id, pref, fiscal_year, num_val)
+            return formatted
+
+        last_num, _ = DocumentNumberService.get_last_sales_challan_number(db, company_id, pref)
+        floor_min = 262 if (pref == "SCH" and company_id == 2) else 0
+        seq_rows = db.query(DocumentSequence).filter(
+            DocumentSequence.company_id == company_id,
+            DocumentSequence.document_type == DocumentTypeEnum.CHALLAN,
+            DocumentSequence.prefix == pref,
+        ).order_by(DocumentSequence.id.desc()).with_for_update().all()
+        seq = seq_rows[0] if seq_rows else None
+
+        if seq is not None and seq.last_number is not None:
+            next_num = seq.last_number + 1
+            seq.last_number = next_num
+        else:
+            next_num = max(last_num, floor_min) + 1
+            seq = DocumentSequence(
+                company_id=company_id,
+                document_type=DocumentTypeEnum.CHALLAN,
+                fiscal_year=fiscal_year,
+                prefix=pref,
+                last_number=next_num,
+            )
+            db.add(seq)
+            seq_rows = [seq]
+            db.flush()
+
+        formatted = f"{pref}-{next_num}"
+        while db.query(DeliveryChallan.id).filter(DeliveryChallan.challan_number == formatted).first():
+            next_num += 1
+            formatted = f"{pref}-{next_num}"
+        for r in seq_rows:
+            r.last_number = next_num
+        db.flush()
+        return formatted
+
+    @staticmethod
     def _format_sale_number(prefix: str, num: int, digits_len: int = 0) -> str:
         pref = prefix.strip().upper()
         if pref == 'SR':
