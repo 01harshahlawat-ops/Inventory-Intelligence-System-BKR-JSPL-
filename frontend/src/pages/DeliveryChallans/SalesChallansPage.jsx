@@ -42,7 +42,11 @@ export default function SalesChallansPage() {
   const [listSearch, setListSearch] = useState('');
 
   // Creator State
-  const [challanPrefix, setChallanPrefix] = useState('SCH');
+  const defaultChallanPrefix = isJspl ? 'CH' : 'SCH';
+  const [challanPrefix, setChallanPrefix] = useState(defaultChallanPrefix);
+  useEffect(() => {
+    setChallanPrefix(isJspl ? 'CH' : 'SCH');
+  }, [isJspl]);
   const [autoIncrement, setAutoIncrement] = useState(true);
   const [customChallanNo, setCustomChallanNo] = useState('');
   const [challanDate, setChallanDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -765,8 +769,8 @@ export default function SalesChallansPage() {
                     onChange={(e) => setCustomChallanNo(e.target.value.toUpperCase())}
                     placeholder={
                       autoIncrement
-                        ? `Leave blank for ${nextPreview?.formatted_next_number || 'SCH-263'}`
-                        : 'e.g. SCH-263'
+                        ? `Leave blank for ${nextPreview?.formatted_next_number || `${challanPrefix}-...`}`
+                        : `e.g. ${nextPreview?.formatted_next_number || `${challanPrefix}-1`}`
                     }
                   />
                 </div>

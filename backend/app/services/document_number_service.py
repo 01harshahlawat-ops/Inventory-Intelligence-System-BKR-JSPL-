@@ -177,13 +177,22 @@ class DocumentNumberService:
         db.flush()
 
     @staticmethod
+    def _sales_challan_floor(company_id: int, prefix: str) -> int:
+        pref = (prefix or "SCH").strip().upper()
+        if company_id == 2 and pref == "SCH":
+            return 261  # BKR starts at SCH-262
+        if company_id == 3 and pref == "CH":
+            return 21   # JSPL starts at CH-22
+        return 0
+
+    @staticmethod
     def get_sales_challan_preview(
         db: Session,
         company_id: int,
         fiscal_year: str,
         prefix: str = "SCH",
     ) -> dict:
-        """Preview next auto-increment Sales Challan number (e.g., SCH-263) without incrementing."""
+        """Preview next auto-increment Sales Challan number without incrementing."""
         from app.models.schema import DeliveryChallan
         pref = (prefix or "SCH").strip().upper()
         last_num, _ = DocumentNumberService.get_last_sales_challan_number(db, company_id, pref)
@@ -193,10 +202,9 @@ class DocumentNumberService:
             DocumentSequence.prefix == pref,
         ).order_by(DocumentSequence.id.desc()).first()
 
-        # Default floor 262 for BKR SCH series per shared SCH-262 reference challan
-        floor_min = 262 if (pref == "SCH" and company_id == 2) else 0
+        floor_min = DocumentNumberService._sales_challan_floor(company_id, pref)
         base_num = seq.last_number if (seq is not None and seq.last_number is not None) else max(last_num, floor_min)
-        next_num = base_num + 1
+        next_num = max(base_num, floor_min) + 1
         formatted = f"{pref}-{next_num}"
         while db.query(DeliveryChallan.id).filter(DeliveryChallan.challan_number == formatted).first():
             next_num += 1
@@ -251,7 +259,7 @@ class DocumentNumberService:
             return formatted
 
         last_num, _ = DocumentNumberService.get_last_sales_challan_number(db, company_id, pref)
-        floor_min = 262 if (pref == "SCH" and company_id == 2) else 0
+        floor_min = DocumentNumberService._sales_challan_floor(company_id, pref)
         seq_rows = db.query(DocumentSequence).filter(
             DocumentSequence.company_id == company_id,
             DocumentSequence.document_type == DocumentTypeEnum.CHALLAN,
@@ -260,7 +268,7 @@ class DocumentNumberService:
         seq = seq_rows[0] if seq_rows else None
 
         if seq is not None and seq.last_number is not None:
-            next_num = seq.last_number + 1
+            next_num = max(seq.last_number, floor_min) + 1
             seq.last_number = next_num
         else:
             next_num = max(last_num, floor_min) + 1
