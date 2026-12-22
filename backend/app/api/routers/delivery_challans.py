@@ -171,7 +171,7 @@ def list_sales_challans(
     sales_challans = [
         r for r in rows
         if (isinstance(r.shipping_snapshot, dict) and r.shipping_snapshot.get("challan_type") == "SALES_CHALLAN")
-        or (r.challan_number or "").upper().startswith("SCH-")
+        or (r.challan_number or "").upper().startswith(("SCH-", "CH-"))
     ]
     sale_ids = [r.sale_id for r in sales_challans if r.sale_id]
     inv_map = {}

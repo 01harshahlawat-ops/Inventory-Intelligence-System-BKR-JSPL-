@@ -820,7 +820,7 @@ const POSPage = ({ serviceMode = false }) => {
     setCreatingChallan(true);
     try {
       const created = await deliveryChallanService.createSalesChallan({
-        challan_prefix: 'SCH',
+        challan_prefix: isJspl ? 'CH' : 'SCH',
         auto_increment: true,
         challan_date: invoiceInfo.custom_invoice_date || null,
         warehouse_id: selectedWarehouseId ? parseInt(selectedWarehouseId, 10) : null,
@@ -1648,7 +1648,7 @@ const POSPage = ({ serviceMode = false }) => {
                 style={{ background: '#f8fafc', borderColor: '#2563eb', color: '#1d4ed8' }}
               >
                 <FiFileText size={16} />
-                {creatingChallan ? 'Saving Challan...' : 'Make Sales Challan (SCH)'}
+                {creatingChallan ? 'Saving Challan...' : `Make Sales Challan (${isJspl ? 'CH' : 'SCH'})`}
               </button>
             )}
           </div>
