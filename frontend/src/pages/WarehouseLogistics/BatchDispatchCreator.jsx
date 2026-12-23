@@ -12,6 +12,13 @@ import InvoiceRenderer from '../../components/invoice/InvoiceRenderer';
 import DeliveryChallanRenderer from '../../components/delivery-challans/DeliveryChallanRenderer';
 import useCompanyStore from '../../stores/useCompanyStore';
 import { posService } from '../../services/pos';
+import { formatDate } from '../../utils/dateUtils';
+
+const getLocalDateTimeNow = () => {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
+};
 
 const BatchDispatchCreator = () => {
   const queryClient = useQueryClient();
@@ -58,37 +65,108 @@ const BatchDispatchCreator = () => {
   const [products, setProducts] = useState(draft?.products || []); 
   const [loadingInventory, setLoadingInventory] = useState(false);
   const [editedFields, setEditedFields] = useState(draft?.editedFields || {});
+  const [invoicePrefix, setInvoicePrefix] = useState(draft?.invoicePrefix || 'GST');
   const [topLevelEdits, setTopLevelEdits] = useState({
     invoice_number: '',
     invoice_date: '',
     notes: draft?.topLevelEdits?.notes || ''
   });
   const [autoNextInvoice, setAutoNextInvoice] = useState(null);
+  const [dispatchPreview, setDispatchPreview] = useState(null);
+  const prevCompanyIdRef = useRef(currentCompany?.id);
+
+  // Purge any legacy cross-company draft key on mount
+  useEffect(() => {
+    try {
+      localStorage.removeItem('jspl_wizard_draft');
+    } catch (e) {}
+  }, []);
+
+  // Reset wizard state cleanly whenever active company switches (BKR <-> JSPL)
+  useEffect(() => {
+    if (prevCompanyIdRef.current !== currentCompany?.id) {
+      prevCompanyIdRef.current = currentCompany?.id;
+      const nextKey = `fc_dispatch_draft_${currentCompany?.id || 'default'}`;
+      let nextDraft = null;
+      try {
+        const raw = localStorage.getItem(nextKey);
+        if (raw) nextDraft = JSON.parse(raw);
+      } catch (e) {}
+      setStep(nextDraft?.step || 1);
+      setSourceWarehouseId(nextDraft?.sourceWarehouseId || '');
+      setDispatchType(nextDraft?.dispatchType || 'STANDARD');
+      setSelectedHub(nextDraft?.selectedHub || '');
+      setSelectedFC(nextDraft?.selectedFC || '');
+      setProducts(nextDraft?.products || []);
+      setInventory([]);
+      setEditedFields(nextDraft?.editedFields || {});
+      setInvoicePrefix(nextDraft?.invoicePrefix || 'GST');
+      setTopLevelEdits({
+        invoice_number: '',
+        invoice_date: '',
+        notes: nextDraft?.topLevelEdits?.notes || ''
+      });
+      setDispatchPreview(null);
+      setAutoNextInvoice(null);
+      idempotencyKeyRef.current = window.crypto.randomUUID();
+    }
+  }, [currentCompany?.id]);
+
+  // Fetch live automated Tax Invoice & Dispatch/Challan numbers from backend
+  const fetchLivePreview = async (hubIdOverride = selectedHub, prefixOverride = invoicePrefix) => {
+    if (!currentCompany?.id) return;
+    try {
+      const res = await api.get('/api/fc-dispatches/next-preview', {
+        params: {
+          hub_id: hubIdOverride || undefined,
+          invoice_prefix: prefixOverride || 'GST'
+        }
+      });
+      setDispatchPreview(res.data);
+      setAutoNextInvoice(res.data?.invoice || null);
+    } catch (err) {
+      try {
+        const invRes = await posService.getNextInvoiceNumber(prefixOverride || 'GST', currentCompany.id);
+        setAutoNextInvoice(invRes);
+      } catch (e) {
+        setAutoNextInvoice(null);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!currentCompany?.id) return;
     let active = true;
-    posService.getNextInvoiceNumber('GST', currentCompany.id)
+    api.get('/api/fc-dispatches/next-preview', {
+      params: {
+        hub_id: selectedHub || undefined,
+        invoice_prefix: invoicePrefix || 'GST'
+      }
+    })
       .then(res => {
-        if (active) setAutoNextInvoice(res);
+        if (!active) return;
+        setDispatchPreview(res.data);
+        setAutoNextInvoice(res.data?.invoice || null);
       })
       .catch(() => {
-        if (active) setAutoNextInvoice(null);
+        posService.getNextInvoiceNumber(invoicePrefix || 'GST', currentCompany.id)
+          .then(res => { if (active) setAutoNextInvoice(res); })
+          .catch(() => { if (active) setAutoNextInvoice(null); });
       });
     return () => { active = false; };
-  }, [currentCompany?.id, step]);
+  }, [currentCompany?.id, step, selectedHub, invoicePrefix]);
 
   useEffect(() => {
     try {
       const draftState = {
-        step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields,
+        step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, invoicePrefix,
         topLevelEdits: { notes: topLevelEdits.notes || '' }
       };
       localStorage.setItem(draftStorageKey, JSON.stringify(draftState));
     } catch (e) {
       console.warn('Failed to save draft to localStorage', e);
     }
-  }, [draftStorageKey, step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, topLevelEdits.notes]);
+  }, [draftStorageKey, step, dispatchType, sourceWarehouseId, selectedHub, selectedFC, products, editedFields, invoicePrefix, topLevelEdits.notes]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -102,7 +180,10 @@ const BatchDispatchCreator = () => {
         const loadedWhs = whRes.data || [];
         setHubs(hubsRes.data || []);
         setWarehouses(loadedWhs);
-        if (!sourceWarehouseId && loadedWhs.length > 0) {
+        const currentSourceValid = sourceWarehouseId && loadedWhs.some(
+          w => w.id === sourceWarehouseId && (allowOtherCompanies || w.company_id === currentCompany?.id)
+        );
+        if (!currentSourceValid && loadedWhs.length > 0) {
           const defaultCentral = loadedWhs.find(w => w.warehouse_type === 'CENTRAL' && w.company_id === currentCompany?.id)
             || loadedWhs.find(w => w.warehouse_type === 'CENTRAL')
             || loadedWhs.find(w => w.company_id === currentCompany?.id)
@@ -118,7 +199,7 @@ const BatchDispatchCreator = () => {
       }
     };
     fetchData();
-  }, [allowOtherCompanies]);
+  }, [allowOtherCompanies, currentCompany?.id]);
 
 
 
@@ -187,9 +268,12 @@ const BatchDispatchCreator = () => {
     const destFC = warehouses.find(w => w.id === selectedFC);
     const destHub = hubs.find(h => h.id === selectedHub) || destFC;
     
-    // Use real next automated GST bill number and live current date unless user explicitly overrides
-    const autoInvNo = autoNextInvoice?.formatted_next_number || 'AUTO-GST';
-    const currentNowIso = new Date().toISOString();
+    // Use real next automated GST bill number, Dispatch/Challan number, and live IST date unless user explicitly overrides
+    const autoInvNo = dispatchPreview?.invoice?.formatted_next_number || autoNextInvoice?.formatted_next_number || `${invoicePrefix || 'GST'}-AUTO`;
+    const autoDispatchNo = dispatchPreview?.dispatch?.formatted_next_number || 'AUTO-DISPATCH';
+    const currentNowLocal = dispatchPreview?.server_now_ist || getLocalDateTimeNow();
+    const effectiveInvNo = (topLevelEdits.invoice_number || '').trim() || autoInvNo;
+    const effectiveDate = (topLevelEdits.invoice_date || '').trim() || currentNowLocal;
     
     const seller = {
       name: currentCompany?.legal_name || currentCompany?.name || 'Seller Name (Configure in Settings)',
@@ -265,8 +349,9 @@ const BatchDispatchCreator = () => {
     });
 
     const mockInvoice = {
-      invoice_number: topLevelEdits.invoice_number || autoInvNo,
-      date: topLevelEdits.invoice_date || currentNowIso,
+      invoice_number: effectiveInvNo,
+      date: effectiveDate,
+      invoice_date: effectiveDate,
       delivery_note: topLevelEdits.notes,
       invoice_type: 'B2B',
       company: seller,
@@ -284,8 +369,8 @@ const BatchDispatchCreator = () => {
     };
     
     const mockChallan = {
-      challan_number: `DC-AUTO`,
-      challan_date: topLevelEdits.invoice_date || currentNowIso,
+      challan_number: autoDispatchNo,
+      challan_date: effectiveDate,
       seller_snapshot: seller,
       buyer_snapshot: buyer,
       shipping_snapshot: shipping,
@@ -310,19 +395,20 @@ const BatchDispatchCreator = () => {
       
       let headers = {};
 
-      await api.post('/api/fc-dispatches/', {
+      const res = await api.post('/api/fc-dispatches/', {
         idempotency_key: idempotencyKeyRef.current,
         warehouse_ids: [selectedFC],
         hub_id: selectedHub ? parseInt(selectedHub, 10) : null,
         dispatch_type: dispatchType,
         source_warehouse_id: resolvedSourceId,
+        invoice_prefix: invoicePrefix || 'GST',
         items: (products || []).map(p => ({ 
           product_id: p.id, 
           quantity: p.transferQty,
           ...((editedFields && editedFields[p.id]) || {})
         })),
-        edited_invoice_number: (topLevelEdits && topLevelEdits.invoice_number) || null,
-        edited_invoice_date: (topLevelEdits && topLevelEdits.invoice_date) || null,
+        edited_invoice_number: (topLevelEdits && topLevelEdits.invoice_number && topLevelEdits.invoice_number.trim()) || null,
+        edited_invoice_date: (topLevelEdits && topLevelEdits.invoice_date && topLevelEdits.invoice_date.trim()) || null,
         edited_notes: (topLevelEdits && topLevelEdits.notes) || null
       }, { headers });
       
@@ -332,7 +418,8 @@ const BatchDispatchCreator = () => {
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       queryClient.invalidateQueries({ queryKey: ['dispatches'] });
       queryClient.invalidateQueries({ queryKey: ['nextInvoiceNumber'] });
-      toast.success('Dispatch created successfully');
+      const createdNums = (res.data?.dispatches || []).map(d => d.dispatch_number).filter(Boolean).join(', ');
+      toast.success(createdNums ? `Dispatch created: ${createdNums}` : 'Dispatch created successfully');
       try {
         localStorage.removeItem(draftStorageKey);
         localStorage.removeItem('jspl_wizard_draft');
@@ -344,7 +431,7 @@ const BatchDispatchCreator = () => {
       setTopLevelEdits({ invoice_number: '', invoice_date: '', notes: '' });
       setSelectedHub('');
       setSelectedFC('');
-      posService.getNextInvoiceNumber('GST', currentCompany?.id).then(setAutoNextInvoice).catch(() => {});
+      fetchLivePreview('', invoicePrefix);
     } catch (err) {
       console.error(err);
       let errorMsg = 'Error creating dispatch';
@@ -668,24 +755,83 @@ const BatchDispatchCreator = () => {
                 </div>
               </div>
               
+              {/* Automated Number & Date Banner */}
+              <div style={{marginTop: '20px', backgroundColor: '#f0fdf4', padding: '16px', borderRadius: '8px', border: '1px solid #86efac'}}>
+                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '10px'}}>
+                  <h4 style={{margin: 0, fontSize: '14px', fontWeight: 'bold', color: '#166534'}}>
+                    Automated Document Numbers & Date ({dispatchPreview?.company_code || (isBkr ? 'BKR' : 'JSPL')})
+                  </h4>
+                  {!isBkr && (
+                    <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
+                      <label style={{fontSize: '12px', fontWeight: 600, color: '#166534'}}>Invoice Series:</label>
+                      <select
+                        value={invoicePrefix}
+                        onChange={e => setInvoicePrefix(e.target.value)}
+                        style={{padding: '4px 10px', borderRadius: '6px', border: '1px solid #86efac', fontWeight: 600, fontSize: '12px', backgroundColor: '#fff'}}
+                      >
+                        <option value="GST">GST- (JSPL B2B)</option>
+                        <option value="JGST">JGST- (JSPL)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px', fontSize: '13px'}}>
+                  <div style={{backgroundColor: '#fff', padding: '10px 12px', borderRadius: '6px', border: '1px solid #dcfce7'}}>
+                    <div style={{fontSize: '11px', color: '#6b7280'}}>Prev Bill No. → Next Auto Bill No.</div>
+                    <div style={{marginTop: '4px', fontWeight: 600}}>
+                      <span style={{color: '#4b5563'}}>{dispatchPreview?.invoice?.formatted_last_number || autoNextInvoice?.formatted_last_number || 'None'}</span>
+                      {' → '}
+                      <span style={{color: '#15803d', fontSize: '14px'}}>{dispatchPreview?.invoice?.formatted_next_number || autoNextInvoice?.formatted_next_number || 'Loading...'}</span>
+                    </div>
+                  </div>
+                  <div style={{backgroundColor: '#fff', padding: '10px 12px', borderRadius: '6px', border: '1px solid #dcfce7'}}>
+                    <div style={{fontSize: '11px', color: '#6b7280'}}>Next Auto Dispatch / Challan No.</div>
+                    <div style={{marginTop: '4px', fontWeight: 600, color: '#1d4ed8', fontSize: '13px'}}>
+                      {dispatchPreview?.dispatch?.formatted_next_number || 'Select State Hub'}
+                    </div>
+                  </div>
+                  <div style={{backgroundColor: '#fff', padding: '10px 12px', borderRadius: '6px', border: '1px solid #dcfce7'}}>
+                    <div style={{fontSize: '11px', color: '#6b7280'}}>Auto Document Date</div>
+                    <div style={{marginTop: '4px', fontWeight: 600, color: '#111827'}}>
+                      Today ({dispatchPreview?.server_date_display || formatDate(new Date())})
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               {/* Top-Level Edits */}
-              <div style={{marginTop: '24px', backgroundColor: '#f9fafb', padding: '16px', borderRadius: '8px', border: '1px solid #e5e7eb'}}>
-                <h4 style={{margin: '0 0 12px 0', fontSize: '14px', fontWeight: 'bold'}}>Document Overrides (Optional)</h4>
+              <div style={{marginTop: '16px', backgroundColor: '#f9fafb', padding: '16px', borderRadius: '8px', border: '1px solid #e5e7eb'}}>
+                <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px'}}>
+                  <h4 style={{margin: 0, fontSize: '14px', fontWeight: 'bold'}}>Document Overrides (Optional — leave blank for Auto)</h4>
+                  {(topLevelEdits.invoice_number || topLevelEdits.invoice_date) && (
+                    <button
+                      type="button"
+                      onClick={() => setTopLevelEdits({...topLevelEdits, invoice_number: '', invoice_date: ''})}
+                      style={{padding: '4px 10px', fontSize: '12px', borderRadius: '6px', border: '1px solid #d1d5db', backgroundColor: '#fff', cursor: 'pointer'}}
+                    >
+                      Reset to Auto Number & Today
+                    </button>
+                  )}
+                </div>
                 <div style={{display: 'flex', gap: '16px', flexWrap: 'wrap'}}>
                   <div style={{flex: '1 1 200px'}}>
-                    <label style={{display: 'block', fontSize: '12px', marginBottom: '4px'}}>Custom Invoice Number</label>
+                    <label style={{display: 'block', fontSize: '12px', marginBottom: '4px'}}>Custom Invoice Number (Optional)</label>
                     <input 
-                      type="text" 
+                      type="text"
+                      name="fc_custom_invoice_number_override"
+                      autoComplete="off"
                       className={styles.inputField} 
                       value={topLevelEdits.invoice_number} 
                       onChange={e => setTopLevelEdits({...topLevelEdits, invoice_number: e.target.value})} 
-                      placeholder={autoNextInvoice?.formatted_next_number ? `Leave blank for auto (${autoNextInvoice.formatted_next_number})` : 'Leave blank for auto-generation'}
+                      placeholder={(dispatchPreview?.invoice?.formatted_next_number || autoNextInvoice?.formatted_next_number) ? `Auto: ${dispatchPreview?.invoice?.formatted_next_number || autoNextInvoice.formatted_next_number}` : 'Leave blank for auto-generation'}
                     />
                   </div>
                   <div style={{flex: '1 1 200px'}}>
-                    <label style={{display: 'block', fontSize: '12px', marginBottom: '4px'}}>Custom Invoice Date</label>
+                    <label style={{display: 'block', fontSize: '12px', marginBottom: '4px'}}>Custom Invoice Date (Optional — blank = Today)</label>
                     <input 
-                      type="datetime-local" 
+                      type="datetime-local"
+                      name="fc_custom_invoice_date_override"
+                      autoComplete="off"
                       className={styles.inputField} 
                       value={topLevelEdits.invoice_date} 
                       onChange={e => setTopLevelEdits({...topLevelEdits, invoice_date: e.target.value})} 

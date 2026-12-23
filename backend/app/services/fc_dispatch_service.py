@@ -37,12 +37,72 @@ class FCDispatchBatchRequest(BaseModel):
     warehouse_ids: List[int] # Dest FCs
     hub_id: Optional[int] = None # Optional manual override from frontend
     items: List[FCDispatchRequestItem]
+    invoice_prefix: Optional[str] = "GST"
     edited_invoice_number: Optional[str] = None
     edited_invoice_date: Optional[str] = None
     edited_notes: Optional[str] = None
     payment_method: Optional[str] = None
 
 class FCDispatchService:
+    @staticmethod
+    def get_dispatch_preview(
+        db: Session,
+        company_id: int,
+        hub_id: Optional[int] = None,
+        invoice_prefix: Optional[str] = "GST",
+    ) -> dict:
+        """Preview next automated Tax Invoice number, Dispatch/Challan number, and live IST timestamp."""
+        from datetime import date, datetime, timedelta, timezone
+        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+        d = ist_now.date()
+        start_year = d.year if d.month >= 4 else d.year - 1
+        end_year = start_year + 1
+        fy = f"{str(start_year)[-2:]}-{str(end_year)[-2:]}"
+
+        company = db.query(Company).filter(Company.id == company_id).first()
+        company_code = (company.code if company and company.code else f"CO{company_id}").strip().upper()
+        prefix = (invoice_prefix or "GST").strip().upper() or "GST"
+
+        invoice_preview = DocumentNumberService.get_next_number_preview(
+            db=db,
+            company_id=company_id,
+            document_type=DocumentTypeEnum.SALE,
+            fiscal_year=fy,
+            prefix_override=prefix,
+        )
+
+        dispatch_preview = None
+        hub_code = None
+        if hub_id:
+            hub = db.query(StateHub).filter(StateHub.id == hub_id).first()
+            if hub and hub.hub_code:
+                hub_code = hub.hub_code.strip().upper()
+                dispatch_prefix = f"{company_code}/WHT/{hub_code}"
+                dispatch_preview = DocumentNumberService.get_next_number_preview(
+                    db=db,
+                    company_id=company_id,
+                    document_type=DocumentTypeEnum.DISPATCH,
+                    fiscal_year=fy,
+                    prefix_override=dispatch_prefix,
+                )
+                if dispatch_preview is not None:
+                    last_d_num = dispatch_preview.get("last_number") or 0
+                    dispatch_preview["formatted_last_number"] = (
+                        f"{dispatch_prefix}/{fy}/{last_d_num:05d}" if last_d_num > 0 else None
+                    )
+
+        return {
+            "company_id": company_id,
+            "company_code": company_code,
+            "fiscal_year": fy,
+            "hub_id": hub_id,
+            "hub_code": hub_code,
+            "invoice": invoice_preview,
+            "dispatch": dispatch_preview,
+            "server_now_ist": ist_now.strftime("%Y-%m-%dT%H:%M"),
+            "server_date_display": ist_now.strftime("%d/%m/%Y"),
+        }
+
     @staticmethod
     def _generate_dispatch_number(db: Session, company_id: int, hub_code: str, company_code: str = "CO") -> str:
         # We need a robust sequence that is concurrency-safe.
@@ -358,6 +418,8 @@ class FCDispatchService:
                 if request.edited_invoice_number and str(request.edited_invoice_number).strip():
                     custom_inv_number = request.edited_invoice_number
 
+                effective_prefix = (request.invoice_prefix or "GST").strip().upper() or "GST"
+
                 # Use edited top-level fields if provided
                 pos_request = PosCheckoutRequest(
                     customer_name=hub.hub_name,
@@ -366,7 +428,7 @@ class FCDispatchService:
                     customer_state=hub.state,
                     customer_state_code=hub.state_code,
                     invoice_type="B2B",
-                    invoice_prefix="GST",
+                    invoice_prefix=effective_prefix,
                     payment_method=(request.payment_method or "Credit").strip() if request.payment_method else "Credit",
                     total_taxable_amount=taxable_total,
                     total_tax=tax_total,
@@ -420,6 +482,7 @@ class FCDispatchService:
                 challan_data = {
                     "sale_id": sale_id,
                     "challan_number": dispatch_num,
+                    "challan_date": custom_inv_date,
                     "remarks": f"{request.dispatch_type} Dispatch from {source_warehouse.code}",
                     "shipping_snapshot": {
                         "name": dest_warehouse.name,

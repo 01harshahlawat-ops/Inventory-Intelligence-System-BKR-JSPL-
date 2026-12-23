@@ -95,6 +95,22 @@ def get_dispatches(
         logging.getLogger(__name__).error(str(e), exc_info=True)
         raise HTTPException(status_code=500, detail="An internal error occurred.")
 
+@router.get("/next-preview")
+def get_dispatch_next_preview(
+    hub_id: Optional[int] = Query(None, description="Destination hub ID for dispatch/challan number preview"),
+    invoice_prefix: str = Query("GST", description="Invoice series prefix (e.g., GST, JGST)"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    company_id: int = Depends(get_current_company_id),
+):
+    """Preview automated Tax Invoice number, Dispatch/Challan number, and live IST date/time."""
+    return FCDispatchService.get_dispatch_preview(
+        db=db,
+        company_id=company_id,
+        hub_id=hub_id,
+        invoice_prefix=invoice_prefix,
+    )
+
 @router.get("/inventory")
 def get_dispatch_inventory(
     source_warehouse_id: int = Query(..., description="ID of the source warehouse"),

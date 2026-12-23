@@ -57,9 +57,23 @@ class DeliveryChallanService:
                         "state": sale.customer_state
                     }
 
+        challan_date_val = challan_data.get("challan_date")
+        parsed_challan_date = None
+        if challan_date_val:
+            if isinstance(challan_date_val, datetime):
+                parsed_challan_date = challan_date_val
+            elif isinstance(challan_date_val, str) and challan_date_val.strip():
+                try:
+                    parsed_challan_date = datetime.fromisoformat(challan_date_val.strip().replace("Z", "+00:00"))
+                    if parsed_challan_date.tzinfo is not None:
+                        parsed_challan_date = parsed_challan_date.replace(tzinfo=None)
+                except Exception:
+                    parsed_challan_date = None
+
         challan = DeliveryChallan(
             company_id=company_id,
             challan_number=challan_number,
+            challan_date=parsed_challan_date or datetime.utcnow(),
             sale_id=sale_id,
             seller_snapshot=seller_snapshot,
             buyer_snapshot=buyer_snapshot,
