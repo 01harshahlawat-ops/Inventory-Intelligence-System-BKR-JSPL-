@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { FiPlus, FiPrinter, FiArrowRightCircle, FiTrash2, FiX, FiCheck, FiSearch } from 'react-icons/fi';
+import { FiPlus, FiPrinter, FiArrowRightCircle, FiTrash2, FiX, FiCheck, FiSearch, FiEdit2, FiDownload } from 'react-icons/fi';
 import toast from 'react-hot-toast';
 import useCompanyStore from '../../stores/useCompanyStore';
 import { posService } from '../../services/pos';
 import { warehouseService } from '../../services/warehouse';
 import { deliveryChallanService } from '../../services/deliveryChallanService';
+import { downloadInvoicePdf } from '../../services/invoicePdfService';
 import api from '../../services/api';
 import { formatDate } from '../../utils/dateUtils';
 import SalesChallanRenderer from '../../components/delivery-challans/SalesChallanRenderer';
@@ -40,6 +41,10 @@ export default function SalesChallansPage() {
 
   const [activeTab, setActiveTab] = useState('list'); // 'list' | 'create'
   const [listSearch, setListSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [editingChallan, setEditingChallan] = useState(null);
+  const challanPrintRef = useRef(null);
 
   // Creator State
   const defaultChallanPrefix = isJspl ? 'CH' : 'SCH';
@@ -91,8 +96,12 @@ export default function SalesChallansPage() {
 
   // Queries
   const { data: challans = [], isLoading: loadingList, refetch: refetchList } = useQuery({
-    queryKey: ['salesChallans', currentCompany?.id],
-    queryFn: () => deliveryChallanService.getSalesChallans(),
+    queryKey: ['salesChallans', currentCompany?.id, dateFrom, dateTo],
+    queryFn: () =>
+      deliveryChallanService.getSalesChallans({
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
+      }),
     enabled: !!currentCompany?.id,
   });
 
@@ -227,6 +236,102 @@ export default function SalesChallansPage() {
     setShowCustDropdown(false);
   };
 
+  const resetFormState = () => {
+    setEditingChallan(null);
+    setChallanPrefix(isJspl ? 'CH' : 'SCH');
+    setAutoIncrement(true);
+    setCustomChallanNo('');
+    setChallanDate(new Date().toISOString().slice(0, 10));
+    setPaymentTerms('CREDIT');
+    setSalesman('NIL');
+    setInvoiceType('B2C');
+    setCustomer({
+      name: '',
+      mobile: '',
+      phone: '',
+      gstin: '',
+      address: '',
+      state: 'Chandigarh',
+      state_code: '04',
+    });
+    setCart([]);
+  };
+
+  const startEditChallan = (challan) => {
+    if (!challan) return;
+    const shipMeta = challan.shipping_snapshot || {};
+    const buyer = challan.buyer_snapshot || {};
+    const seller = challan.seller_snapshot || {};
+    const extrasByIdx = {};
+    (shipMeta.item_extras || []).forEach((ex) => {
+      if (ex && ex.index !== undefined) extrasByIdx[ex.index] = ex;
+    });
+    const prefFromNo =
+      shipMeta.series_prefix ||
+      (challan.challan_number && challan.challan_number.includes('-')
+        ? challan.challan_number.split('-')[0]
+        : isJspl
+        ? 'CH'
+        : 'SCH');
+
+    setEditingChallan(challan);
+    setChallanPrefix(prefFromNo.toUpperCase());
+    setAutoIncrement(false);
+    setCustomChallanNo(challan.challan_number || '');
+    const rawDt = challan.challan_date || challan.created_at;
+    setChallanDate(rawDt ? String(rawDt).slice(0, 10) : new Date().toISOString().slice(0, 10));
+    if (shipMeta.warehouse_id) setWarehouseId(String(shipMeta.warehouse_id));
+    if (seller.godown) setGodown(seller.godown);
+    setDeductInventory(shipMeta.deducted_inventory !== undefined ? Boolean(shipMeta.deducted_inventory) : true);
+    setPaymentTerms((buyer.payment_terms || challan.transport_mode || 'CREDIT').toUpperCase());
+    setSalesman(buyer.salesman || 'NIL');
+    setInvoiceType((buyer.invoice_type || (buyer.gstin ? 'B2B' : 'B2C')).toUpperCase());
+    setCustomer({
+      name: buyer.name || '',
+      mobile: buyer.mobile || buyer.phone || '',
+      phone: buyer.phone || buyer.mobile || '',
+      gstin: buyer.gstin || '',
+      address: buyer.address || '',
+      state: buyer.state || 'Chandigarh',
+      state_code: buyer.state_code || '04',
+    });
+    setCart(
+      (challan.items || []).map((it, idx) => {
+        const ext = extrasByIdx[idx] || {};
+        return {
+          product_id: it.product_id || null,
+          sku: it.sku_snapshot || '',
+          product_name: it.product_name_snapshot || it.sku_snapshot || '',
+          pack_grade: ext.pack_grade || '',
+          hsn_sac: it.hsn_snapshot || '',
+          unit: it.unit_snapshot || 'PCS',
+          quantity: Number(it.quantity || 1),
+          free_qty: Number(ext.free_qty || 0),
+          selling_price: Number(Number(it.unit_price || 0).toFixed(2)),
+          cd_percent: Number(Number(ext.cd_percent || 0).toFixed(2)),
+          sch_value: ext.sch_value || '',
+          gst_rate: Number(Number(it.tax_rate || 0).toFixed(2)),
+        };
+      })
+    );
+    setActiveTab('create');
+  };
+
+  const handlePrintChallan = () => {
+    const originalTitle = document.title;
+    document.title = previewChallan?.challan_number || 'Sales_Challan';
+    window.print();
+    setTimeout(() => {
+      document.title = originalTitle;
+    }, 1000);
+  };
+
+  const handleDownloadChallanPdf = () => {
+    if (challanPrintRef.current && previewChallan) {
+      downloadInvoicePdf(challanPrintRef.current, previewChallan.challan_number || previewChallan.id);
+    }
+  };
+
   const handleCreateChallan = async (e) => {
     e.preventDefault();
     if (!customer.name.trim()) {
@@ -237,7 +342,7 @@ export default function SalesChallansPage() {
       toast.error('Please add at least one product.');
       return;
     }
-    if (!autoIncrement && !customChallanNo.trim()) {
+    if (!editingChallan && !autoIncrement && !customChallanNo.trim()) {
       toast.error('Enter a Challan Number or enable Auto-Increment.');
       return;
     }
@@ -272,25 +377,30 @@ export default function SalesChallansPage() {
           unit: row.unit || 'PCS',
           quantity: Number(row.quantity || 1),
           free_qty: Number(row.free_qty || 0),
-          selling_price: Number(row.selling_price || 0),
-          cd_percent: Number(row.cd_percent || 0),
+          selling_price: Number(Number(row.selling_price || 0).toFixed(2)),
+          cd_percent: Number(Number(row.cd_percent || 0).toFixed(2)),
           sch_value: row.sch_value || '',
-          gst_rate: Number(row.gst_rate || 0),
+          gst_rate: Number(Number(row.gst_rate || 0).toFixed(2)),
         })),
       };
 
-      const created = await deliveryChallanService.createSalesChallan(payload);
-      toast.success(`Sales Challan ${created.challan_number} created & customer saved!`);
-      setCart([]);
-      setCustomChallanNo('');
-      setPreviewChallan(created);
+      const saved = editingChallan
+        ? await deliveryChallanService.updateSalesChallan(editingChallan.id, payload)
+        : await deliveryChallanService.createSalesChallan(payload);
+      toast.success(
+        editingChallan
+          ? `Sales Challan ${saved.challan_number} updated!`
+          : `Sales Challan ${saved.challan_number} created & customer saved!`
+      );
+      resetFormState();
+      setPreviewChallan(saved);
       setActiveTab('list');
       refetchList();
       refetchNext();
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
     } catch (err) {
-      toast.error(err.response?.data?.detail || err.message || 'Failed to create Sales Challan');
+      toast.error(err.response?.data?.detail || err.message || 'Failed to save Sales Challan');
     } finally {
       setSubmitting(false);
     }
@@ -393,14 +503,33 @@ export default function SalesChallansPage() {
 
   const filteredChallans = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
-    if (!q) return challans;
-    return challans.filter(
-      (c) =>
+    return challans.filter((c) => {
+      if (dateFrom || dateTo) {
+        const rawDt = c.challan_date || c.created_at;
+        const isoDay = rawDt ? String(rawDt).slice(0, 10) : '';
+        if (dateFrom && isoDay && isoDay < dateFrom) return false;
+        if (dateTo && isoDay && isoDay > dateTo) return false;
+      }
+      if (!q) return true;
+      return (
         (c.challan_number || '').toLowerCase().includes(q) ||
         (c.buyer_snapshot?.name || '').toLowerCase().includes(q) ||
         (c.converted_invoice_number || '').toLowerCase().includes(q)
-    );
-  }, [challans, listSearch]);
+      );
+    });
+  }, [challans, listSearch, dateFrom, dateTo]);
+
+  const registerNetTotal = useMemo(() => {
+    return filteredChallans.reduce((sum, c) => {
+      if (c.status === 'Cancelled') return sum;
+      const shipMeta = c.shipping_snapshot || {};
+      const netAmt =
+        shipMeta.net_amount !== undefined
+          ? Number(shipMeta.net_amount)
+          : (c.items || []).reduce((acc, it) => acc + Number(it.total_price || 0), 0);
+      return sum + Math.round(netAmt || 0);
+    }, 0);
+  }, [filteredChallans]);
 
   const seriesChoices = useMemo(() => {
     const list = ['GST', 'JGST', 'AFN', 'MFN'];
@@ -429,15 +558,49 @@ export default function SalesChallansPage() {
           <button
             type="button"
             className={`${styles.tabBtn} ${activeTab === 'create' ? styles.tabBtnActive : ''}`}
-            onClick={() => setActiveTab('create')}
+            onClick={() => {
+              if (editingChallan) resetFormState();
+              setActiveTab('create');
+            }}
           >
-            + New Sales Challan
+            {editingChallan ? `Editing ${editingChallan.challan_number}` : '+ New Sales Challan'}
           </button>
         </div>
       </div>
 
       {activeTab === 'create' ? (
         <form onSubmit={handleCreateChallan} className={`${styles.creatorGrid} ${styles.noPrint}`}>
+          {editingChallan && (
+            <div
+              style={{
+                gridColumn: '1 / -1',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                background: '#eff6ff',
+                border: '1px solid #93c5fd',
+                color: '#1e3a8a',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                fontSize: '13.5px',
+                fontWeight: 600,
+              }}
+            >
+              <span>
+                Editing Sales Challan: <strong>{editingChallan.challan_number}</strong> (Stock changes will reconcile automatically)
+              </span>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                onClick={() => {
+                  resetFormState();
+                  setActiveTab('list');
+                }}
+              >
+                <FiX /> Cancel Edit
+              </button>
+            </div>
+          )}
           {/* Left: Product Search & Cart */}
           <div>
             <div className={styles.card}>
@@ -833,21 +996,21 @@ export default function SalesChallansPage() {
                   <span>{cartTotals.roundOff.toFixed(2)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '16px', fontWeight: 700, color: '#0f172a', marginTop: '6px' }}>
-                  <span>Net Amount:</span>
-                  <span>₹{cartTotals.netAmount.toFixed(2)}</span>
+                  <span>Net Amount (Round Off):</span>
+                  <span>₹{Math.round(cartTotals.netAmount).toLocaleString('en-IN')}</span>
                 </div>
               </div>
 
               <button type="submit" className={styles.primaryBtn} style={{ width: '100%', justifyContent: 'center', marginTop: '14px' }} disabled={submitting}>
-                <FiCheck /> {submitting ? 'Saving Challan...' : 'Generate Sales Challan'}
+                <FiCheck /> {submitting ? 'Saving Challan...' : editingChallan ? `Save Changes (${editingChallan.challan_number})` : 'Generate Sales Challan'}
               </button>
             </div>
           </div>
         </form>
       ) : (
         <div className={`${styles.card} ${styles.noPrint}`}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px', flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative', flex: '1 1 280px', maxWidth: '420px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '12px', flexWrap: 'wrap' }}>
+            <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '380px' }}>
               <FiSearch style={{ position: 'absolute', left: '10px', top: '11px', color: '#94a3b8' }} />
               <input
                 type="text"
@@ -858,9 +1021,52 @@ export default function SalesChallansPage() {
                 onChange={(e) => setListSearch(e.target.value)}
               />
             </div>
-            <button type="button" className={styles.primaryBtn} onClick={() => setActiveTab('create')}>
-              <FiPlus /> New Sales Challan
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <label style={{ fontSize: '12px', fontWeight: 600, color: '#475569' }}>From</label>
+              <input
+                type="date"
+                className={styles.input}
+                style={{ width: 'auto' }}
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                title="From Date"
+              />
+              <span style={{ fontSize: '12.5px', color: '#64748b', fontWeight: 600 }}>to</span>
+              <input
+                type="date"
+                className={styles.input}
+                style={{ width: 'auto' }}
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                title="To Date"
+              />
+              {(dateFrom || dateTo) && (
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                onClick={() => {
+                  resetFormState();
+                  setActiveTab('create');
+                }}
+              >
+                <FiPlus /> New Sales Challan
+              </button>
+            </div>
+          </div>
+          <div style={{ fontSize: '12.5px', color: '#475569', marginBottom: '10px', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+            <span>Showing <strong>{filteredChallans.length}</strong> challans</span>
+            <span>Total Net Amount (Active + Converted): <strong>₹{registerNetTotal.toLocaleString('en-IN')}</strong></span>
           </div>
 
           <div className={styles.cartTableWrap}>
@@ -908,7 +1114,7 @@ export default function SalesChallansPage() {
                           )}
                         </td>
                         <td>{(c.items || []).length} items</td>
-                        <td style={{ textAlign: 'right', fontWeight: 700 }}>₹{Number(netAmt || 0).toFixed(2)}</td>
+                        <td style={{ textAlign: 'right', fontWeight: 700 }}>₹{Math.round(netAmt || 0).toLocaleString('en-IN')}</td>
                         <td>
                           <span
                             className={`${styles.badge} ${
@@ -942,6 +1148,9 @@ export default function SalesChallansPage() {
                             </button>
                             {!isConverted && !isCancelled && (
                               <>
+                                <button type="button" className={styles.secondaryBtn} onClick={() => startEditChallan(c)}>
+                                  <FiEdit2 /> Edit
+                                </button>
                                 <button type="button" className={styles.convertBtn} onClick={() => openConvertModal(c)}>
                                   <FiArrowRightCircle /> Convert to Bill
                                 </button>
@@ -968,29 +1177,47 @@ export default function SalesChallansPage() {
           <div className={styles.modalBox}>
             <div className={`${styles.modalHeader} ${styles.noPrint}`}>
               <h3 style={{ margin: 0 }}>Sales Challan: {previewChallan.challan_number}</h3>
-              <div style={{ display: 'flex', gap: '8px' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                 {!previewChallan.sale_id && previewChallan.status !== 'Cancelled' && (
-                  <button
-                    type="button"
-                    className={styles.convertBtn}
-                    onClick={() => {
-                      const target = previewChallan;
-                      setPreviewChallan(null);
-                      openConvertModal(target);
-                    }}
-                  >
-                    <FiArrowRightCircle /> Convert to Bill
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      onClick={() => {
+                        const target = previewChallan;
+                        setPreviewChallan(null);
+                        startEditChallan(target);
+                      }}
+                    >
+                      <FiEdit2 /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.convertBtn}
+                      onClick={() => {
+                        const target = previewChallan;
+                        setPreviewChallan(null);
+                        openConvertModal(target);
+                      }}
+                    >
+                      <FiArrowRightCircle /> Convert to Bill
+                    </button>
+                  </>
                 )}
-                <button type="button" className={styles.primaryBtn} onClick={() => window.print()}>
+                <button type="button" className={styles.primaryBtn} onClick={handlePrintChallan}>
                   <FiPrinter /> Print Challan
+                </button>
+                <button type="button" className={styles.secondaryBtn} onClick={handleDownloadChallanPdf}>
+                  <FiDownload /> PDF
                 </button>
                 <button type="button" className={styles.secondaryBtn} onClick={() => setPreviewChallan(null)}>
                   <FiX /> Close
                 </button>
               </div>
             </div>
-            <SalesChallanRenderer challan={previewChallan} />
+            <div className="print-only">
+              <SalesChallanRenderer challan={previewChallan} ref={challanPrintRef} />
+            </div>
           </div>
         </div>
       )}

@@ -38,8 +38,13 @@ export const deliveryChallanService = {
     return normalizeResponse(response.data);
   },
 
-  getSalesChallans: async () => {
-    const response = await api.get(`${API_ROUTES.DELIVERY_CHALLANS}/sales-challans`);
+  updateSalesChallan: async (id, payload) => {
+    const response = await api.put(`${API_ROUTES.DELIVERY_CHALLANS}/${id}/sales-challan`, payload);
+    return normalizeResponse(response.data);
+  },
+
+  getSalesChallans: async (params = {}) => {
+    const response = await api.get(`${API_ROUTES.DELIVERY_CHALLANS}/sales-challans`, { params });
     return normalizeResponse(response.data);
   },
 

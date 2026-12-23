@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
 from datetime import datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, case, or_
 from sqlalchemy.exc import IntegrityError
@@ -88,6 +89,10 @@ def _resolve_default_warehouse(db: Session, company_id: int) -> Warehouse:
 
 # Keep old name as alias
 _resolve_default_bkr_warehouse = _resolve_default_warehouse
+
+
+def _round_net_half_up(val: Optional[float]) -> float:
+    return float(int(Decimal(str(float(val or 0.0))).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
 
 
 def _generate_bill_number(company_code: str = "BKR") -> str:
@@ -624,9 +629,9 @@ def complete_sale(
 
             tally_sync_status=payload.tally_sync_status or "NOT_APPLICABLE",
             transaction_origin=payload.transaction_origin or "POS",
-            total_taxable_amount=payload.total_taxable_amount,
-            total_tax=payload.total_tax,
-            grand_total=payload.grand_total,
+            total_taxable_amount=round(float(payload.total_taxable_amount or 0.0), 2),
+            total_tax=round(float(payload.total_tax or 0.0), 2),
+            grand_total=_round_net_half_up(payload.grand_total),
             payment_method=payload.payment_method,
             payment_reference=payload.payment_reference,
             payment_remarks=payload.payment_remarks,
@@ -671,14 +676,14 @@ def complete_sale(
                 product_id=item.product_id,
                 sku=item.sku,
                 quantity=item.quantity,
-                selling_price=item.selling_price,
-                gst_rate=item.gst_rate,
-                taxable_amount=item.taxable_amount,
+                selling_price=round(float(item.selling_price or 0.0), 2),
+                gst_rate=round(float(item.gst_rate or 0.0), 2),
+                taxable_amount=round(float(item.taxable_amount or 0.0), 2),
                 cgst=it_cgst,
                 sgst=it_sgst,
                 igst=it_igst,
-                line_total=item.line_total,
-                discount=item.discount,
+                line_total=round(float(item.line_total or 0.0), 2),
+                discount=round(float(item.discount or 0.0), 2),
                 product_name=item.product_name or (product.name if product else None),
                 hsn_sac=final_hsn,
                 unit=item.unit or (product.unit if product else None),
@@ -1738,9 +1743,9 @@ def update_sale(
         sale.dispatch_document_number = payload.dispatch_document_number
         sale.dispatch_through = payload.dispatch_through
 
-        sale.total_taxable_amount = payload.total_taxable_amount
-        sale.total_tax = payload.total_tax
-        sale.grand_total = payload.grand_total
+        sale.total_taxable_amount = round(float(payload.total_taxable_amount or 0.0), 2)
+        sale.total_tax = round(float(payload.total_tax or 0.0), 2)
+        sale.grand_total = _round_net_half_up(payload.grand_total)
 
         sale.payment_method = payload.payment_method
         sale.payment_reference = payload.payment_reference
@@ -1934,17 +1939,17 @@ def update_sale(
                 # Update existing row
                 existing_item.product_id = product.id
                 existing_item.quantity = req_item.quantity
-                existing_item.selling_price = req_item.selling_price
-                existing_item.gst_rate = req_item.gst_rate
-                existing_item.taxable_amount = req_item.taxable_amount
+                existing_item.selling_price = round(float(req_item.selling_price or 0.0), 2)
+                existing_item.gst_rate = round(float(req_item.gst_rate or 0.0), 2)
+                existing_item.taxable_amount = round(float(req_item.taxable_amount or 0.0), 2)
                 existing_item.cgst = req_cgst
                 existing_item.sgst = req_sgst
                 existing_item.igst = req_igst
-                existing_item.line_total = req_item.line_total
+                existing_item.line_total = round(float(req_item.line_total or 0.0), 2)
                 existing_item.product_name = req_item.product_name or product.name
                 existing_item.hsn_sac = req_item.hsn_sac or product.hsn
                 existing_item.unit = req_item.unit or product.unit
-                existing_item.discount = req_item.discount or 0.0
+                existing_item.discount = round(float(req_item.discount or 0.0), 2)
 
                 del old_items[existing_item.id] # mark as processed
             else:
@@ -1954,17 +1959,17 @@ def update_sale(
                     product_id=product.id,
                     sku=product.sku,
                     quantity=req_item.quantity,
-                    selling_price=req_item.selling_price,
-                    gst_rate=req_item.gst_rate,
-                    taxable_amount=req_item.taxable_amount,
+                    selling_price=round(float(req_item.selling_price or 0.0), 2),
+                    gst_rate=round(float(req_item.gst_rate or 0.0), 2),
+                    taxable_amount=round(float(req_item.taxable_amount or 0.0), 2),
                     cgst=req_cgst,
                     sgst=req_sgst,
                     igst=req_igst,
-                    line_total=req_item.line_total,
+                    line_total=round(float(req_item.line_total or 0.0), 2),
                     product_name=req_item.product_name or product.name,
                     hsn_sac=req_item.hsn_sac or product.hsn,
                     unit=req_item.unit or product.unit,
-                    discount=req_item.discount or 0.0
+                    discount=round(float(req_item.discount or 0.0), 2)
                 )
                 db.add(new_sale_item)
 

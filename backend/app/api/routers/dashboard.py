@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, text
 from datetime import datetime, date
 
 from app.models.db import get_db
@@ -26,61 +26,53 @@ def get_alert_severity(alert_type: str) -> str:
 def get_dashboard_metrics(company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     """
     Returns KPI metrics and System Health for the Overview Dashboard.
+    Batches KPI aggregations into minimal SQL round-trips for fast startup over remote DBs.
     """
-    today = date.today().isoformat()
     today_start = datetime.combine(date.today(), datetime.min.time())
     tomorrow_start = datetime.combine(date.today(), datetime.max.time())
-    
-    # KPI Metrics
-    total_products = db.query(Product).filter(Product.company_id == company_id).count()
-    total_warehouses = db.query(Warehouse).filter(Warehouse.company_id == company_id).count()
-    total_inventory = db.query(func.sum(Inventory.current_qty)).filter(Inventory.company_id == company_id).scalar() or 0
-    # Negative stock (sum across warehouses < 0)
-    total_qty_subquery = db.query(
-        Inventory.product_id, 
-        func.sum(Inventory.current_qty).label("total_qty")
-    ).filter(Inventory.company_id == company_id).group_by(Inventory.product_id).subquery()
 
-    negative_stock_count = db.query(Product).filter(Product.company_id == company_id).outerjoin(
-        total_qty_subquery, Product.id == total_qty_subquery.c.product_id
-    ).filter(
-        func.coalesce(total_qty_subquery.c.total_qty, 0) < 0
-    ).count()
+    # 1. All scalar KPIs + stock health counts in a single SQL round-trip
+    kpi_sql = text("""
+        WITH prod_stock AS (
+            SELECT p.id, p.min_stock_level, COALESCE(SUM(i.current_qty), 0) AS total_qty
+            FROM products p
+            LEFT JOIN inventory i ON i.product_id = p.id AND i.company_id = :cid
+            WHERE p.company_id = :cid
+            GROUP BY p.id, p.min_stock_level
+        )
+        SELECT
+            (SELECT COUNT(*) FROM products WHERE company_id = :cid) AS total_products,
+            (SELECT COUNT(*) FROM warehouses WHERE company_id = :cid) AS total_warehouses,
+            (SELECT COALESCE(SUM(current_qty), 0) FROM inventory WHERE company_id = :cid) AS total_inventory,
+            (SELECT COUNT(*) FROM prod_stock WHERE total_qty < 0) AS negative_stock_count,
+            (SELECT COUNT(*) FROM prod_stock WHERE total_qty >= 0 AND min_stock_level > 0 AND total_qty < min_stock_level) AS low_stock_count,
+            (SELECT COUNT(*) FROM inventory_movements WHERE company_id = :cid AND timestamp >= :t_start AND timestamp <= :t_end) AS today_updates,
+            (SELECT COUNT(*) FROM alerts WHERE company_id = :cid AND is_resolved = false) AS active_alerts,
+            (SELECT COALESCE(SUM(grand_total), 0) FROM sales WHERE company_id = :cid AND status = 'Completed' AND sale_date >= :t_start AND sale_date <= :t_end) AS pos_revenue_today,
+            (SELECT COUNT(*) FROM sales WHERE company_id = :cid AND status = 'Completed' AND sale_date >= :t_start AND sale_date <= :t_end) AS pos_sales_count_today,
+            (SELECT COALESCE(SUM(si.quantity), 0) FROM sale_items si JOIN sales s ON s.id = si.sale_id WHERE s.company_id = :cid AND s.status = 'Completed' AND s.sale_date >= :t_start AND s.sale_date <= :t_end) AS pos_products_sold_today,
+            (SELECT COUNT(*) FROM sales_returns WHERE company_id = :cid AND status = 'Completed' AND created_at >= :t_start AND created_at <= :t_end) AS sales_returns_today,
+            (SELECT COALESCE(SUM(grand_total), 0) FROM sales_returns WHERE company_id = :cid AND status = 'Completed' AND created_at >= :t_start AND created_at <= :t_end) AS sales_return_value_today,
+            (SELECT COUNT(*) FROM sales_returns WHERE company_id = :cid AND status = 'Draft') AS pending_sales_returns,
+            (SELECT COUNT(*) FROM delivery_challans WHERE company_id = :cid AND created_at >= :t_start AND created_at <= :t_end) AS challans_today,
+            (SELECT COUNT(*) FROM fc_dispatches WHERE company_id = :cid AND dispatch_status = 'Draft') AS pending_dispatches,
+            (SELECT COUNT(*) FROM amazon_sync_logs WHERE company_id = :cid AND status = 'Failed') AS failed_amazon_syncs,
+            (SELECT COUNT(*) FROM acc_export_batches WHERE company_id = :cid AND status = 'Queued') AS pending_accounting_exports,
+            (SELECT MAX(timestamp) FROM inventory_movements WHERE company_id = :cid AND source = 'Upload') AS latest_upload_ts,
+            (SELECT MAX(start_time) FROM job_execution_logs WHERE company_id = :cid AND job_name LIKE 'Midnight Snapshot%') AS last_snapshot_time,
+            (SELECT MAX(start_time) FROM job_execution_logs WHERE company_id = :cid AND job_name LIKE 'Daily Replenishment Report%') AS last_replenishment_report,
+            (SELECT EXISTS(SELECT 1 FROM (SELECT status FROM job_execution_logs WHERE company_id = :cid ORDER BY start_time DESC LIMIT 10) rj WHERE status = 'Failed')) AS has_failed_job
+    """)
+    row = db.execute(kpi_sql, {"cid": company_id, "t_start": today_start, "t_end": tomorrow_start}).mappings().first()
 
-    # Low stock (sum across warehouses >= 0 but < min_stock_level)
-    low_stock_count = db.query(Product).filter(Product.company_id == company_id).outerjoin(
-        total_qty_subquery, Product.id == total_qty_subquery.c.product_id
-    ).filter(
-        func.coalesce(total_qty_subquery.c.total_qty, 0) >= 0,
-        func.coalesce(total_qty_subquery.c.total_qty, 0) < Product.min_stock_level,
-        Product.min_stock_level > 0 # only count if it actually HAS a minimum limit!
-    ).count()
-        
-    today_updates = db.query(InventoryMovement).filter(
-        InventoryMovement.company_id == company_id,
-        InventoryMovement.timestamp >= today_start, InventoryMovement.timestamp <= tomorrow_start
-    ).count()
-    
-    active_alerts = db.query(Alert).filter(Alert.company_id == company_id, Alert.is_resolved == False).count()
+    # 2. Latest Amazon Sync Log row
+    latest_amazon_sync = (
+        db.query(AmazonSyncLog)
+        .filter(AmazonSyncLog.company_id == company_id)
+        .order_by(AmazonSyncLog.sync_start_time.desc())
+        .first()
+    )
 
-    # System Health Information
-    latest_amazon_sync = db.query(AmazonSyncLog).filter(AmazonSyncLog.company_id == company_id).order_by(AmazonSyncLog.sync_start_time.desc()).first()
-    latest_inventory_upload = db.query(InventoryMovement).filter(InventoryMovement.company_id == company_id, InventoryMovement.source == "Upload").order_by(InventoryMovement.timestamp.desc()).first()
-    latest_snapshot_job = db.query(JobExecutionLog).filter(
-        JobExecutionLog.company_id == company_id,
-        JobExecutionLog.job_name.like("Midnight Snapshot%")
-    ).order_by(JobExecutionLog.start_time.desc()).first()
-    latest_report_job = db.query(JobExecutionLog).filter(
-        JobExecutionLog.company_id == company_id,
-        JobExecutionLog.job_name.like("Daily Replenishment Report%")
-    ).order_by(JobExecutionLog.start_time.desc()).first()
-    
-    # Check if there are any running/failed scheduler jobs recently
-    recent_jobs = db.query(JobExecutionLog).filter(JobExecutionLog.company_id == company_id).order_by(JobExecutionLog.start_time.desc()).limit(10).all()
-    scheduler_status = "Healthy"
-    if any(job.status == "Failed" for job in recent_jobs):
-        scheduler_status = "Warning"
-        
     amazon_sync_data = None
     if latest_amazon_sync:
         amazon_sync_data = {
@@ -92,157 +84,117 @@ def get_dashboard_metrics(company_id: int = Depends(get_current_company_id), db:
             "failed_items": latest_amazon_sync.failed_items,
             "unknown_skus": latest_amazon_sync.unknown_skus,
             "next_token": latest_amazon_sync.next_token,
-            "errors": latest_amazon_sync.errors
+            "errors": latest_amazon_sync.errors,
         }
 
-    # POS Metrics (BKR Only)
-    pos_revenue_today = 0
-    pos_sales_count_today = 0
-    pos_products_sold_today = 0
-    
-    company = db.query(Company).filter(Company.id == company_id).first()
-    pos_revenue_today = db.query(func.sum(Sale.grand_total)).filter(
-        Sale.company_id == company_id,
-        Sale.status == "Completed",
-        Sale.sale_date >= today_start, Sale.sale_date <= tomorrow_start
-    ).scalar() or 0
-    
-    pos_sales_count_today = db.query(Sale).filter(
-        Sale.company_id == company_id,
-        Sale.status == "Completed",
-        Sale.sale_date >= today_start, Sale.sale_date <= tomorrow_start
-    ).count()
-    
-    pos_products_sold_today = db.query(func.sum(SaleItem.quantity)).join(Sale).filter(
-        Sale.company_id == company_id,
-        Sale.status == "Completed",
-        Sale.sale_date >= today_start, Sale.sale_date <= tomorrow_start
-    ).scalar() or 0
-
-    sales_returns_today = db.query(SalesReturn).filter(
-        SalesReturn.company_id == company_id,
-        SalesReturn.status == 'Completed',
-        SalesReturn.created_at >= today_start, SalesReturn.created_at <= tomorrow_start
-    ).count()
-
-    sales_return_value_today = db.query(func.sum(SalesReturn.grand_total)).filter(
-        SalesReturn.company_id == company_id,
-        SalesReturn.status == 'Completed',
-        SalesReturn.created_at >= today_start, SalesReturn.created_at <= tomorrow_start
-    ).scalar() or 0.0
-
-    pending_sales_returns = db.query(SalesReturn).filter(
-        SalesReturn.company_id == company_id,
-        SalesReturn.status == 'Draft'
-    ).count()
-
-    challans_today = db.query(DeliveryChallan).filter(
-        DeliveryChallan.company_id == company_id,
-        DeliveryChallan.created_at >= today_start, DeliveryChallan.created_at <= tomorrow_start
-    ).count()
-
-    pending_dispatches = db.query(FCDispatch).filter(
-        FCDispatch.company_id == company_id,
-        FCDispatch.dispatch_status == 'Draft'
-    ).count()
-
-    failed_amazon_syncs = db.query(AmazonSyncLog).filter(
-        AmazonSyncLog.company_id == company_id,
-        AmazonSyncLog.status == 'Failed'
-    ).count()
-
-    pending_accounting_exports = db.query(AccountingExportBatch).filter(
-        AccountingExportBatch.company_id == company_id,
-        AccountingExportBatch.status == 'Queued'
-    ).count()
+    latest_upload_ts = row["latest_upload_ts"] if row else None
+    last_snapshot_time = row["last_snapshot_time"] if row else None
+    last_replen_time = row["last_replenishment_report"] if row else None
+    scheduler_status = "Warning" if (row and row["has_failed_job"]) else "Healthy"
 
     return {
         "kpis": {
-            "total_products": total_products,
-            "total_warehouses": total_warehouses,
-            "total_inventory": total_inventory,
-            "negative_stock_products": negative_stock_count,
-            "low_stock_products": low_stock_count,
-            "todays_inventory_updates": today_updates,
-            "active_alerts": active_alerts,
-            "pos_revenue_today": pos_revenue_today,
-            "pos_sales_count_today": pos_sales_count_today,
-            "pos_products_sold_today": pos_products_sold_today,
-            "sales_returns_today": sales_returns_today,
-            "sales_return_value_today": sales_return_value_today,
-            "pending_sales_returns": pending_sales_returns,
-            "challans_today": challans_today,
-            "pending_dispatches": pending_dispatches,
-            "failed_amazon_syncs": failed_amazon_syncs,
-            "pending_accounting_exports": pending_accounting_exports
+            "total_products": int(row["total_products"] or 0) if row else 0,
+            "total_warehouses": int(row["total_warehouses"] or 0) if row else 0,
+            "total_inventory": int(row["total_inventory"] or 0) if row else 0,
+            "negative_stock_products": int(row["negative_stock_count"] or 0) if row else 0,
+            "low_stock_products": int(row["low_stock_count"] or 0) if row else 0,
+            "todays_inventory_updates": int(row["today_updates"] or 0) if row else 0,
+            "active_alerts": int(row["active_alerts"] or 0) if row else 0,
+            "pos_revenue_today": float(row["pos_revenue_today"] or 0) if row else 0,
+            "pos_sales_count_today": int(row["pos_sales_count_today"] or 0) if row else 0,
+            "pos_products_sold_today": int(row["pos_products_sold_today"] or 0) if row else 0,
+            "sales_returns_today": int(row["sales_returns_today"] or 0) if row else 0,
+            "sales_return_value_today": float(row["sales_return_value_today"] or 0.0) if row else 0.0,
+            "pending_sales_returns": int(row["pending_sales_returns"] or 0) if row else 0,
+            "challans_today": int(row["challans_today"] or 0) if row else 0,
+            "pending_dispatches": int(row["pending_dispatches"] or 0) if row else 0,
+            "failed_amazon_syncs": int(row["failed_amazon_syncs"] or 0) if row else 0,
+            "pending_accounting_exports": int(row["pending_accounting_exports"] or 0) if row else 0,
         },
         "health": {
             "amazon_sync": amazon_sync_data,
-            "latest_inventory_upload": latest_inventory_upload.timestamp.isoformat() if latest_inventory_upload else None,
+            "latest_inventory_upload": latest_upload_ts.isoformat() if latest_upload_ts else None,
             "scheduler_status": scheduler_status,
-            "last_snapshot_time": latest_snapshot_job.start_time.isoformat() if latest_snapshot_job and latest_snapshot_job.start_time else None,
-            "last_replenishment_report": latest_report_job.start_time.isoformat() if latest_report_job and latest_report_job.start_time else None,
-        }
+            "last_snapshot_time": last_snapshot_time.isoformat() if last_snapshot_time else None,
+            "last_replenishment_report": last_replen_time.isoformat() if last_replen_time else None,
+        },
     }
 
 @router.get("/feed")
 def get_recent_activity(company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     """
-    Returns latest activities for the dashboard activity feed across multiple operational tables.
+    Returns latest activities for the dashboard activity feed across multiple operational tables
+    in a single UNION ALL SQL query.
     """
+    feed_sql = text("""
+        SELECT id, ts, kind, ref_str, extra_num, extra_status FROM (
+            (SELECT 'inv_' || im.id AS id, im.timestamp AS ts, 'inv' AS kind,
+                    COALESCE(p.sku, '') AS ref_str, COALESCE(im.qty_changed, 0) AS extra_num, '' AS extra_status
+             FROM inventory_movements im
+             LEFT JOIN products p ON p.id = im.product_id
+             WHERE im.company_id = :cid AND im.source = 'Upload'
+             ORDER BY im.timestamp DESC LIMIT 5)
+            UNION ALL
+            (SELECT 'disp_' || id AS id, created_at AS ts, 'disp' AS kind,
+                    COALESCE(dispatch_number, '') AS ref_str, 0 AS extra_num, '' AS extra_status
+             FROM fc_dispatches WHERE company_id = :cid
+             ORDER BY created_at DESC LIMIT 5)
+            UNION ALL
+            (SELECT 'ret_' || id AS id, created_at AS ts, 'ret' AS kind,
+                    COALESCE(return_number, '') AS ref_str, 0 AS extra_num, '' AS extra_status
+             FROM fc_returns WHERE company_id = :cid AND status = 'Completed'
+             ORDER BY created_at DESC LIMIT 5)
+            UNION ALL
+            (SELECT 'sync_' || id AS id, sync_start_time AS ts, 'sync' AS kind,
+                    '' AS ref_str, COALESCE(orders_processed, 0) AS extra_num, COALESCE(status, '') AS extra_status
+             FROM amazon_sync_logs WHERE company_id = :cid
+             ORDER BY sync_start_time DESC LIMIT 5)
+            UNION ALL
+            (SELECT 'srv_' || id AS id, created_at AS ts, 'srv' AS kind,
+                    COALESCE(service_number, '') AS ref_str, 0 AS extra_num, COALESCE(customer_name_snapshot, '') AS extra_status
+             FROM service_records WHERE company_id = :cid AND status = 'Completed'
+             ORDER BY created_at DESC LIMIT 5)
+        ) combined
+        WHERE ts IS NOT NULL
+        ORDER BY ts DESC
+        LIMIT 15
+    """)
+    rows = db.execute(feed_sql, {"cid": company_id}).mappings().all()
     activity_feed = []
-
-    # 1. Inventory Uploads
-    uploads = db.query(InventoryMovement).filter(
-        InventoryMovement.company_id == company_id,
-        InventoryMovement.source == 'Upload'
-    ).order_by(InventoryMovement.timestamp.desc()).limit(5).all()
-    for u in uploads:
-        activity_feed.append({
-            "id": f"inv_{u.id}", "timestamp": u.timestamp, "type": "Inventory Upload",
-            "description": f"Inventory updated via Excel upload for {u.product_sku}",
-            "status": "Success", "metadata": {"sku": u.product_sku, "qty_changed": u.qty_changed}
-        })
-
-    # 2. Dispatch Created
-    dispatches = db.query(FCDispatch).filter(FCDispatch.company_id == company_id).order_by(FCDispatch.created_at.desc()).limit(5).all()
-    for d in dispatches:
-        activity_feed.append({
-            "id": f"disp_{d.id}", "timestamp": d.created_at, "type": "Dispatch Created",
-            "description": f"Dispatch {d.dispatch_number} created",
-            "status": "Success", "metadata": {"dispatch_number": d.dispatch_number}
-        })
-
-    # 3. Return Completed
-    returns = db.query(FCReturn).filter(FCReturn.company_id == company_id, FCReturn.status == 'Completed').order_by(FCReturn.created_at.desc()).limit(5).all()
-    for r in returns:
-        activity_feed.append({
-            "id": f"ret_{r.id}", "timestamp": r.created_at, "type": "Return Completed",
-            "description": f"Return {r.return_number} marked as completed",
-            "status": "Success", "metadata": {"return_number": r.return_number}
-        })
-
-    # 4. Amazon Sync
-    syncs = db.query(AmazonSyncLog).filter(AmazonSyncLog.company_id == company_id).order_by(AmazonSyncLog.sync_start_time.desc()).limit(5).all()
-    for s in syncs:
-        activity_feed.append({
-            "id": f"sync_{s.id}", "timestamp": s.sync_start_time, "type": "Amazon Sync",
-            "description": f"Amazon Sync: {s.orders_processed} orders processed",
-            "status": "Success" if s.status == 'Success' else "Warning", "metadata": {"status": s.status}
-        })
-
-    # 5. Service Completed
-    services = db.query(ServiceRecord).filter(ServiceRecord.company_id == company_id, ServiceRecord.status == 'Completed').order_by(ServiceRecord.created_at.desc()).limit(5).all()
-    for s in services:
-        activity_feed.append({
-            "id": f"srv_{s.id}", "timestamp": s.created_at, "type": "Service Completed",
-            "description": f"Service {s.service_number} completed for {s.customer_name_snapshot}",
-            "status": "Success", "metadata": {"service_number": s.service_number}
-        })
-
-    # Sort all by timestamp descending and take top 15
-    activity_feed.sort(key=lambda x: x["timestamp"], reverse=True)
-    activity_feed = activity_feed[:15]
+    for r in rows:
+        kind = r["kind"]
+        if kind == "inv":
+            activity_feed.append({
+                "id": r["id"], "timestamp": r["ts"], "type": "Inventory Upload",
+                "description": f"Inventory updated via Excel upload for {r['ref_str']}",
+                "status": "Success", "metadata": {"sku": r["ref_str"], "qty_changed": r["extra_num"]},
+            })
+        elif kind == "disp":
+            activity_feed.append({
+                "id": r["id"], "timestamp": r["ts"], "type": "Dispatch Created",
+                "description": f"Dispatch {r['ref_str']} created",
+                "status": "Success", "metadata": {"dispatch_number": r["ref_str"]},
+            })
+        elif kind == "ret":
+            activity_feed.append({
+                "id": r["id"], "timestamp": r["ts"], "type": "Return Completed",
+                "description": f"Return {r['ref_str']} marked as completed",
+                "status": "Success", "metadata": {"return_number": r["ref_str"]},
+            })
+        elif kind == "sync":
+            activity_feed.append({
+                "id": r["id"], "timestamp": r["ts"], "type": "Amazon Sync",
+                "description": f"Amazon Sync: {r['extra_num']} orders processed",
+                "status": "Success" if r["extra_status"] == "Success" else "Warning",
+                "metadata": {"status": r["extra_status"]},
+            })
+        elif kind == "srv":
+            activity_feed.append({
+                "id": r["id"], "timestamp": r["ts"], "type": "Service Completed",
+                "description": f"Service {r['ref_str']} completed for {r['extra_status']}",
+                "status": "Success", "metadata": {"service_number": r["ref_str"]},
+            })
 
     return {"recent_activity": activity_feed}
 

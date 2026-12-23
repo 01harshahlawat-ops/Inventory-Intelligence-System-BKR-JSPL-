@@ -118,7 +118,7 @@ const SalesChallanRenderer = forwardRef(({ challan }, ref) => {
   });
 
   const rawNet = totalTaxable + (isInterState ? totalIgst : totalCgst + totalSgst);
-  const netAmount = shipMeta.net_amount !== undefined ? Number(shipMeta.net_amount) : Math.round(rawNet);
+  const netAmount = shipMeta.net_amount !== undefined ? Math.round(Number(shipMeta.net_amount)) : Math.round(rawNet);
   const roundOff = shipMeta.round_off !== undefined ? Number(shipMeta.round_off) : Number((netAmount - rawNet).toFixed(2));
 
   let wordsText = amountInWords(netAmount);
@@ -301,7 +301,7 @@ const SalesChallanRenderer = forwardRef(({ challan }, ref) => {
             </tr>
             <tr>
               <td colSpan="2" style={{ fontWeight: 700 }}>Net Amount</td>
-              <td className={styles.numCell}>{fmt2(netAmount)}</td>
+              <td className={styles.numCell}>{Math.round(netAmount)}</td>
             </tr>
           </tbody>
         </table>

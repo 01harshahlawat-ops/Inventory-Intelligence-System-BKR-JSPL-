@@ -6,7 +6,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, func, or_
+from sqlalchemy import desc, func, or_, case
 
 from app.models.db import get_db
 from app.models.schema import HalteWebsiteOrder, Inventory, InventoryMovement, Product, Company, Warehouse
@@ -115,31 +115,27 @@ def execute_order_deduction(db: Session, order: HalteWebsiteOrder, user_id: Opti
 
 @router.get("/stats")
 def get_halte_order_stats(db: Session = Depends(get_db)):
-    """Summary metrics of Halte.in website orders."""
-    total_orders = db.query(func.count(HalteWebsiteOrder.order_id)).scalar() or 0
-    total_revenue = db.query(func.sum(HalteWebsiteOrder.total_amount)).scalar() or 0.0
-    
-    pending_deduction = db.query(func.count(HalteWebsiteOrder.order_id)).filter(
-        HalteWebsiteOrder.inventory_status == "PENDING",
-        func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered", "processing"])
-    ).scalar() or 0
-
-    deducted_count = db.query(func.count(HalteWebsiteOrder.order_id)).filter(
-        HalteWebsiteOrder.inventory_status == "DEDUCTED"
-    ).scalar() or 0
-
-    unpaid_count = db.query(func.count(HalteWebsiteOrder.order_id)).filter(
-        func.lower(HalteWebsiteOrder.order_state) == "unpaid"
-    ).scalar() or 0
+    """Summary metrics of Halte.in website orders in a single aggregate query."""
+    row = db.query(
+        func.count(HalteWebsiteOrder.order_id).label("total_orders"),
+        func.coalesce(func.sum(HalteWebsiteOrder.total_amount), 0.0).label("total_revenue"),
+        func.count(case((
+            (HalteWebsiteOrder.inventory_status == "PENDING")
+            & (func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered", "processing"])),
+            1,
+        ))).label("pending_deduction"),
+        func.count(case((HalteWebsiteOrder.inventory_status == "DEDUCTED", 1))).label("deducted_count"),
+        func.count(case((func.lower(HalteWebsiteOrder.order_state) == "unpaid", 1))).label("unpaid_count"),
+    ).first()
 
     return {
-        "total_orders": total_orders,
-        "total_revenue": round(float(total_revenue), 2),
-        "pending_deduction": pending_deduction,
-        "deducted_count": deducted_count,
-        "unpaid_count": unpaid_count,
+        "total_orders": int(row.total_orders or 0) if row else 0,
+        "total_revenue": round(float(row.total_revenue or 0.0), 2) if row else 0.0,
+        "pending_deduction": int(row.pending_deduction or 0) if row else 0,
+        "deducted_count": int(row.deducted_count or 0) if row else 0,
+        "unpaid_count": int(row.unpaid_count or 0) if row else 0,
         "warehouse_code": "VSHB",
-        "company_name": "JSPL"
+        "company_name": "JSPL",
     }
 
 

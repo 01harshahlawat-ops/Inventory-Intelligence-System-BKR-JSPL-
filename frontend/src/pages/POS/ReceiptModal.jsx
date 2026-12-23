@@ -92,8 +92,8 @@ const ReceiptModal = ({ receipt, onClose, isPreview, onComplete, isPending }) =>
             <span>₹{(receipt.totals?.total_tax || 0).toFixed(2)}</span>
           </div>
           <div className={`${styles.row} ${styles.bold}`} style={{fontSize: '18px', marginTop: '8px'}}>
-            <span>Grand Total:</span>
-            <span>₹{(receipt.totals?.grand_total || 0).toFixed(2)}</span>
+            <span>Grand Total (Round Off):</span>
+            <span>₹{Math.round(receipt.totals?.grand_total || 0)}</span>
           </div>
 
           <div className={styles.divider}></div>

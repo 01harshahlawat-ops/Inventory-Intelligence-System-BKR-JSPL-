@@ -3,8 +3,10 @@ import { API_ROUTES } from '../constants/apiRoutes';
 import { normalizeResponse } from '../utils/normalizeResponse';
 
 export const warehouseService = {
-  getWarehouses: async () => {
-    const response = await api.get(`${API_ROUTES.WAREHOUSES}/`);
+  getWarehouses: async (includeStats = false) => {
+    const response = await api.get(`${API_ROUTES.WAREHOUSES}/`, {
+      params: includeStats ? { include_stats: true } : undefined,
+    });
     return normalizeResponse(response.data);
   },
 

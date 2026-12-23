@@ -62,7 +62,7 @@ const Overview = () => {
     queryClient.invalidateQueries({ queryKey: ['halte-service-stats'] });
   };
 
-  if (metricsPending || activityPending || alertsPending || returnPending) {
+  if (metricsPending) {
     return (
       <PageContainer title="Overview Dashboard">
         <DashboardSkeleton />
@@ -70,7 +70,7 @@ const Overview = () => {
     );
   }
 
-  if (metricsError || activityError || alertsError) {
+  if (metricsError) {
     return (
       <PageContainer
         title="Overview Dashboard"

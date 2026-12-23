@@ -323,15 +323,27 @@
   .noPrint {
     display: none !important;
   }
+  .container {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
   .modalOverlay {
-    position: static;
-    background: transparent;
-    padding: 0;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
   .modalBox {
-    box-shadow: none;
-    max-width: 100%;
-    max-height: none;
-    padding: 0;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
 }

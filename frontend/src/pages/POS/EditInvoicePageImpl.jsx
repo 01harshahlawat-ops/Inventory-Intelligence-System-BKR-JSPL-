@@ -352,9 +352,9 @@ const EditInvoicePage = () => {
 
     const isService = product.sku === 'SERVICE CHARGE' || (product.hsn_sac === '9987' && product.unit === 'SERV');
     const initialGst = product.default_gst_rate !== null && product.default_gst_rate !== undefined ? product.default_gst_rate : 18;
-    const initialPrice = product.default_price || (isService ? 0 : 0);
-    const taxable = initialPrice * 1;
-    const gstAmount = taxable * (initialGst / 100);
+    const initialPrice = parseFloat(Number(product.default_price || product.item_rate || 0).toFixed(2));
+    const taxable = parseFloat((initialPrice * 1).toFixed(2));
+    const gstAmount = parseFloat((taxable * (initialGst / 100)).toFixed(2));
 
     const newItem = {
       product_id: product.id,
@@ -369,10 +369,10 @@ const EditInvoicePage = () => {
       discount_percent: 0,
       discount: 0,
       taxable_amount: taxable,
-      cgst: isInterState ? 0 : gstAmount / 2,
-      sgst: isInterState ? 0 : gstAmount / 2,
+      cgst: isInterState ? 0 : parseFloat((gstAmount / 2).toFixed(2)),
+      sgst: isInterState ? 0 : parseFloat((gstAmount / 2).toFixed(2)),
       igst: isInterState ? gstAmount : 0,
-      line_total: taxable + gstAmount,
+      line_total: parseFloat((taxable + gstAmount).toFixed(2)),
       available_stock: isService ? 999999 : product.available_stock,
       unit: product.unit || (isService ? 'SERV' : 'PCS'),
       pack_grade: product.pack_grade || (isService ? 'SERV' : ''),
@@ -489,6 +489,12 @@ const EditInvoicePage = () => {
     acc.grand += item.line_total || 0;
     return acc;
   }, { taxable: 0, cgst: 0, sgst: 0, igst: 0, tax: 0, grand: 0 });
+  totals.taxable = parseFloat(totals.taxable.toFixed(2));
+  totals.cgst = parseFloat(totals.cgst.toFixed(2));
+  totals.sgst = parseFloat(totals.sgst.toFixed(2));
+  totals.igst = parseFloat(totals.igst.toFixed(2));
+  totals.tax = parseFloat(totals.tax.toFixed(2));
+  totals.grand = Math.round(totals.grand);
 
   const hasUnconfirmedGst = (cart || []).some(item => item.gst_needs_confirmation);
 
@@ -769,16 +775,16 @@ const EditInvoicePage = () => {
         const mappedCart = (sale.items || []).map(item => {
           const isService = item.sku === 'SERVICE CHARGE' || item.hsn_sac === '9987';
           const qty = item.quantity || 1;
-          const rate = item.rate !== undefined ? item.rate : (item.selling_price || 0);
-          const discount = item.discount || 0;
+          const rate = parseFloat(Number(item.rate !== undefined ? item.rate : (item.selling_price || 0)).toFixed(2));
+          const discount = parseFloat(Number(item.discount || 0).toFixed(2));
           const gross = qty * rate;
           const discount_percent = gross > 0 && discount > 0 ? parseFloat(((discount / gross) * 100).toFixed(2)) : 0;
           const gst = item.gst_rate !== undefined ? item.gst_rate : (item.gst_percent || 0);
-          const taxable = item.taxable_value !== undefined ? item.taxable_value : ((rate * qty) - discount);
-          const cgst = item.cgst !== undefined ? item.cgst : (taxable * gst) / 200;
-          const sgst = item.sgst !== undefined ? item.sgst : (taxable * gst) / 200;
-          const igst = item.igst !== undefined ? item.igst : 0;
-          const lineTotal = item.line_total !== undefined ? item.line_total : (taxable + cgst + sgst + igst);
+          const taxable = parseFloat(Number(item.taxable_value !== undefined ? item.taxable_value : ((rate * qty) - discount)).toFixed(2));
+          const cgst = parseFloat(Number(item.cgst !== undefined ? item.cgst : (taxable * gst) / 200).toFixed(2));
+          const sgst = parseFloat(Number(item.sgst !== undefined ? item.sgst : (taxable * gst) / 200).toFixed(2));
+          const igst = parseFloat(Number(item.igst !== undefined ? item.igst : 0).toFixed(2));
+          const lineTotal = parseFloat(Number(item.line_total !== undefined ? item.line_total : (taxable + cgst + sgst + igst)).toFixed(2));
 
           return {
             product_id: item.product_id,
@@ -1267,8 +1273,8 @@ const EditInvoicePage = () => {
             </>
           )}
           <div className={`${styles.summaryRow} ${styles.total}`}>
-            <span>Grand Total</span>
-            <span>₹{totals.grand.toFixed(2)}</span>
+            <span>Grand Total (Round Off)</span>
+            <span>₹{Math.round(totals.grand).toLocaleString('en-IN')}</span>
           </div>
 
           {/* Invoice Series Dropdown */}

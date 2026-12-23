@@ -1,15 +1,33 @@
 from sqlalchemy.orm import Session, joinedload
-from app.models.schema import Warehouse, WarehouseUser
+from sqlalchemy import func
+from app.models.schema import Warehouse, WarehouseUser, Inventory
 from app.models.schema import FCDispatch, FCReturn
 from app.models.schema import WarehouseExternalMapping
 
 class WarehouseService:
     @staticmethod
-    def get_all(db: Session, company_id: int):
-        return db.query(Warehouse).options(
+    def get_all(db: Session, company_id: int, include_stats: bool = False):
+        warehouses = db.query(Warehouse).options(
             joinedload(Warehouse.hub),
             joinedload(Warehouse.external_mappings)
         ).filter(Warehouse.company_id == company_id).all()
+        if include_stats and warehouses:
+            stats_rows = (
+                db.query(
+                    Inventory.warehouse_id,
+                    func.count(func.distinct(Inventory.product_id)).label("total_products"),
+                    func.coalesce(func.sum(Inventory.available_qty), 0).label("total_inventory"),
+                )
+                .filter(Inventory.company_id == company_id)
+                .group_by(Inventory.warehouse_id)
+                .all()
+            )
+            stats_map = {r.warehouse_id: (int(r.total_products or 0), int(r.total_inventory or 0)) for r in stats_rows}
+            for w in warehouses:
+                tp, ti = stats_map.get(w.id, (0, 0))
+                setattr(w, "total_products", tp)
+                setattr(w, "total_inventory", ti)
+        return warehouses
 
     @staticmethod
     def get_all_across_companies(db: Session):
