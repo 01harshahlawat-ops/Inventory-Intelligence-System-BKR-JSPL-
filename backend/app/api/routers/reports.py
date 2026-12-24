@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, UploadFile, File, Form
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+import json
 import os
 from typing import Optional
 
@@ -14,7 +15,7 @@ OUTPUT_DIR = os.path.join(BASE_DIR, "outputs")
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
 from app.services.report_service import ReportService
-from app.api.dependencies import get_current_company_id, require_manager
+from app.api.dependencies import get_current_company_id, get_current_user, require_manager
 from app.core.limiter import limiter
 from app.services.metrics_service import log_metric
 import time
@@ -304,22 +305,91 @@ def export_amazon_mtr_report(
 async def upload_amazon_mtr_report(
     file: UploadFile = File(...),
     company_id: int = Depends(get_current_company_id),
-    manager_user = Depends(require_manager)
+    current_user = Depends(get_current_user)
 ):
     """
     Upload and ingest official Amazon Merchant Tax Report (MTR) Excel or CSV file.
-    Automatically deduplicates, matches FC warehouses, updates taxable outward supplies,
-    and synchronizes accounting records with 100% precision.
+    Accessible to cashiers and managers. Automatically deduplicates, matches FC warehouses,
+    updates taxable outward supplies, and synchronizes accounting records.
     """
     try:
         from app.services.amazon_mtr_ingestion_service import ingest_amazon_mtr
         contents = await file.read()
-        res = ingest_amazon_mtr(file_bytes=contents, target_company_id=company_id)
+        res = ingest_amazon_mtr(
+            file_bytes=contents,
+            target_company_id=company_id,
+            user_id=current_user.id if current_user else None,
+            filename=file.filename or "amazon-mtr",
+        )
         return {"data": res}
     except Exception as e:
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Failed to ingest Amazon MTR file: {str(e)}")
+
+
+@router.post("/amazon-mtr/bot-preview")
+async def bot_preview_amazon_mtr(
+    file: UploadFile = File(...),
+    sku_overrides_json: Optional[str] = Form(None),
+    company_id: int = Depends(get_current_company_id),
+    current_user = Depends(get_current_user),
+):
+    """Bot preview for Amazon MTR upload: detects FC warehouses, unmapped SKUs, and pending stock deductions."""
+    try:
+        from app.services.amazon_mtr_ingestion_service import preview_amazon_mtr
+        contents = await file.read()
+        if not contents:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        overrides = json.loads(sku_overrides_json) if sku_overrides_json else None
+        res = preview_amazon_mtr(
+            file_bytes=contents,
+            filename=file.filename or "amazon-mtr",
+            target_company_id=company_id,
+            sku_overrides=overrides,
+        )
+        return {"data": res}
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to preview Amazon MTR file: {str(e)}")
+
+
+@router.post("/amazon-mtr/bot-confirm")
+async def bot_confirm_amazon_mtr(
+    file: UploadFile = File(...),
+    sync_inventory: bool = Form(True),
+    sku_overrides_json: Optional[str] = Form(None),
+    company_id: int = Depends(get_current_company_id),
+    current_user = Depends(get_current_user),
+):
+    """
+    Execute Bot MTR Processing: ingests Tax Invoice numbers & GST splits for reports, queues
+    Amazon returns for inspection, and manages warehouse/FC stock deductions without double-deduction.
+    """
+    try:
+        from app.services.amazon_mtr_ingestion_service import ingest_amazon_mtr
+        contents = await file.read()
+        if not contents:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        overrides = json.loads(sku_overrides_json) if sku_overrides_json else None
+        res = ingest_amazon_mtr(
+            file_bytes=contents,
+            target_company_id=company_id,
+            sku_overrides=overrides,
+            sync_inventory=sync_inventory,
+            user_id=current_user.id if current_user else None,
+            filename=file.filename or "amazon-mtr",
+        )
+        return {"data": res}
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Failed to confirm Amazon MTR Bot processing: {str(e)}")
 
 
 @router.post("/amazon-mtr/sync-spapi")

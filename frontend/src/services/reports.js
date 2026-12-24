@@ -118,6 +118,29 @@ export const reportsService = {
     });
     return normalizeResponse(response.data);
   },
+  botPreviewAmazonMtr: async (file, skuOverrides = null) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (skuOverrides && Object.keys(skuOverrides).length > 0) {
+      formData.append('sku_overrides_json', JSON.stringify(skuOverrides));
+    }
+    const response = await api.post('/api/reports/amazon-mtr/bot-preview', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    return normalizeResponse(response.data);
+  },
+  botConfirmAmazonMtr: async (file, syncInventory = true, skuOverrides = null) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('sync_inventory', String(Boolean(syncInventory)));
+    if (skuOverrides && Object.keys(skuOverrides).length > 0) {
+      formData.append('sku_overrides_json', JSON.stringify(skuOverrides));
+    }
+    const response = await api.post('/api/reports/amazon-mtr/bot-confirm', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' }
+    });
+    return normalizeResponse(response.data);
+  },
   syncAmazonMtrFromSpapi: async (daysBack = 30) => {
     const response = await api.post(`/api/reports/amazon-mtr/sync-spapi?days_back=${encodeURIComponent(daysBack)}`);
     return normalizeResponse(response.data);
