@@ -589,6 +589,9 @@ const DownloadCentre = () => {
               {mtrSyncError && (
                 <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', padding: '10px 14px', borderRadius: '6px', fontSize: '13px', marginBottom: '12px' }}>
                   <strong>SP-API MTR Sync Blocked:</strong> {mtrSyncError}
+                  <div style={{ marginTop: '4px', color: '#7f1d1d' }}>
+                    Tip: While Amazon approves the Restricted Tax Invoicing role, download B2C &amp; B2B MTR from Seller Central → Reports → Tax Document Library and click <strong>Upload Monthly Amazon MTR</strong> above to backfill exact VSHB-/IN-/FC invoice numbers immediately.
+                  </div>
                 </div>
               )}
 

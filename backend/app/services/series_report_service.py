@@ -938,13 +938,21 @@ class SeriesReportService:
                     AmazonLiveAllocation.allocated_qty > 0,
                     AmazonLiveAllocation.reconciled_qty > 0
                 ),
-                AmazonLiveAllocation.invoice_number.isnot(None),
-                AmazonLiveAllocation.invoice_number != '',
-                ~AmazonLiveAllocation.invoice_number.ilike('%-C-%'),
-                ~AmazonLiveAllocation.invoice_number.ilike('CN-%'),
-                ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_REF%'),
-                ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_CANCEL%'),
-                ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_shipment_%'),
+                or_(
+                    AmazonLiveAllocation.invoice_number.is_(None),
+                    and_(
+                        ~AmazonLiveAllocation.invoice_number.ilike('%-C-%'),
+                        ~AmazonLiveAllocation.invoice_number.ilike('CN-%'),
+                    )
+                ),
+                or_(
+                    AmazonLiveAllocation.amazon_line_item_id.is_(None),
+                    and_(
+                        ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_REF%'),
+                        ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_CANCEL%'),
+                        ~AmazonLiveAllocation.amazon_line_item_id.ilike('%_shipment_%'),
+                    )
+                ),
                 or_(
                     AmazonLiveAllocation.net_amount.is_(None),
                     AmazonLiveAllocation.net_amount > 0
@@ -994,15 +1002,22 @@ class SeriesReportService:
                 AmazonLiveAllocation.id.asc()
             ).all()
 
-            # Deduplicate allocations by (order_id, sku, invoice_number) to ensure strictly 1 outward sales row per SKU per invoice
+            # Deduplicate allocations by (order_id, sku, invoice_number) to ensure strictly 1 outward sales row per SKU per invoice,
+            # preferring official MTR-invoiced rows over pending-MTR order rows for the same (order_id, sku).
+            invoiced_order_skus = {
+                ((a.order_id or "").strip(), (a.sku or "").strip().upper())
+                for a in amazon_allocations
+                if (a.invoice_number or "").strip()
+            }
             unique_allocs = []
             seen_alloc_keys = {}
             for a in amazon_allocations:
-                key = (
-                    (a.order_id or "").strip(),
-                    (a.sku or "").strip().upper(),
-                    (a.invoice_number or "").strip().upper()
-                )
+                oid_k = (a.order_id or "").strip()
+                sku_k = (a.sku or "").strip().upper()
+                inv_k = (a.invoice_number or "").strip().upper()
+                if not inv_k and (oid_k, sku_k) in invoiced_order_skus:
+                    continue
+                key = (oid_k, sku_k, inv_k)
                 if key not in seen_alloc_keys:
                     seen_alloc_keys[key] = a
                     unique_allocs.append(a)
@@ -1254,7 +1269,7 @@ class SeriesReportService:
             bill_groups_map: Dict[str, List[Tuple[str, Any]]] = {}
             for alloc in amazon_allocations:
                 wh = wh_map.get(alloc.warehouse_id) if alloc.warehouse_id else None
-                b_no = alloc.invoice_number or (f"IN-{alloc.id}" if (alloc.amazon_network_at_allocation and alloc.amazon_network_at_allocation.value == "MFN") or (wh and wh.code == "IN") else f"{wh.code if wh else 'AMZ'}-{alloc.id}")
+                b_no = (alloc.invoice_number or "").strip() or f"AMZ-{alloc.order_id}"
                 bill_groups_map.setdefault(b_no, []).append((b_no, alloc))
             alloc_groups = list(bill_groups_map.values())
 
@@ -2750,14 +2765,25 @@ class SeriesReportService:
                 return True
 
             ggsr_prefix_re = re.compile(r'^(?:VSHB|IN|KWZ)[A-Z0-9]*-', re.IGNORECASE)
+            wh_code_by_id = {
+                w.id: (w.code or "").strip().upper()
+                for w in db.query(Warehouse.id, Warehouse.code).all()
+            }
 
-            def _is_ggsr_eligible(inv_no: Optional[str]) -> bool:
-                if not inv_no:
+            def _is_ggsr_eligible(inv_no: Optional[str], wh_id: Optional[int] = None, net_type: Any = None, r_dt: Optional[datetime] = None) -> bool:
+                if inv_no and str(inv_no).strip():
+                    if company_id in (None, 3):
+                        return bool(ggsr_prefix_re.match(str(inv_no).strip()))
+                    return True
+                # Only include un-invoiced (Pending MTR) Dec+ returns when warehouse/network confirms VSHB/IN/KWZ,
+                # keeping Oct/Nov historical GGSR sequences untouched.
+                if not r_dt or r_dt < datetime(2026, 12, 1):
                     return False
-                # For JSPL (company 3) or default, GGSR only monitors VSHB, IN, and KWZ series
+                wh_c = wh_code_by_id.get(wh_id, "")
+                net_str = (getattr(net_type, "value", str(net_type or ""))).upper()
                 if company_id in (None, 3):
-                    return bool(ggsr_prefix_re.match(inv_no.strip()))
-                return True
+                    return wh_c in ("VSHB", "IN", "KWZ", "KWZ2") or net_str == "MFN"
+                return bool(wh_id)
 
             # Historical returns already closed in accountant's GGSR-242..260 register (through 31/10/2026)
             HISTORICAL_GGSR_MAP = {
@@ -2792,11 +2818,9 @@ class SeriesReportService:
                 key = ((ar.amazon_order_id or "").strip(), (ar.sku or "").strip().upper())
                 ar_by_order_sku.setdefault(key, []).append(ar)
 
-            # Query returned allocations (MTR Refund rows)
+            # Query returned allocations (MTR Refund rows + Dec Pending-MTR returns)
             amz_q = db.query(AmazonLiveAllocation).filter(
-                AmazonLiveAllocation.status == AllocationStatus.RETURNED,
-                AmazonLiveAllocation.invoice_number.isnot(None),
-                AmazonLiveAllocation.invoice_number != ""
+                AmazonLiveAllocation.status == AllocationStatus.RETURNED
             )
             if company_id:
                 amz_q = amz_q.filter(AmazonLiveAllocation.company_id == company_id)
@@ -2808,11 +2832,8 @@ class SeriesReportService:
 
             for alloc in all_returned_allocs:
                 inv_clean = (alloc.invoice_number or "").strip()
-                if not _is_ggsr_eligible(inv_clean):
-                    continue
                 o_key = (alloc.order_id or "").strip()
                 s_key = (alloc.sku or "").strip().upper()
-                returned_qty_by_key[(o_key, s_key)] = returned_qty_by_key.get((o_key, s_key), 0) + abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1))
                 linked_ars = ar_by_order_sku.get((o_key, s_key), [])
                 matched_ar = None
                 for cand in linked_ars:
@@ -2820,7 +2841,7 @@ class SeriesReportService:
                         matched_ar = cand
                         break
 
-                hist_info = HISTORICAL_GGSR_MAP.get(inv_clean.upper())
+                hist_info = HISTORICAL_GGSR_MAP.get(inv_clean.upper()) if inv_clean else None
                 primary_dt = alloc.shipment_date or alloc.invoice_date or alloc.updated_at or alloc.created_at or alloc.order_date
                 insp_dt = matched_ar.inspected_at if matched_ar else None
 
@@ -2830,6 +2851,11 @@ class SeriesReportService:
                     canonical_dt = insp_dt
                 else:
                     canonical_dt = primary_dt
+
+                if not _is_ggsr_eligible(inv_clean, alloc.warehouse_id, alloc.amazon_network_at_allocation, canonical_dt):
+                    continue
+
+                returned_qty_by_key[(o_key, s_key)] = returned_qty_by_key.get((o_key, s_key), 0) + abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1))
 
                 if matched_ar:
                     consumed_ar_ids.add(matched_ar.id)
@@ -2843,7 +2869,7 @@ class SeriesReportService:
                     "sort_id": alloc.id,
                     "order_id": alloc.order_id,
                     "sku": alloc.sku,
-                    "invoice_number": inv_clean,
+                    "invoice_number": inv_clean or f"AMZ-{o_key}",
                     "state_name": alloc.state_name or "Haryana",
                     "customer_gstin": alloc.customer_gstin,
                     "qty": abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1)),
@@ -2854,7 +2880,7 @@ class SeriesReportService:
                     "notes": notes or " ",
                 })
 
-            # Also include invoiced AmazonReturn records that have not yet been marked RETURNED via MTR upload
+            # Also include AmazonReturn records that have not yet been marked RETURNED via MTR upload
             unmatched_ars = [ar for ar in all_ar_rows if ar.id not in consumed_ar_ids]
             shipped_by_order_sku: Dict[Tuple[str, str], AmazonLiveAllocation] = {}
             shipped_by_order: Dict[str, AmazonLiveAllocation] = {}
@@ -2864,17 +2890,15 @@ class SeriesReportService:
                     ship_q = db.query(AmazonLiveAllocation).filter(
                         AmazonLiveAllocation.order_id.in_(unmatched_orders),
                         AmazonLiveAllocation.status != AllocationStatus.CANCELLED,
-                        AmazonLiveAllocation.invoice_number.isnot(None),
-                        AmazonLiveAllocation.invoice_number != ""
                     )
                     if company_id:
                         ship_q = ship_q.filter(AmazonLiveAllocation.company_id == company_id)
                     for sa in ship_q.order_by(AmazonLiveAllocation.id.asc()).all():
                         sk = ((sa.order_id or "").strip(), (sa.sku or "").strip().upper())
-                        if sk not in shipped_by_order_sku or (sa.net_amount or 0) > 0:
+                        if sk not in shipped_by_order_sku or (sa.invoice_number and not shipped_by_order_sku[sk].invoice_number) or (sa.net_amount or 0) > 0:
                             shipped_by_order_sku[sk] = sa
                         ok = (sa.order_id or "").strip()
-                        if ok not in shipped_by_order:
+                        if ok not in shipped_by_order or (sa.invoice_number and not shipped_by_order[ok].invoice_number):
                             shipped_by_order[ok] = sa
 
             # Deduplicate unmatched AmazonReturn entries per (order_id, sku) up to shipped qty (preferring Received/inspected)
@@ -2910,10 +2934,8 @@ class SeriesReportService:
                     m_inv = re.search(r'\b([A-Z]{2,6}\d?-\d+)\b', ar.return_reason)
                     if m_inv:
                         orig_inv = m_inv.group(1).strip()
-                if not _is_ggsr_eligible(orig_inv):
-                    continue
 
-                hist_info = HISTORICAL_GGSR_MAP.get(orig_inv.upper())
+                hist_info = HISTORICAL_GGSR_MAP.get(orig_inv.upper()) if orig_inv else None
                 primary_ar_dt = ar.received_at or ar.requested_at or ar.inspected_at
                 if hist_info:
                     chosen_dt = hist_info[1]
@@ -2921,6 +2943,14 @@ class SeriesReportService:
                     chosen_dt = ar.inspected_at
                 else:
                     chosen_dt = primary_ar_dt
+
+                if not _is_ggsr_eligible(
+                    orig_inv,
+                    sa.warehouse_id if sa else None,
+                    sa.amazon_network_at_allocation if sa else None,
+                    chosen_dt,
+                ):
+                    continue
                 if not chosen_dt:
                     continue
 
@@ -2929,7 +2959,7 @@ class SeriesReportService:
                     "sort_id": 1000000 + ar.id,
                     "order_id": ar.amazon_order_id,
                     "sku": ar.sku,
-                    "invoice_number": orig_inv,
+                    "invoice_number": orig_inv or f"AMZ-{o_key}",
                     "state_name": (sa.state_name if sa and sa.state_name else "Haryana"),
                     "customer_gstin": sa.customer_gstin if sa else None,
                     "qty": abs(int(ar.quantity or 1)),

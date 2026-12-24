@@ -8,6 +8,8 @@ from app.services.delivery_challan_service import DeliveryChallanService
 from app.services.document_number_service import DocumentNumberService
 from app.services.invoice_number_service import _get_fiscal_year_string
 from app.models.schema import DeliveryChallan, Sale, User
+from app.utils.date_utils import parse_date_param
+from sqlalchemy import func
 
 router = APIRouter(prefix="/delivery-challans", tags=["Delivery Challans"])
 
@@ -155,19 +157,48 @@ def create_sales_challan(
         raise HTTPException(status_code=500, detail=f"Failed to create Sales Challan: {str(e)}")
 
 
-@router.get("/sales-challans", response_model=List[DeliveryChallanResponse])
-def list_sales_challans(
+@router.put("/{challan_id}/sales-challan", response_model=DeliveryChallanResponse)
+def update_sales_challan(
+    challan_id: int,
+    payload: SalesChallanCreateRequest,
     company_id: int = Depends(get_current_company_id),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    rows = (
+    try:
+        challan = DeliveryChallanService.update_sales_challan(db, company_id, challan_id, payload.model_dump(), user.id)
+        db.commit()
+        db.refresh(challan)
+        return challan
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to update Sales Challan: {str(e)}")
+
+
+@router.get("/sales-challans", response_model=List[DeliveryChallanResponse])
+def list_sales_challans(
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    dt_from = parse_date_param(date_from)
+    dt_to = parse_date_param(date_to)
+    q = (
         db.query(DeliveryChallan)
         .options(selectinload(DeliveryChallan.items))
         .filter(DeliveryChallan.company_id == company_id)
-        .order_by(DeliveryChallan.id.desc())
-        .all()
     )
+    date_col = func.coalesce(DeliveryChallan.challan_date, DeliveryChallan.created_at)
+    if dt_from:
+        q = q.filter(date_col >= datetime.combine(dt_from, datetime.min.time()))
+    if dt_to:
+        q = q.filter(date_col <= datetime.combine(dt_to, datetime.max.time()))
+    rows = q.order_by(DeliveryChallan.id.desc()).all()
     sales_challans = [
         r for r in rows
         if (isinstance(r.shipping_snapshot, dict) and r.shipping_snapshot.get("challan_type") == "SALES_CHALLAN")

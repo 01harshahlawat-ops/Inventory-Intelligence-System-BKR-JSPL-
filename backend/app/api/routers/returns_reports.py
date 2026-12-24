@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, case
 from datetime import datetime, timedelta
 
 from app.models.db import get_db
@@ -15,47 +15,29 @@ def get_return_metrics(
     db: Session = Depends(get_db)
 ):
     today = datetime.utcnow().date()
-    
-    # Returns Today
-    returns_today = db.query(AmazonReturn).filter(
-        AmazonReturn.company_id == company_id,
-        func.date(AmazonReturn.created_at) == today
-    ).count()
-    
-    # Awaiting Inspection
-    awaiting_inspection = db.query(AmazonReturn).filter(
-        AmazonReturn.company_id == company_id,
-        AmazonReturn.return_status == "Received",
-        AmazonReturn.inspection_status.is_(None)
-    ).count()
-    
-    # Restocked
-    restocked = db.query(AmazonReturn).filter(
-        AmazonReturn.company_id == company_id,
-        AmazonReturn.inspection_status == "RESTOCKED"
-    ).count()
-    
-    # Defective
-    defective = db.query(AmazonReturn).filter(
-        AmazonReturn.company_id == company_id,
-        AmazonReturn.inspection_status == "DEFECTIVE"
-    ).count()
-    
-    # Inspection Pending > 2 Days (SQL filter instead of Python loop)
+    today_start = datetime.combine(today, datetime.min.time())
+    today_end = datetime.combine(today, datetime.max.time())
     two_days_ago = datetime.utcnow() - timedelta(days=2)
-    pending_count = db.query(AmazonReturn).filter(
-        AmazonReturn.company_id == company_id,
-        AmazonReturn.return_status == "Received",
-        AmazonReturn.inspection_status.is_(None),
-        AmazonReturn.received_at < two_days_ago
-    ).count()
+
+    row = db.query(
+        func.count(case(((AmazonReturn.created_at >= today_start) & (AmazonReturn.created_at <= today_end), 1))).label("returns_today"),
+        func.count(case(((AmazonReturn.return_status == "Received") & (AmazonReturn.inspection_status.is_(None)), 1))).label("awaiting_inspection"),
+        func.count(case((AmazonReturn.inspection_status == "RESTOCKED", 1))).label("restocked"),
+        func.count(case((AmazonReturn.inspection_status == "DEFECTIVE", 1))).label("defective"),
+        func.count(case((
+            (AmazonReturn.return_status == "Received")
+            & (AmazonReturn.inspection_status.is_(None))
+            & (AmazonReturn.received_at < two_days_ago),
+            1,
+        ))).label("pending_count"),
+    ).filter(AmazonReturn.company_id == company_id).first()
 
     return {
-        "returns_today": returns_today,
-        "awaiting_inspection": awaiting_inspection,
-        "restocked": restocked,
-        "defective": defective,
-        "inspection_pending_old": pending_count
+        "returns_today": int(row.returns_today or 0) if row else 0,
+        "awaiting_inspection": int(row.awaiting_inspection or 0) if row else 0,
+        "restocked": int(row.restocked or 0) if row else 0,
+        "defective": int(row.defective or 0) if row else 0,
+        "inspection_pending_old": int(row.pending_count or 0) if row else 0,
     }
 
 @router.get("/amazon-returns")

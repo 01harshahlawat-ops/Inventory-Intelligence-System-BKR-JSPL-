@@ -1,7 +1,6 @@
 import useCompanyStore from '../stores/useCompanyStore';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { warehouseService } from '../services/warehouse';
-import { inventoryService } from '../services/inventory';
 import { useNotificationStore } from '../stores/notificationStore';
 import { useMemo } from 'react';
 import api from '../services/api';
@@ -11,32 +10,19 @@ const EMPTY_ARRAY = [];
 export const useWarehouses = ({ search = '', statusFilter = '', page = 1, limit = 15 } = {}) => {
   const companyId = useCompanyStore((state) => state.companyId);
   const whQuery = useQuery({
-    queryKey: ['warehouses', companyId],
-    queryFn: () => warehouseService.getWarehouses(),
-  });
-
-  const invQuery = useQuery({
-    queryKey: ['inventory', 'all', companyId],
-    queryFn: () => inventoryService.getInventory(null), // Fetch all inventory
+    queryKey: ['warehouses', companyId, 'stats'],
+    queryFn: () => warehouseService.getWarehouses(true),
   });
 
   const rawWarehouses = whQuery.data ?? EMPTY_ARRAY;
-  const inventory = invQuery.data ?? EMPTY_ARRAY;
 
   const processedData = useMemo(() => {
-    // 1. Join with Inventory to calculate operational summary
-    let joined = rawWarehouses.map(wh => {
-      const whInventory = inventory.filter(inv => inv.warehouse_id === wh.id);
-      
-      const totalProducts = new Set(whInventory.map(inv => inv.product?.sku)).size;
-      const totalInventoryQty = whInventory.reduce((sum, inv) => sum + (inv.available_qty || 0), 0);
-
-      return {
-        ...wh,
-        total_products: totalProducts,
-        total_inventory: totalInventoryQty
-      };
-    });
+    // 1. Normalize pre-aggregated stock stats from backend
+    let joined = rawWarehouses.map(wh => ({
+      ...wh,
+      total_products: wh.total_products ?? 0,
+      total_inventory: wh.total_inventory ?? 0,
+    }));
 
     // 2. Global Search (Name, Code, Contact Person, Address)
     if (search) {
@@ -66,12 +52,12 @@ export const useWarehouses = ({ search = '', statusFilter = '', page = 1, limit 
       totalCount: joined.length,
       totalPages: Math.ceil(joined.length / limit)
     };
-  }, [rawWarehouses, inventory, search, statusFilter, page, limit]);
+  }, [rawWarehouses, search, statusFilter, page, limit]);
 
   return {
-    isPending: whQuery.isPending || invQuery.isPending,
-    error: whQuery.error || invQuery.error,
-    refetch: () => { whQuery.refetch(); invQuery.refetch(); },
+    isPending: whQuery.isPending,
+    error: whQuery.error,
+    refetch: () => whQuery.refetch(),
     ...processedData
   };
 };

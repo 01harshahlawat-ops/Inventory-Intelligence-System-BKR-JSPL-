@@ -1,6 +1,8 @@
 import uuid
+import re
 from datetime import datetime
-from typing import Dict, Any, Optional
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Dict, Any, Optional, List
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.models.schema import (
@@ -20,6 +22,10 @@ from app.services.document_number_service import DocumentNumberService
 from app.services.invoice_number_service import _get_fiscal_year_string
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.services.audit_log_service import AuditLogService
+
+
+def _round_half_up_int(val: float) -> float:
+    return float(int(Decimal(str(float(val))).quantize(Decimal("1"), rounding=ROUND_HALF_UP)))
 
 class DeliveryChallanService:
 
@@ -51,9 +57,23 @@ class DeliveryChallanService:
                         "state": sale.customer_state
                     }
 
+        challan_date_val = challan_data.get("challan_date")
+        parsed_challan_date = None
+        if challan_date_val:
+            if isinstance(challan_date_val, datetime):
+                parsed_challan_date = challan_date_val
+            elif isinstance(challan_date_val, str) and challan_date_val.strip():
+                try:
+                    parsed_challan_date = datetime.fromisoformat(challan_date_val.strip().replace("Z", "+00:00"))
+                    if parsed_challan_date.tzinfo is not None:
+                        parsed_challan_date = parsed_challan_date.replace(tzinfo=None)
+                except Exception:
+                    parsed_challan_date = None
+
         challan = DeliveryChallan(
             company_id=company_id,
             challan_number=challan_number,
+            challan_date=parsed_challan_date or datetime.utcnow(),
             sale_id=sale_id,
             seller_snapshot=seller_snapshot,
             buyer_snapshot=buyer_snapshot,
@@ -223,37 +243,28 @@ class DeliveryChallanService:
         return cust
 
     @staticmethod
-    def create_sales_challan(db: Session, company_id: int, data: Dict[str, Any], user_id: int = None) -> DeliveryChallan:
-        prefix = (data.get("challan_prefix") or "SCH").strip().upper()
-        auto_inc = bool(data.get("auto_increment", True))
-        custom_no = data.get("custom_challan_number")
-
-        challan_dt = data.get("challan_date") or datetime.utcnow()
+    def _parse_challan_date(raw_dt: Any) -> datetime:
+        challan_dt = raw_dt or datetime.utcnow()
         if isinstance(challan_dt, str):
             try:
                 challan_dt = datetime.fromisoformat(challan_dt.replace("Z", "+00:00")).replace(tzinfo=None)
             except Exception:
                 challan_dt = datetime.utcnow()
-        fy = _get_fiscal_year_string(challan_dt.date() if isinstance(challan_dt, datetime) else challan_dt)
+        return challan_dt
 
-        challan_number = DocumentNumberService.resolve_and_sync_sales_challan_number(
-            db=db,
-            company_id=company_id,
-            prefix=prefix,
-            fiscal_year=fy,
-            custom_number=custom_no,
-            auto_increment=auto_inc,
-        )
-
-        company = db.query(Company).filter(Company.id == company_id).first()
-        settings = db.query(CompanySettings).filter(CompanySettings.company_id == company_id).first()
-        warehouse_id = data.get("warehouse_id")
+    @staticmethod
+    def _resolve_challan_warehouse(db: Session, company_id: int, warehouse_id: Optional[int]) -> Optional[Warehouse]:
         wh = None
         if warehouse_id:
             wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id, Warehouse.company_id == company_id).first()
         if not wh:
             wh = db.query(Warehouse).filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE").order_by(Warehouse.id.asc()).first()
+        return wh
 
+    @staticmethod
+    def _build_snapshots(db: Session, company_id: int, data: Dict[str, Any], wh: Optional[Warehouse]):
+        company = db.query(Company).filter(Company.id == company_id).first()
+        settings = db.query(CompanySettings).filter(CompanySettings.company_id == company_id).first()
         is_bkr = company_id == 2 or (company and (company.code or "").upper() == "BKR")
         seller_snapshot = {
             "company_id": company_id,
@@ -290,46 +301,31 @@ class DeliveryChallanService:
             "payment_terms": (data.get("payment_terms") or "CREDIT").strip().upper(),
             "salesman": (data.get("salesman") or "NIL").strip() or "NIL",
         }
+        return seller_snapshot, buyer_snapshot, is_inter_state
 
-        if data.get("save_customer", True):
-            DeliveryChallanService._upsert_customer(db, company_id, buyer_snapshot)
-
-        raw_items = data.get("items") or []
-        if not raw_items:
-            raise ValueError("Please add at least one item to create a Sales Challan.")
-
-        deduct_inventory = bool(data.get("deduct_inventory", True)) and bool(wh)
+    @staticmethod
+    def _populate_sales_challan_lines(
+        db: Session,
+        challan: DeliveryChallan,
+        raw_items: List[Dict[str, Any]],
+        is_inter_state: bool,
+        prefix: str,
+        wh: Optional[Warehouse],
+        deduct_inventory: bool,
+    ) -> Dict[str, Any]:
         item_extras = []
         total_taxable = 0.0
         total_cgst = 0.0
         total_sgst = 0.0
         total_igst = 0.0
 
-        challan = DeliveryChallan(
-            company_id=company_id,
-            challan_number=challan_number,
-            challan_date=challan_dt,
-            sale_id=None,
-            seller_snapshot=seller_snapshot,
-            buyer_snapshot=buyer_snapshot,
-            shipping_snapshot={},
-            vehicle_number=data.get("vehicle_number"),
-            transport_mode=data.get("transport_mode") or buyer_snapshot["payment_terms"],
-            eway_bill=data.get("eway_bill"),
-            remarks=data.get("remarks"),
-            status="Generated",
-            created_by=user_id,
-        )
-        db.add(challan)
-        db.flush()
-
         for idx, item in enumerate(raw_items):
             qty = int(item.get("quantity") or 0)
             free_qty = int(item.get("free_qty") or 0)
-            rate = float(item.get("selling_price") or 0.0)
-            cd_pct = float(item.get("cd_percent") or 0.0)
+            rate = round(float(item.get("selling_price") or 0.0), 2)
+            cd_pct = round(float(item.get("cd_percent") or 0.0), 2)
             sch_val = str(item.get("sch_value") or "").strip()
-            gst_rate = float(item.get("gst_rate") or 0.0)
+            gst_rate = round(float(item.get("gst_rate") or 0.0), 2)
             sku = (item.get("sku") or "").strip()
             prod_name = (item.get("product_name") or item.get("name") or sku).strip()
             hsn_sac = (item.get("hsn_sac") or item.get("hsn") or "").strip()
@@ -384,25 +380,8 @@ class DeliveryChallanService:
                 "igst": igst,
             })
 
-            if deduct_inventory and sku and (qty + free_qty) > 0:
-                is_service = sku.upper() == "SERVICE CHARGE" or hsn_sac == "9987"
-                if not is_service:
-                    InventoryEventEngine.process_event(
-                        db=db,
-                        company_id=company_id,
-                        product_sku=sku,
-                        warehouse_id=wh.id,
-                        quantity=(qty + free_qty),
-                        event_type="DEDUCT",
-                        source="SALES_CHALLAN",
-                        reference_id=challan_number,
-                        user_id=user_id,
-                        allow_negative=True,
-                        metadata_payload={"challan_id": challan.id, "challan_number": challan_number, "line_id": str(idx)},
-                    )
-
         raw_net = total_taxable + total_cgst + total_sgst + total_igst
-        net_amount = float(round(raw_net))
+        net_amount = _round_half_up_int(raw_net)
         round_off = round(net_amount - raw_net, 2)
 
         challan.shipping_snapshot = {
@@ -421,6 +400,81 @@ class DeliveryChallanService:
             "net_amount": net_amount,
             "item_extras": item_extras,
         }
+        return {"net_amount": net_amount}
+
+    @staticmethod
+    def create_sales_challan(db: Session, company_id: int, data: Dict[str, Any], user_id: int = None) -> DeliveryChallan:
+        prefix = (data.get("challan_prefix") or "SCH").strip().upper()
+        auto_inc = bool(data.get("auto_increment", True))
+        custom_no = data.get("custom_challan_number")
+
+        challan_dt = DeliveryChallanService._parse_challan_date(data.get("challan_date"))
+        fy = _get_fiscal_year_string(challan_dt.date() if isinstance(challan_dt, datetime) else challan_dt)
+
+        challan_number = DocumentNumberService.resolve_and_sync_sales_challan_number(
+            db=db,
+            company_id=company_id,
+            prefix=prefix,
+            fiscal_year=fy,
+            custom_number=custom_no,
+            auto_increment=auto_inc,
+        )
+
+        wh = DeliveryChallanService._resolve_challan_warehouse(db, company_id, data.get("warehouse_id"))
+        seller_snapshot, buyer_snapshot, is_inter_state = DeliveryChallanService._build_snapshots(db, company_id, data, wh)
+
+        if data.get("save_customer", True):
+            DeliveryChallanService._upsert_customer(db, company_id, buyer_snapshot)
+
+        raw_items = data.get("items") or []
+        if not raw_items:
+            raise ValueError("Please add at least one item to create a Sales Challan.")
+
+        deduct_inventory = bool(data.get("deduct_inventory", True)) and bool(wh)
+
+        challan = DeliveryChallan(
+            company_id=company_id,
+            challan_number=challan_number,
+            challan_date=challan_dt,
+            sale_id=None,
+            seller_snapshot=seller_snapshot,
+            buyer_snapshot=buyer_snapshot,
+            shipping_snapshot={},
+            vehicle_number=data.get("vehicle_number"),
+            transport_mode=data.get("transport_mode") or buyer_snapshot["payment_terms"],
+            eway_bill=data.get("eway_bill"),
+            remarks=data.get("remarks"),
+            status="Generated",
+            created_by=user_id,
+        )
+        db.add(challan)
+        db.flush()
+
+        summary = DeliveryChallanService._populate_sales_challan_lines(
+            db, challan, raw_items, is_inter_state, prefix, wh, deduct_inventory
+        )
+        net_amount = summary["net_amount"]
+
+        if deduct_inventory:
+            for idx, item in enumerate(raw_items):
+                qty = int(item.get("quantity") or 0)
+                free_qty = int(item.get("free_qty") or 0)
+                sku = (item.get("sku") or "").strip()
+                hsn_sac = (item.get("hsn_sac") or item.get("hsn") or "").strip()
+                if sku and (qty + free_qty) > 0 and not (sku.upper() == "SERVICE CHARGE" or hsn_sac == "9987"):
+                    InventoryEventEngine.process_event(
+                        db=db,
+                        company_id=company_id,
+                        product_sku=sku,
+                        warehouse_id=wh.id,
+                        quantity=(qty + free_qty),
+                        event_type="DEDUCT",
+                        source="SALES_CHALLAN",
+                        reference_id=challan_number,
+                        user_id=user_id,
+                        allow_negative=True,
+                        metadata_payload={"challan_id": challan.id, "challan_number": challan_number, "line_id": str(idx)},
+                    )
         db.flush()
 
         AuditLogService.log(
@@ -429,8 +483,158 @@ class DeliveryChallanService:
             entity_type="DeliveryChallan",
             entity_id=challan.id,
             event_type="SALES_CHALLAN_CREATED",
-            message=f"Created Sales Challan {challan_number} for {buyer_snapshot['name']} (Net Rs. {net_amount:.2f})",
+            message=f"Created Sales Challan {challan_number} for {buyer_snapshot['name']} (Net Rs. {net_amount:.0f})",
             metadata={"challan_number": challan_number, "deducted_inventory": deduct_inventory, "warehouse_id": wh.id if wh else None},
+        )
+        return challan
+
+    @staticmethod
+    def update_sales_challan(
+        db: Session,
+        company_id: int,
+        challan_id: int,
+        data: Dict[str, Any],
+        user_id: int = None,
+    ) -> DeliveryChallan:
+        challan = db.query(DeliveryChallan).filter(
+            DeliveryChallan.id == challan_id,
+            DeliveryChallan.company_id == company_id,
+        ).with_for_update().first()
+        if not challan:
+            raise ValueError("Sales Challan not found")
+        if challan.status == "Cancelled":
+            raise ValueError("Cannot edit a cancelled Sales Challan")
+        if challan.sale_id:
+            raise ValueError("Cannot edit a Sales Challan that has already been converted to a Bill")
+
+        raw_items = data.get("items") or []
+        if not raw_items:
+            raise ValueError("Please add at least one item to save the Sales Challan.")
+
+        old_ship = challan.shipping_snapshot if isinstance(challan.shipping_snapshot, dict) else {}
+        old_prefix = (old_ship.get("series_prefix") or (challan.challan_number.split("-")[0] if "-" in (challan.challan_number or "") else "SCH")).upper()
+        prefix = (data.get("challan_prefix") or old_prefix or "SCH").strip().upper()
+        old_number = challan.challan_number
+
+        new_number = old_number
+        custom_no = (data.get("custom_challan_number") or "").strip().upper()
+        if custom_no:
+            if re.fullmatch(r"\d+", custom_no):
+                cand = f"{prefix}-{int(custom_no)}"
+            else:
+                m_pref = re.fullmatch(rf"{re.escape(prefix)}[-\s/]*0*(\d+)", custom_no)
+                cand = f"{prefix}-{int(m_pref.group(1))}" if m_pref else custom_no
+            if cand != old_number:
+                clash = db.query(DeliveryChallan.id).filter(
+                    DeliveryChallan.challan_number == cand,
+                    DeliveryChallan.id != challan.id,
+                ).first()
+                if clash:
+                    raise ValueError(f"Sales Challan number '{cand}' already exists. Please use a different number.")
+                new_number = cand
+                challan.challan_number = new_number
+
+        challan_dt = DeliveryChallanService._parse_challan_date(data.get("challan_date") or challan.challan_date)
+        wh = DeliveryChallanService._resolve_challan_warehouse(db, company_id, data.get("warehouse_id") or old_ship.get("warehouse_id"))
+        seller_snapshot, buyer_snapshot, is_inter_state = DeliveryChallanService._build_snapshots(db, company_id, data, wh)
+
+        if data.get("save_customer", True):
+            DeliveryChallanService._upsert_customer(db, company_id, buyer_snapshot)
+
+        old_deducted = bool(old_ship.get("deducted_inventory"))
+        old_wh_id = old_ship.get("warehouse_id")
+        old_extras_by_idx = {e.get("index"): e for e in (old_ship.get("item_extras") or []) if isinstance(e, dict)}
+        old_qty_by_sku: Dict[str, int] = {}
+        for idx, old_it in enumerate(list(challan.items or [])):
+            sku = (old_it.sku_snapshot or "").strip()
+            hsn = (old_it.hsn_snapshot or "").strip()
+            if not sku or sku.upper() == "SERVICE CHARGE" or hsn == "9987":
+                continue
+            ext = old_extras_by_idx.get(idx, {})
+            tot_q = int(old_it.quantity or 0) + int(ext.get("free_qty") or 0)
+            if tot_q > 0:
+                old_qty_by_sku[sku] = old_qty_by_sku.get(sku, 0) + tot_q
+
+        if new_number != old_number:
+            db.query(InventoryMovement).filter(
+                InventoryMovement.company_id == company_id,
+                InventoryMovement.source == "SALES_CHALLAN",
+                InventoryMovement.reference_id == old_number,
+            ).update({"reference_id": new_number}, synchronize_session=False)
+
+        db.query(DeliveryChallanItem).filter(DeliveryChallanItem.challan_id == challan.id).delete(synchronize_session=False)
+        db.flush()
+
+        deduct_inventory = bool(data.get("deduct_inventory", True)) and bool(wh)
+        challan.challan_date = challan_dt
+        challan.seller_snapshot = seller_snapshot
+        challan.buyer_snapshot = buyer_snapshot
+        challan.vehicle_number = data.get("vehicle_number")
+        challan.transport_mode = data.get("transport_mode") or buyer_snapshot["payment_terms"]
+        challan.eway_bill = data.get("eway_bill")
+        challan.remarks = data.get("remarks")
+
+        summary = DeliveryChallanService._populate_sales_challan_lines(
+            db, challan, raw_items, is_inter_state, prefix, wh, deduct_inventory
+        )
+        net_amount = summary["net_amount"]
+
+        new_qty_by_sku: Dict[str, int] = {}
+        if deduct_inventory:
+            for item in raw_items:
+                sku = (item.get("sku") or "").strip()
+                hsn = (item.get("hsn_sac") or item.get("hsn") or "").strip()
+                if not sku or sku.upper() == "SERVICE CHARGE" or hsn == "9987":
+                    continue
+                tot_q = int(item.get("quantity") or 0) + int(item.get("free_qty") or 0)
+                if tot_q > 0:
+                    new_qty_by_sku[sku] = new_qty_by_sku.get(sku, 0) + tot_q
+
+        if old_deducted and old_wh_id and deduct_inventory and wh and old_wh_id == wh.id:
+            for sku in sorted(set(old_qty_by_sku.keys()) | set(new_qty_by_sku.keys())):
+                diff = new_qty_by_sku.get(sku, 0) - old_qty_by_sku.get(sku, 0)
+                if diff > 0:
+                    InventoryEventEngine.process_event(
+                        db=db, company_id=company_id, product_sku=sku, warehouse_id=wh.id,
+                        quantity=diff, event_type="DEDUCT", source="SALES_CHALLAN",
+                        reference_id=new_number, user_id=user_id, allow_negative=True,
+                        metadata_payload={"challan_id": challan.id, "line_id": f"edit_add_{sku}"},
+                    )
+                elif diff < 0:
+                    InventoryEventEngine.process_event(
+                        db=db, company_id=company_id, product_sku=sku, warehouse_id=wh.id,
+                        quantity=abs(diff), event_type="ADD", source="SALES_CHALLAN",
+                        reference_id=new_number, user_id=user_id, allow_negative=True,
+                        metadata_payload={"challan_id": challan.id, "line_id": f"edit_rev_{sku}"},
+                    )
+        else:
+            if old_deducted and old_wh_id:
+                for sku, q in old_qty_by_sku.items():
+                    InventoryEventEngine.process_event(
+                        db=db, company_id=company_id, product_sku=sku, warehouse_id=old_wh_id,
+                        quantity=q, event_type="ADD", source="SALES_CHALLAN",
+                        reference_id=new_number, user_id=user_id, allow_negative=True,
+                        metadata_payload={"challan_id": challan.id, "line_id": f"edit_rev_wh_{sku}"},
+                    )
+            if deduct_inventory and wh:
+                for sku, q in new_qty_by_sku.items():
+                    InventoryEventEngine.process_event(
+                        db=db, company_id=company_id, product_sku=sku, warehouse_id=wh.id,
+                        quantity=q, event_type="DEDUCT", source="SALES_CHALLAN",
+                        reference_id=new_number, user_id=user_id, allow_negative=True,
+                        metadata_payload={"challan_id": challan.id, "line_id": f"edit_ded_wh_{sku}"},
+                    )
+
+        db.flush()
+
+        AuditLogService.log(
+            db,
+            company_id=company_id,
+            entity_type="DeliveryChallan",
+            entity_id=challan.id,
+            event_type="SALES_CHALLAN_UPDATED",
+            message=f"Updated Sales Challan {new_number} for {buyer_snapshot['name']} (Net Rs. {net_amount:.0f})",
+            metadata={"challan_number": new_number, "deducted_inventory": deduct_inventory, "warehouse_id": wh.id if wh else None},
         )
         return challan
 
@@ -592,7 +796,7 @@ class DeliveryChallanService:
             transaction_origin="SALES_CHALLAN_CONVERSION",
             total_taxable_amount=round(total_taxable, 2),
             total_tax=round(total_tax, 2),
-            grand_total=float(round(grand_total)),
+            grand_total=_round_half_up_int(grand_total),
             items=pos_items,
         )
 

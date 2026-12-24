@@ -49,6 +49,8 @@ class WarehouseResponse(WarehouseBase):
     company_id: int
     external_mappings: List[ExternalMappingResponse] = []
     hub: Optional[StateHubResponse] = None
+    total_products: Optional[int] = None
+    total_inventory: Optional[int] = None
     model_config = ConfigDict(from_attributes=True)
 
 class WarehouseUserBase(BaseModel):
@@ -63,10 +65,15 @@ class WarehouseUserResponse(WarehouseUserBase):
 from typing import Optional
 
 @router.get("/", response_model=List[WarehouseResponse])
-def get_warehouses(all_companies: Optional[bool] = False, company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
+def get_warehouses(
+    all_companies: Optional[bool] = False,
+    include_stats: bool = False,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+):
     if all_companies:
         return WarehouseService.get_all_across_companies(db)
-    return WarehouseService.get_all(db, company_id)
+    return WarehouseService.get_all(db, company_id, include_stats=include_stats)
 
 @router.post("/", response_model=WarehouseResponse)
 def create_warehouse(warehouse: WarehouseBase, company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db), admin_user: User = Depends(require_admin)):

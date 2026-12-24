@@ -410,9 +410,9 @@ const POSPage = ({ serviceMode = false }) => {
     }
 
     const initialGst = product.default_gst_rate !== null && product.default_gst_rate !== undefined ? product.default_gst_rate : 0;
-    const initialPrice = product.default_price || product.item_rate || product.selling_price || 0;
-    const taxable = initialPrice * 1;
-    const gstAmount = taxable * (initialGst / 100);
+    const initialPrice = parseFloat(Number(product.default_price || product.item_rate || product.selling_price || 0).toFixed(2));
+    const taxable = parseFloat((initialPrice * 1).toFixed(2));
+    const gstAmount = parseFloat((taxable * (initialGst / 100)).toFixed(2));
 
     const isService = product.sku === 'SERVICE CHARGE' || product.category === 'SERV';
 
@@ -432,10 +432,10 @@ const POSPage = ({ serviceMode = false }) => {
       gst_rate: initialGst,
       gst_needs_confirmation: product.default_gst_rate === null,
       taxable_amount: taxable,
-      cgst: isInterState ? 0 : gstAmount / 2,
-      sgst: isInterState ? 0 : gstAmount / 2,
+      cgst: isInterState ? 0 : parseFloat((gstAmount / 2).toFixed(2)),
+      sgst: isInterState ? 0 : parseFloat((gstAmount / 2).toFixed(2)),
       igst: isInterState ? gstAmount : 0,
-      line_total: taxable + gstAmount,
+      line_total: parseFloat((taxable + gstAmount).toFixed(2)),
     };
 
     setCart([newItem, ...cart]);
@@ -549,7 +549,12 @@ const POSPage = ({ serviceMode = false }) => {
     return acc;
   }, { taxable: 0, cgst: 0, sgst: 0, igst: 0, tax: 0, grand: 0 });
 
-  // Round off grand total to nearest integer
+  // Round off grand total to nearest integer; keep taxable & tax amounts in 2 decimal places
+  totals.taxable = parseFloat(totals.taxable.toFixed(2));
+  totals.cgst = parseFloat(totals.cgst.toFixed(2));
+  totals.sgst = parseFloat(totals.sgst.toFixed(2));
+  totals.igst = parseFloat(totals.igst.toFixed(2));
+  totals.tax = parseFloat(totals.tax.toFixed(2));
   totals.grand = Math.round(totals.grand);
 
   const hasUnconfirmedGst = cart.some(item => item.gst_needs_confirmation);

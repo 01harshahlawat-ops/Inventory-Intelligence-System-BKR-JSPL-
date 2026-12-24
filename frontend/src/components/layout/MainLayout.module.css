@@ -39,3 +39,20 @@
   max-width: 1600px;
   margin: 0 auto;
 }
+
+@media print {
+  .layout,
+  .contentWrapper,
+  .main {
+    display: block !important;
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+  .contentWrapper > :first-child {
+    display: none !important;
+  }
+}

@@ -72,17 +72,20 @@ def get_current_company_id(
     except ValueError:
         raise HTTPException(status_code=400, detail="X-Company-Id must be an integer")
 
-    # Validate that company exists
+    # Validate active company and user access in a single DB round trip
     from sqlalchemy import func
-    company = db.query(Company).filter(Company.id == company_id, func.lower(Company.status) == "active").first()
-    if not company:
+    row = (
+        db.query(Company.id, CompanyUser.user_id)
+        .outerjoin(
+            CompanyUser,
+            (CompanyUser.company_id == Company.id) & (CompanyUser.user_id == current_user.id),
+        )
+        .filter(Company.id == company_id, func.lower(Company.status) == "active")
+        .first()
+    )
+    if not row:
         raise HTTPException(status_code=404, detail="Company not found or inactive")
-
-    access = db.query(CompanyUser).filter(
-        CompanyUser.user_id == current_user.id,
-        CompanyUser.company_id == company_id
-    ).first()
-    if not access:
+    if not row[1]:
         raise HTTPException(status_code=403, detail="You do not have permission to access this company")
 
     return company_id

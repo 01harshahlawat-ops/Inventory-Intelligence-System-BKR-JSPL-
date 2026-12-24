@@ -4,14 +4,17 @@ import PageContainer from '../../components/layout/PageContainer';
 import { Card } from '../../components/Card/Card';
 import { DataTable, TableHeader, TableRow } from '../../components/DataTable';
 import { formatDate } from '../../utils/dateUtils';
+import useCompanyStore from '../../stores/useCompanyStore';
 import styles from '../Warehouse/Warehouse.module.css';
 
 const DispatchDashboard = () => {
+  const { currentCompany } = useCompanyStore();
   const [dispatches, setDispatches] = useState([]);
   const [loading, setLoading] = useState(true);
   const [originFilter, setOriginFilter] = useState('ALL');
 
   useEffect(() => {
+    setLoading(true);
     api.get('/api/fc-dispatches')
       .then(res => {
         if (Array.isArray(res.data)) {
@@ -22,11 +25,13 @@ const DispatchDashboard = () => {
       })
       .catch(err => console.error(err))
       .finally(() => setLoading(false));
-  }, []);
+  }, [currentCompany?.id]);
 
   const columns = [
-    { key: 'dispatch_number', label: 'Dispatch ID' },
+    { key: 'dispatch_number', label: 'Dispatch / Challan No.' },
+    { key: 'invoice_number', label: 'Invoice No.' },
     { key: 'origin', label: 'Origin' },
+    { key: 'warehouse', label: 'Destination FC' },
     { key: 'dispatch_status', label: 'Status' },
     { key: 'created_at', label: 'Date' }
   ];
@@ -74,7 +79,9 @@ const DispatchDashboard = () => {
                     key={dispatch.id} 
                     row={{
                       dispatch_number: dispatch.dispatch_number || dispatch.id,
+                      invoice_number: dispatch.invoice_number || '-',
                       origin: (dispatch.source_warehouse && dispatch.source_warehouse.toLowerCase().includes('central')) ? 'Central Warehouse' : (dispatch.source_warehouse || 'BKR Main'),
+                      warehouse: dispatch.warehouse || '-',
                       dispatch_status: (
                         <span style={{
                           padding: '4px 8px',

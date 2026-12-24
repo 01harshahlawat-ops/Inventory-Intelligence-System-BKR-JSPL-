@@ -1,4 +1,5 @@
 import os
+import time
 import logging
 import requests
 from datetime import datetime
@@ -17,6 +18,9 @@ router = APIRouter(prefix="/halte-service", tags=["Halte Service Portal"])
 HALTE_API_URL = os.getenv("HALTE_API_URL", "https://halte.in")
 HALTE_API_KEY = os.getenv("HALTE_API_KEY", "sdbl573th5ige8ityi65iubtlnrshvopbw3jv")
 
+_SERVICE_STATS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_SERVICE_STATS_TTL_SECONDS = 60.0
+
 
 # ---------------------------------------------------------------------------
 # Schemas
@@ -33,24 +37,30 @@ class UpdateStatusRequest(BaseModel):
 
 @router.get("/stats")
 def get_service_stats():
-    """Summary counts of service bookings from Halte.in web portal."""
+    """Summary counts of service bookings from Halte.in web portal (60s in-memory cache)."""
+    now = time.monotonic()
+    if _SERVICE_STATS_CACHE["data"] is not None and (now - _SERVICE_STATS_CACHE["ts"]) < _SERVICE_STATS_TTL_SECONDS:
+        return _SERVICE_STATS_CACHE["data"]
+
     url = f"{HALTE_API_URL}/api/haltedb/service-bookings"
     headers = {"x-api-key": HALTE_API_KEY}
     params = {"limit": 1}
 
     try:
-        res = requests.get(url, headers=headers, params=params, timeout=15)
+        res = requests.get(url, headers=headers, params=params, timeout=5)
         res.raise_for_status()
         data = res.json()
         summary = data.get("summary", {
             "total": 0, "pending": 0, "assigned": 0, "ongoing": 0, "completed": 0, "paid": 0
         })
-        return {
-            "success": True,
-            "summary": summary
-        }
+        result = {"success": True, "summary": summary}
+        _SERVICE_STATS_CACHE["ts"] = now
+        _SERVICE_STATS_CACHE["data"] = result
+        return result
     except Exception as e:
-        logger.error(f"Failed to fetch Halte service stats: {e}", exc_info=True)
+        logger.warning(f"Failed to fetch Halte service stats: {e}")
+        if _SERVICE_STATS_CACHE["data"] is not None:
+            return _SERVICE_STATS_CACHE["data"]
         return {
             "success": False,
             "summary": {"total": 0, "pending": 0, "assigned": 0, "ongoing": 0, "completed": 0, "paid": 0},

@@ -72,7 +72,9 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
 
   const rawTotalTax = isInterState ? totalIGST : (totalCGST + totalSGST);
   const rawGrandTotal = totalTaxable + rawTotalTax;
-  const roundedGrandTotal = totals?.grand_total ? Math.round(totals.grand_total) : Math.round(rawGrandTotal);
+  const roundedGrandTotal = (totals?.grand_total !== undefined && totals?.grand_total !== null)
+    ? Math.round(Number(totals.grand_total))
+    : Math.round(rawGrandTotal);
   const roundOff = parseFloat((roundedGrandTotal - rawGrandTotal).toFixed(2));
 
   // Robust BKR vs JSPL identification
@@ -150,7 +152,7 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
           <tr className={styles.netAmountRow}>
             <td className={styles.emptyLeftCell}></td>
             <td colSpan="2" className={styles.netAmountLabel}>Net Amount</td>
-            <td className={styles.netAmountValue}>{formatNum(roundedGrandTotal)}</td>
+            <td className={styles.netAmountValue}>{roundedGrandTotal}</td>
           </tr>
         </tbody>
       </table>

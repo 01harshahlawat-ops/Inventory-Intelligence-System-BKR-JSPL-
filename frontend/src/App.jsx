@@ -8,13 +8,14 @@ import LoadingOverlay from "./components/LoadingOverlay/LoadingOverlay";
 import OperatorApprovalModal from "./components/Admin/OperatorApprovalModal";
 import ErrorBoundary from './components/ErrorBoundary/ErrorBoundary';
 
-// Core primary pages loaded eagerly for instant, zero-lag navigation
+// Keep landing route eager; lazy-load heavier workspace pages so initial app open stays fast
 import Overview from './pages/Overview/Overview';
-import Products from './pages/Products/Products';
-import Inventory from './pages/Inventory/Inventory';
-import Reports from './pages/Reports/Reports';
-import POSPage from './pages/POS/POSPage';
-import PurchasesList from './pages/Purchases/PurchasesList';
+
+const Products = lazy(() => import('./pages/Products/Products'));
+const Inventory = lazy(() => import('./pages/Inventory/Inventory'));
+const Reports = lazy(() => import('./pages/Reports/Reports'));
+const POSPage = lazy(() => import('./pages/POS/POSPage'));
+const PurchasesList = lazy(() => import('./pages/Purchases/PurchasesList'));
 
 const AmazonReturns = lazy(() => import('./pages/Amazon/Returns'));
 const InventoryBotPage = lazy(() => import('./pages/InventoryBot/InventoryBotPage'));
