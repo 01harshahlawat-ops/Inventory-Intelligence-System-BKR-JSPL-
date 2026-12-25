@@ -476,7 +476,7 @@ const DownloadCentre = () => {
       }
     >
       {/* Universal Accountant Report Hub */}
-      <Card noPadding style={{ marginBottom: '24px', overflow: 'visible' }}>
+      <Card className={styles.reportCardVisible}>
         <div className={styles.seriesSection}>
           
           {/* Category Tabs */}
@@ -571,7 +571,7 @@ const DownloadCentre = () => {
           )}
 
           {selectedCategory === 'inventory' && (
-            <div ref={warehouseDropdownRef} style={{ position: 'relative', maxWidth: '520px' }}>
+            <div ref={warehouseDropdownRef} style={{ position: 'relative', maxWidth: '640px' }}>
               <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                 Select Warehouses
               </div>
