@@ -119,6 +119,7 @@ def export_series_wise_sales_report(
     report_type: str = Query("sales", description="Category: sales, purchases, inventory, amazon_returns, sales_returns, amazon_mtr"),
     series: str = Query("GST", description="Series name: GST, AMAZON, BKR, JGST, ALL, or custom prefix"),
     vendor_id: Optional[int] = Query(None, description="Optional Vendor ID for purchase reports"),
+    warehouse_ids: Optional[str] = Query(None, description="Comma-separated warehouse IDs for inventory Closing Stock"),
     date_from: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
     date_to: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     format: str = Query("csv", pattern="^(csv|excel)$"),
@@ -135,6 +136,7 @@ def export_series_wise_sales_report(
             company_id=company_id,
             series=series,
             vendor_id=vendor_id,
+            warehouse_ids=warehouse_ids,
             date_from=date_from,
             date_to=date_to,
             file_format=format

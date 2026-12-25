@@ -504,7 +504,16 @@ class SPAPIAmazonClient(AmazonClient):
 
         return results
 
-    def fetch_ledger_summary_report(self, target_date, max_wait_seconds: int = 35, allow_create: bool = True) -> str:
+    _DONE_REPORTS_CACHE: Dict[str, Any] = {}
+    _LEDGER_DOC_CACHE: Dict[str, str] = {}
+
+    def fetch_ledger_summary_report(
+        self,
+        target_date,
+        max_wait_seconds: int = 35,
+        allow_create: bool = True,
+        prefetched_reports: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
         """
         Fetch Amazon FBA Ledger Summary View (GET_LEDGER_SUMMARY_VIEW_DATA) for target_date (IST).
         Reuses an existing DONE report covering target_date if available, otherwise requests and downloads one when allow_create is True.
@@ -535,14 +544,25 @@ class SPAPIAmazonClient(AmazonClient):
         marketplace = getattr(Marketplaces, self.marketplace, Marketplaces.IN)
         reports_api = self.Reports(credentials=self.credentials, marketplace=marketplace)
 
-        # 1. Check recent DONE ledger reports that cover target_d
+        # 1. Check recent DONE ledger reports that cover target_d (using 1 cached get_reports call)
         try:
-            existing = reports_api.get_reports(
-                reportTypes=["GET_LEDGER_SUMMARY_VIEW_DATA"],
-                processingStatuses=["DONE"],
-                pageSize=25,
-            )
-            for r in (existing.payload or {}).get("reports", []):
+            reports_list = prefetched_reports
+            if reports_list is None:
+                cache_key = f"{getattr(self, 'marketplace', 'IN')}:{str(self.credentials.get('refresh_token', ''))[:16]}"
+                now_ts = time.time()
+                cached = SPAPIAmazonClient._DONE_REPORTS_CACHE.get(cache_key)
+                if cached and (now_ts - cached["ts"]) < 300:
+                    reports_list = cached["reports"]
+                else:
+                    existing = reports_api.get_reports(
+                        reportTypes=["GET_LEDGER_SUMMARY_VIEW_DATA"],
+                        processingStatuses=["DONE"],
+                        pageSize=25,
+                    )
+                    reports_list = (existing.payload or {}).get("reports", [])
+                    SPAPIAmazonClient._DONE_REPORTS_CACHE[cache_key] = {"ts": now_ts, "reports": reports_list}
+
+            for r in reports_list:
                 ds = r.get("dataStartTime")
                 de = r.get("dataEndTime")
                 doc_id = r.get("reportDocumentId")
@@ -554,8 +574,13 @@ class SPAPIAmazonClient(AmazonClient):
                 except Exception:
                     continue
                 if ds_dt <= ist_start_utc + timedelta(hours=6) and de_dt >= ist_end_utc - timedelta(hours=6):
-                    doc_res = reports_api.get_report_document(doc_id, download=True)
-                    txt = (doc_res.payload or {}).get("document", "")
+                    if doc_id in SPAPIAmazonClient._LEDGER_DOC_CACHE:
+                        txt = SPAPIAmazonClient._LEDGER_DOC_CACHE[doc_id]
+                    else:
+                        doc_res = reports_api.get_report_document(doc_id, download=True)
+                        txt = (doc_res.payload or {}).get("document", "")
+                        if txt and txt.strip():
+                            SPAPIAmazonClient._LEDGER_DOC_CACHE[doc_id] = txt
                     if txt and txt.strip():
                         return txt
         except Exception as e:
