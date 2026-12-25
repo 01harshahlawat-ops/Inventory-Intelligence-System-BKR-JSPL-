@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import PageContainer from '../../components/layout/PageContainer';
 import { Card } from '../../components/Card/Card';
 import { DataTable, TablePagination } from '../../components/DataTable';
@@ -13,7 +13,7 @@ import { reportsService } from '../../services/reports';
 import api from '../../services/api';
 import { 
   FiRefreshCw, FiTrash2, FiEye, FiDownload, FiFileText, 
-  FiCheck, FiShoppingBag, FiTruck, FiRotateCcw, FiLayers, FiUpload
+  FiCheck, FiShoppingBag, FiTruck, FiRotateCcw, FiLayers, FiUpload, FiChevronDown
 } from 'react-icons/fi';
 import styles from './DownloadCentre.module.css';
 
@@ -178,6 +178,13 @@ const DownloadCentre = () => {
   const [vendors, setVendors] = useState([]);
   const [selectedVendorId, setSelectedVendorId] = useState('');
 
+  // Warehouses multi-select for Closing Stock (inventory category)
+  const [warehouses, setWarehouses] = useState([]);
+  const [selectedWarehouseIds, setSelectedWarehouseIds] = useState([]);
+  const [isWarehouseDropdownOpen, setIsWarehouseDropdownOpen] = useState(false);
+  const [warehouseSearch, setWarehouseSearch] = useState('');
+  const warehouseDropdownRef = useRef(null);
+
   // MTR Warehouse List
   const [mtrWarehouses, setMtrWarehouses] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -247,28 +254,9 @@ const DownloadCentre = () => {
     }).catch(err => console.error('Failed to load MTR warehouses:', err));
   }, [companyId]);
 
-  const inventoryScopes = React.useMemo(() => {
-    if (isJspl) {
-      return [
-        { id: 'JSPL_CLOSING_FINAL', label: 'Final Closing Stock (CHD Excl. VSHB + Amazon FC Excl. CHD)' },
-        { id: 'JSPL_CLOSING_PHYSICAL', label: 'Final Closing Stock (CHD Excl. VSHB & KWZ2 + Amazon FC Excl. CHD)' },
-        { id: 'AMAZON_FC_EXCL_CHD', label: 'Amazon FC Stock Only (Excl. Chandigarh & VSHB — Amazon Matched)' },
-        { id: 'CHD_EXCL_VSHB', label: 'Chandigarh Stock Only (Excl. VSHB)' },
-        { id: 'CHD_PHYSICAL_ONLY', label: 'Chandigarh Physical Only (Excl. VSHB & KWZ2)' },
-        { id: 'STATE_HUB_FC_CS', label: 'State Hub & FC Closing Stock Breakdown (Per Hub & FC)' },
-        { id: 'ALL', label: 'All Godowns (ERP DB)' },
-      ];
-    }
-    return [
-      { id: 'ALL', label: 'All Godowns (As of Closing Date)' },
-    ];
-  }, [isJspl]);
-
   useEffect(() => {
     if (selectedCategory === 'amazon_mtr') {
       setSelectedSeries('ALL');
-    } else if (selectedCategory === 'inventory') {
-      setSelectedSeries(isJspl ? 'JSPL_CLOSING_FINAL' : 'ALL');
     } else if (selectedCategory === 'sales') {
       setSelectedSeries('GST');
     }
@@ -277,6 +265,53 @@ const DownloadCentre = () => {
   useEffect(() => {
     api.get('/api/vendors/').then(res => setVendors(res.data || [])).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    api.get('/api/warehouses/').then(res => {
+      const list = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+      setWarehouses(list);
+      setSelectedWarehouseIds(list.map(w => w.id));
+    }).catch(() => {
+      setWarehouses([]);
+      setSelectedWarehouseIds([]);
+    });
+  }, [companyId]);
+
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (warehouseDropdownRef.current && !warehouseDropdownRef.current.contains(e.target)) {
+        setIsWarehouseDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const filteredWarehouses = React.useMemo(() => {
+    const q = warehouseSearch.trim().toLowerCase();
+    if (!q) return warehouses;
+    return warehouses.filter(w =>
+      (w.code || '').toLowerCase().includes(q) ||
+      (w.name || '').toLowerCase().includes(q) ||
+      (w.warehouse_type || '').toLowerCase().includes(q)
+    );
+  }, [warehouses, warehouseSearch]);
+
+  const toggleWarehouseId = (id) => {
+    setSelectedWarehouseIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  const warehouseSummaryLabel = React.useMemo(() => {
+    if (warehouses.length === 0) return 'Loading warehouses...';
+    if (selectedWarehouseIds.length === 0) return 'Select warehouses...';
+    if (selectedWarehouseIds.length === warehouses.length) return `All Warehouses (${warehouses.length})`;
+    const selectedObjs = warehouses.filter(w => selectedWarehouseIds.includes(w.id));
+    if (selectedObjs.length === 1) return `${selectedObjs[0].code} — ${selectedObjs[0].name}`;
+    const preview = selectedObjs.slice(0, 3).map(w => w.code).join(', ');
+    return selectedObjs.length > 3 ? `${selectedObjs.length} selected (${preview}, +${selectedObjs.length - 3})` : `${selectedObjs.length} selected (${preview})`;
+  }, [warehouses, selectedWarehouseIds]);
 
   const { 
     data: rawData = [], 
@@ -293,6 +328,10 @@ const DownloadCentre = () => {
   const handleSearch = (val) => { setSearch(val); setPage(1); };
 
   const handleDownloadReport = async (format) => {
+    if (selectedCategory === 'inventory' && selectedWarehouseIds.length === 0) {
+      alert('Please select at least one warehouse for Closing Stock.');
+      return;
+    }
     setIsExporting(true);
     setExportFormat(format);
     try {
@@ -301,6 +340,7 @@ const DownloadCentre = () => {
         reportType: selectedCategory,
         series: finalSeries,
         vendorId: selectedVendorId ? parseInt(selectedVendorId) : undefined,
+        warehouseIds: selectedCategory === 'inventory' ? selectedWarehouseIds : undefined,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         format
@@ -326,7 +366,9 @@ const DownloadCentre = () => {
       link.click();
       link.parentNode.removeChild(link);
 
-      const typeLabel = `ACCOUNTANT_${selectedCategory.toUpperCase()}${(selectedCategory === 'sales' || selectedCategory === 'inventory') ? `_${finalSeries}` : ''}`;
+      const typeLabel = selectedCategory === 'inventory'
+        ? `ACCOUNTANT_INVENTORY_${selectedWarehouseIds.length}_WH`
+        : `ACCOUNTANT_${selectedCategory.toUpperCase()}${selectedCategory === 'sales' ? `_${finalSeries}` : ''}`;
       saveDownloadMetadata({
         reportType: typeLabel,
         filename,
@@ -529,23 +571,77 @@ const DownloadCentre = () => {
           )}
 
           {selectedCategory === 'inventory' && (
-            <div>
-              <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Select Closing Stock Scope (Uses &quot;To Date&quot; as Closing Date — click &quot;Last Month&quot; for 30 Nov)
+            <div ref={warehouseDropdownRef} style={{ position: 'relative', maxWidth: '520px' }}>
+              <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                Select Warehouses
               </div>
-              <div className={styles.seriesPills}>
-                {inventoryScopes.map((sc) => (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    className={`${styles.pillBtn} ${selectedSeries === sc.id ? styles.pillBtnActive : ''}`}
-                    onClick={() => setSelectedSeries(sc.id)}
-                  >
-                    {selectedSeries === sc.id && <FiCheck style={{ marginRight: '4px', verticalAlign: 'middle' }} />}
-                    {sc.label}
-                  </button>
-                ))}
-              </div>
+              <button
+                type="button"
+                className={styles.multiSelectTrigger}
+                onClick={() => setIsWarehouseDropdownOpen(o => !o)}
+              >
+                <span className={styles.multiSelectText}>{warehouseSummaryLabel}</span>
+                <FiChevronDown style={{ flexShrink: 0, transform: isWarehouseDropdownOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
+              </button>
+              {isWarehouseDropdownOpen && (
+                <div className={styles.multiSelectMenu}>
+                  <div className={styles.multiSelectHeader}>
+                    <input
+                      type="text"
+                      className={styles.multiSelectSearch}
+                      placeholder="Search warehouse code or name..."
+                      value={warehouseSearch}
+                      onChange={(e) => setWarehouseSearch(e.target.value)}
+                      autoFocus
+                    />
+                    <div className={styles.multiSelectActions}>
+                      <button
+                        type="button"
+                        className={styles.multiSelectActionBtn}
+                        onClick={() => setSelectedWarehouseIds(warehouses.map(w => w.id))}
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.multiSelectActionBtn}
+                        onClick={() => setSelectedWarehouseIds([])}
+                      >
+                        Clear
+                      </button>
+                      <span className={styles.multiSelectCount}>
+                        {selectedWarehouseIds.length}/{warehouses.length}
+                      </span>
+                    </div>
+                  </div>
+                  <div className={styles.multiSelectList}>
+                    {filteredWarehouses.length === 0 ? (
+                      <div style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
+                        No warehouses found
+                      </div>
+                    ) : (
+                      filteredWarehouses.map((wh) => {
+                        const checked = selectedWarehouseIds.includes(wh.id);
+                        const isFc = String(wh.warehouse_type || '').toUpperCase() === 'FULFILLMENT_CENTER';
+                        return (
+                          <label key={wh.id} className={`${styles.multiSelectItem} ${checked ? styles.multiSelectItemChecked : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleWarehouseId(wh.id)}
+                            />
+                            <span className={styles.multiSelectCode}>{wh.code}</span>
+                            <span className={styles.multiSelectName}>{wh.name}</span>
+                            <span className={`${styles.whTypeBadge} ${isFc ? styles.whTypeBadgeFc : ''}`}>
+                              {isFc ? 'FC' : 'WH'}
+                            </span>
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

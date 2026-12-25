@@ -1915,8 +1915,9 @@ class SeriesReportService:
         hub_map: Dict[int, Any],
         amazon_service_cls: Any,
         search: Optional[str] = None,
+        include_fc_codes: Optional[set] = None,
     ) -> Tuple[Dict[str, Dict[str, Any]], List[List[Any]], List[List[Any]]]:
-        """Parse SP-API Ledger Summary TSV/CSV (excluding Chandigarh locations) into per-SKU totals and summaries."""
+        """Parse SP-API Ledger Summary TSV/CSV into per-SKU totals and summaries."""
         if not raw_ledger or len([ln for ln in raw_ledger.splitlines() if ln.strip()]) <= 1:
             return {}, [], []
 
@@ -1940,7 +1941,12 @@ class SeriesReportService:
             if row_dt and row_dt not in target_dt_strs:
                 continue
             loc = (row.get("Location") or "").strip().upper()
-            if not loc or loc in chd_wh_codes:
+            if not loc:
+                continue
+            if include_fc_codes is not None:
+                if loc not in include_fc_codes:
+                    continue
+            elif loc in chd_wh_codes:
                 continue
             qty = int(float(row.get("Ending Warehouse Balance") or 0))
             if qty == 0:
@@ -2016,6 +2022,7 @@ class SeriesReportService:
         amazon_service_cls: Any,
         search: Optional[str] = None,
         allow_create: bool = True,
+        include_fc_codes: Optional[set] = None,
     ) -> Tuple[bool, date, Dict[str, Dict[str, Any]], List[List[Any]], List[List[Any]]]:
         """
         Fetch SP-API Ledger for desired_date; when desired_date is within the recent 5-day lag
@@ -2038,6 +2045,9 @@ class SeriesReportService:
                 continue
             tried.add((cand_d, should_create))
             raw = client.fetch_ledger_summary_report(cand_d, max_wait_seconds=25, allow_create=should_create)
+            has_data_lines = bool(raw and len([ln for ln in raw.splitlines() if ln.strip()]) > 1)
+            if not has_data_lines:
+                continue
             sku_totals, godown_rows, fc_breakdown = SeriesReportService._parse_spapi_ledger_inventory(
                 raw_ledger=raw,
                 ledger_date_used=cand_d,
@@ -2049,8 +2059,9 @@ class SeriesReportService:
                 hub_map=hub_map,
                 amazon_service_cls=amazon_service_cls,
                 search=search,
+                include_fc_codes=include_fc_codes,
             )
-            if sku_totals or fc_breakdown:
+            if include_fc_codes is not None or sku_totals or fc_breakdown:
                 return True, cand_d, sku_totals, godown_rows, fc_breakdown
 
         return False, desired_date, {}, [], []
@@ -2227,24 +2238,26 @@ class SeriesReportService:
         search: Optional[str] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "excel"
+        file_format: str = "excel",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates the 21-Column Closing Stock / Inventory Register.
-        Supports exact as-of date rollback (via date_to) and JSPL scopes:
-        - AMAZON_FC_EXCL_CHD: Amazon SP-API FC stock excluding Chandigarh & VSHB
-        - CHD_EXCL_VSHB: Chandigarh stock excluding virtual VSHB
-        - CHD_PHYSICAL_ONLY: Chandigarh physical stock excluding VSHB & KWZ2
-        - JSPL_CLOSING_FINAL: Chandigarh (excl. VSHB) + Amazon FC (excl. Chandigarh)
-        - JSPL_CLOSING_PHYSICAL: Chandigarh (excl. VSHB & KWZ2) + Amazon FC (excl. Chandigarh)
-        - ALL: All warehouses (ERP DB as of date_to)
+        Supports explicit custom multi-warehouse selection (warehouse_ids) or legacy scopes.
         """
         date_from = parse_date_param(date_from)
         date_to = parse_date_param(date_to)
         scope = (series or "ALL").strip().upper()
         if scope in ("", "GST", "JGST"):
             scope = "ALL"
-        if scope == "STATE_HUB_FC_CS":
+
+        selected_wh_id_list: List[int] = []
+        if isinstance(warehouse_ids, str):
+            selected_wh_id_list = [int(x.strip()) for x in warehouse_ids.split(",") if x.strip().isdigit()]
+        elif isinstance(warehouse_ids, (list, tuple, set)):
+            selected_wh_id_list = [int(x) for x in warehouse_ids if str(x).strip().isdigit()]
+
+        if not selected_wh_id_list and scope == "STATE_HUB_FC_CS":
             return SeriesReportService.generate_state_hub_fc_closing_report(
                 db=db,
                 company_id=company_id,
@@ -2293,7 +2306,8 @@ class SeriesReportService:
         chd_wh_codes = {(w.code or "").strip().upper() for w in warehouses if _is_chd_wh(w) and w.code}
         chd_wh_codes.update({"VSHB", "KWZ2", "IN"})
 
-        use_scoped_closing = scope in (
+        use_custom_warehouses = len(selected_wh_id_list) > 0
+        use_scoped_closing = (not use_custom_warehouses) and scope in (
             "AMAZON_FC_EXCL_CHD",
             "CHD_EXCL_VSHB",
             "CHD_PHYSICAL_ONLY",
@@ -2322,7 +2336,310 @@ class SeriesReportService:
 
         included_wh_ids: List[int] = []
 
-        if not use_scoped_closing:
+        if use_custom_warehouses:
+            from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+            from app.services.amazon_service import AmazonService
+
+            wh_id_set = set(selected_wh_id_list)
+            selected_whs = [w for w in warehouses if w.id in wh_id_set]
+            if not selected_whs:
+                raise ValueError("None of the selected warehouses belong to the active company.")
+
+            sku_rows_map = {}
+            godown_summary_rows: List[List[Any]] = []
+            fc_breakdown_rows: List[List[Any]] = []
+            per_wh_sku_qty: Dict[Tuple[str, str], int] = {}
+
+            def _add_custom_entry(
+                sku_key: str, brand: str, name: str, pack_size: str,
+                closing_delta: float, opening_delta: float,
+                hsn: str, gst_rate: float, pur_rate: float,
+            ):
+                if sku_key not in sku_rows_map:
+                    sku_rows_map[sku_key] = _make_entry(
+                        brand=brand, sku_key=sku_key, name=name, pack_size=pack_size,
+                        closing_qty=0.0, opening_qty=0.0, hsn=hsn, gst_rate=gst_rate, pur_rate=pur_rate,
+                    )
+                sku_rows_map[sku_key]["qty"] += float(closing_delta)
+                sku_rows_map[sku_key]["opening_qty"] += float(opening_delta)
+
+            selected_db_whs = [
+                w for w in selected_whs
+                if str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper() != "FULFILLMENT_CENTER"
+            ]
+            selected_fc_whs = [
+                w for w in selected_whs
+                if str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper() == "FULFILLMENT_CENTER"
+            ]
+
+            if selected_db_whs:
+                db_ids = [w.id for w in selected_db_whs]
+                included_wh_ids.extend(db_ids)
+                db_close = SeriesReportService._compute_db_inventory_as_of(db, company_id, db_ids, date_to)
+                db_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, db_ids, opening_date)
+                for w in selected_db_whs:
+                    w_qty = 0
+                    w_val = 0.0
+                    for p in products:
+                        q = int(db_close.get((w.id, p.id), 0) or 0)
+                        oq = int(db_open.get((w.id, p.id), 0) or 0)
+                        if q != 0:
+                            per_wh_sku_qty[(w.code, p.sku)] = per_wh_sku_qty.get((w.code, p.sku), 0) + q
+                        if q == 0 and oq == 0:
+                            continue
+                        rate = float(p.item_rate or 0.0)
+                        w_qty += q
+                        w_val += q * rate
+                        _add_custom_entry(
+                            sku_key=p.sku,
+                            brand=getattr(p, "brand", None) or "(NIL)",
+                            name=p.name,
+                            pack_size=p.unit or "",
+                            closing_delta=q,
+                            opening_delta=oq,
+                            hsn=p.hsn or "",
+                            gst_rate=float(p.default_gst_rate or 18.0),
+                            pur_rate=rate,
+                        )
+                    godown_summary_rows.append([
+                        "Physical / Central Warehouse",
+                        w.code,
+                        w.name,
+                        f"ERP DB ({target_date.strftime('%d/%m/%Y')})",
+                        w_qty,
+                        round(w_val, 2),
+                    ])
+
+            if selected_fc_whs:
+                fc_codes_set = {(w.code or "").strip().upper() for w in selected_fc_whs if w.code}
+                ledger_parsed = False
+                open_fc_sku_map: Dict[str, float] = {}
+                try:
+                    client = get_amazon_client(company_id=company_id, db=db) if company_id else None
+                    if isinstance(client, SPAPIAmazonClient):
+                        ledger_parsed, ledger_date_used, fc_close_map, fc_godowns, fc_breakdown_rows = (
+                            SeriesReportService._fetch_non_empty_spapi_ledger(
+                                client=client,
+                                desired_date=target_date,
+                                today_ist=today_ist,
+                                chd_wh_codes=set(),
+                                known_skus=known_skus,
+                                name_to_sku=name_to_sku,
+                                prod_by_sku=prod_by_sku,
+                                warehouses=warehouses,
+                                hub_map=hub_map,
+                                amazon_service_cls=AmazonService,
+                                search=search,
+                                allow_create=True,
+                                include_fc_codes=fc_codes_set,
+                            )
+                        )
+                        if ledger_parsed:
+                            godown_by_code = {row[1]: row for row in fc_godowns}
+                            for w in selected_fc_whs:
+                                code_u = (w.code or "").strip().upper()
+                                if code_u in godown_by_code:
+                                    godown_summary_rows.append(godown_by_code[code_u])
+                                else:
+                                    godown_summary_rows.append([
+                                        "Amazon FC",
+                                        w.code,
+                                        w.name,
+                                        f"Amazon SP-API Ledger ({ledger_date_used.strftime('%d/%m/%Y')})",
+                                        0,
+                                        0.0,
+                                    ])
+                            for bk in fc_breakdown_rows:
+                                per_wh_sku_qty[(bk[0], bk[2])] = per_wh_sku_qty.get((bk[0], bk[2]), 0) + int(bk[5] or 0)
+
+                            ok_open, _, fc_open_map, _, _ = SeriesReportService._fetch_non_empty_spapi_ledger(
+                                client=client,
+                                desired_date=opening_date,
+                                today_ist=today_ist,
+                                chd_wh_codes=set(),
+                                known_skus=known_skus,
+                                name_to_sku=name_to_sku,
+                                prod_by_sku=prod_by_sku,
+                                warehouses=warehouses,
+                                hub_map=hub_map,
+                                amazon_service_cls=AmazonService,
+                                search=search,
+                                allow_create=False,
+                                include_fc_codes=fc_codes_set,
+                            )
+                            if ok_open:
+                                for sk, oinfo in fc_open_map.items():
+                                    open_fc_sku_map[sk] = oinfo["qty"]
+                                    if sk not in fc_close_map:
+                                        _add_custom_entry(
+                                            sku_key=sk, brand=oinfo["brand"], name=oinfo["name"],
+                                            pack_size=oinfo["pack_size"], closing_delta=0.0,
+                                            opening_delta=oinfo["qty"], hsn=oinfo["hsn"],
+                                            gst_rate=oinfo["gst_rate"], pur_rate=oinfo["pur_rate"],
+                                        )
+                            else:
+                                fc_ids = [w.id for w in selected_fc_whs]
+                                fc_db_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, fc_ids, opening_date)
+                                for p in products:
+                                    oq = sum(int(fc_db_open.get((wid, p.id), 0) or 0) for wid in fc_ids)
+                                    if oq != 0:
+                                        open_fc_sku_map[p.sku] = float(oq)
+                                        if p.sku not in fc_close_map:
+                                            _add_custom_entry(
+                                                sku_key=p.sku, brand=getattr(p, "brand", None) or "(NIL)", name=p.name,
+                                                pack_size=p.unit or "", closing_delta=0.0, opening_delta=oq,
+                                                hsn=p.hsn or "", gst_rate=float(p.default_gst_rate or 18.0),
+                                                pur_rate=float(p.item_rate or 0.0),
+                                            )
+                            for sk, info in fc_close_map.items():
+                                _add_custom_entry(
+                                    sku_key=sk, brand=info["brand"], name=info["name"],
+                                    pack_size=info["pack_size"], closing_delta=info["qty"],
+                                    opening_delta=open_fc_sku_map.get(sk, 0.0), hsn=info["hsn"],
+                                    gst_rate=info["gst_rate"], pur_rate=info["pur_rate"],
+                                )
+                except Exception as led_err:
+                    logger.warning(f"Custom FC SP-API fetch failed for {fc_codes_set}: {led_err}")
+
+                if not ledger_parsed:
+                    fc_ids = [w.id for w in selected_fc_whs]
+                    included_wh_ids.extend(fc_ids)
+                    fc_close = SeriesReportService._compute_db_inventory_as_of(db, company_id, fc_ids, date_to)
+                    fc_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, fc_ids, opening_date)
+                    for w in selected_fc_whs:
+                        w_qty = 0
+                        w_val = 0.0
+                        for p in products:
+                            q = int(fc_close.get((w.id, p.id), 0) or 0)
+                            oq = int(fc_open.get((w.id, p.id), 0) or 0)
+                            if q != 0:
+                                per_wh_sku_qty[(w.code, p.sku)] = per_wh_sku_qty.get((w.code, p.sku), 0) + q
+                            if q == 0 and oq == 0:
+                                continue
+                            rate = float(p.item_rate or 0.0)
+                            w_qty += q
+                            w_val += q * rate
+                            _add_custom_entry(
+                                sku_key=p.sku,
+                                brand=getattr(p, "brand", None) or "(NIL)",
+                                name=p.name,
+                                pack_size=p.unit or "",
+                                closing_delta=q,
+                                opening_delta=oq,
+                                hsn=p.hsn or "",
+                                gst_rate=float(p.default_gst_rate or 18.0),
+                                pur_rate=rate,
+                            )
+                        godown_summary_rows.append([
+                            "Amazon FC (ERP DB)",
+                            w.code,
+                            w.name,
+                            f"ERP DB ({target_date.strftime('%d/%m/%Y')})",
+                            w_qty,
+                            round(w_val, 2),
+                        ])
+
+            flows = SeriesReportService._compute_period_register_flows(
+                db=db,
+                company_id=company_id,
+                prod_by_id=prod_by_id,
+                prod_by_sku=prod_by_sku,
+                included_wh_ids=included_wh_ids,
+                period_start=period_start,
+                period_end=target_date,
+                include_purchases_and_sales=True,
+            )
+            search_val = search.strip().lower() if isinstance(search, str) and search.strip() else None
+            for sk, fl in flows.items():
+                if sk.upper().startswith("SERV"):
+                    continue
+                if sk not in sku_rows_map and sk.strip().upper() in prod_by_sku:
+                    p = prod_by_sku[sk.strip().upper()]
+                    if search_val and search_val not in p.sku.lower() and search_val not in (p.name or "").lower():
+                        continue
+                    _add_custom_entry(
+                        sku_key=p.sku, brand=getattr(p, "brand", None) or "(NIL)", name=p.name,
+                        pack_size=p.unit or "", closing_delta=0.0, opening_delta=0.0,
+                        hsn=p.hsn or "", gst_rate=float(p.default_gst_rate or 18.0),
+                        pur_rate=float(p.item_rate or 0.0),
+                    )
+                if sk in sku_rows_map:
+                    sku_rows_map[sk]["flow"] = fl
+
+            ordered_entries = [
+                sku_rows_map[k]
+                for k in sorted(sku_rows_map.keys())
+                if (
+                    sku_rows_map[k]["qty"] != 0
+                    or sku_rows_map[k]["opening_qty"] != 0
+                    or any(sku_rows_map[k].get("flow", {}).get(fld, 0) != 0 for fld in ("purchase", "pur_return", "receipts", "sale", "sale_return", "issues"))
+                )
+            ]
+
+            if godown_summary_rows:
+                sum_qty = sum(int(r[4] or 0) for r in godown_summary_rows)
+                sum_val = sum(float(r[5] or 0.0) for r in godown_summary_rows)
+                godown_summary_rows.append([
+                    "GRAND TOTAL", "", f"As of {target_date.strftime('%d/%m/%Y')}", "", sum_qty, round(sum_val, 2)
+                ])
+                extra_sheets.append((
+                    "Godown Summary",
+                    ["Group", "Warehouse Code", "Warehouse Name", "Data Source", "Closing Qty", "Closing Value (Pur Rate)"],
+                    godown_summary_rows,
+                    {5, 6},
+                ))
+            if fc_breakdown_rows:
+                fc_tot_q = sum(int(r[5] or 0) for r in fc_breakdown_rows)
+                fc_tot_v = sum(float(r[7] or 0.0) for r in fc_breakdown_rows)
+                fc_breakdown_rows.append([
+                    "GRAND TOTAL", "", "", "", "", fc_tot_q, "", round(fc_tot_v, 2)
+                ])
+                extra_sheets.append((
+                    "Amazon FC Breakdown",
+                    ["FC Code", "Amazon MSKU", "ERP SKU", "Product Name", "Disposition", "Ending Qty", "Pur Rate", "Closing Value"],
+                    fc_breakdown_rows,
+                    {6, 7, 8},
+                ))
+            if len(selected_whs) > 1 and per_wh_sku_qty:
+                wh_codes_order = [w.code for w in selected_whs]
+                wh_headers = ["SKU", "Brand", "Product Name", *wh_codes_order, "Combined Qty", "Pur Rate", "Combined Value"]
+                wh_rows: List[List[Any]] = []
+                wh_col_totals = [0 for _ in wh_codes_order]
+                comb_tot_q = 0
+                comb_tot_v = 0.0
+                active_custom_skus = sorted({sk for (_, sk) in per_wh_sku_qty.keys()})
+                for sk in active_custom_skus:
+                    p = prod_by_sku.get(sk.strip().upper())
+                    entry_info = sku_rows_map.get(sk)
+                    qtys = [per_wh_sku_qty.get((wc, sk), 0) for wc in wh_codes_order]
+                    tot_q = sum(qtys)
+                    if tot_q == 0:
+                        continue
+                    rate = float(p.item_rate or 0.0) if p else float((entry_info or {}).get("pur_rate", 0.0))
+                    val = round(tot_q * rate, 2)
+                    for idx_w, qv in enumerate(qtys):
+                        wh_col_totals[idx_w] += qv
+                    comb_tot_q += tot_q
+                    comb_tot_v += val
+                    wh_rows.append([
+                        sk,
+                        (getattr(p, "brand", None) or "(NIL)") if p else ((entry_info or {}).get("brand") or "(RATE MISSING)"),
+                        p.name if p else ((entry_info or {}).get("name") or sk),
+                        *qtys, tot_q, round(rate, 2), val,
+                    ])
+                if wh_rows:
+                    wh_rows.append(["GRAND TOTAL", "", "", *wh_col_totals, comb_tot_q, "", round(comb_tot_v, 2)])
+                    extra_sheets.append(("Warehouse Breakdown", wh_headers, wh_rows, set(range(4, len(wh_headers) + 1))))
+
+            if len(selected_whs) == 1:
+                safe_code = re.sub(r"[^A-Za-z0-9_-]+", "_", selected_whs[0].code or "WH")
+                scope_label = f"WH_{safe_code}"
+            elif len(selected_whs) >= len(warehouses):
+                scope_label = f"All_{len(selected_whs)}_Warehouses"
+            else:
+                scope_label = f"{len(selected_whs)}_Warehouses"
+
+        elif not use_scoped_closing:
             # Legacy ALL warehouses mode, respecting date_to closing and opening_date rollback accurately
             wh_ids = [w.id for w in warehouses]
             included_wh_ids = wh_ids
@@ -2648,7 +2965,7 @@ class SeriesReportService:
 
             scope_label = scope
 
-        if not use_scoped_closing:
+        if not use_custom_warehouses and not use_scoped_closing:
             flows = SeriesReportService._compute_period_register_flows(
                 db=db,
                 company_id=company_id,
@@ -4437,7 +4754,8 @@ class SeriesReportService:
         vendor_id: Optional[int] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "csv"
+        file_format: str = "csv",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Master dispatcher generating the requested report category in the exact 47-column accountant format
@@ -4488,7 +4806,8 @@ class SeriesReportService:
                 series=series,
                 date_from=date_from,
                 date_to=date_to,
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )
         else:
             return SeriesReportService.generate_series_sales_report(

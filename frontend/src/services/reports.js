@@ -59,12 +59,13 @@ export const reportsService = {
     const response = await api.get('/api/reports/series-wise/list');
     return normalizeResponse(response.data);
   },
-  downloadSeriesReport: async ({ reportType = 'sales', series = 'GST', vendorId, dateFrom, dateTo, format = 'csv' }) => {
+  downloadSeriesReport: async ({ reportType = 'sales', series = 'GST', vendorId, warehouseIds, dateFrom, dateTo, format = 'csv' }) => {
     const params = {
       report_type: reportType,
       series,
       format,
       ...(vendorId ? { vendor_id: vendorId } : {}),
+      ...(warehouseIds && warehouseIds.length > 0 ? { warehouse_ids: warehouseIds.join(',') } : {}),
       ...(dateFrom ? { date_from: dateFrom } : {}),
       ...(dateTo ? { date_to: dateTo } : {})
     };
