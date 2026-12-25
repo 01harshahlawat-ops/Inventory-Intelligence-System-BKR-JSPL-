@@ -504,10 +504,10 @@ class SPAPIAmazonClient(AmazonClient):
 
         return results
 
-    def fetch_ledger_summary_report(self, target_date, max_wait_seconds: int = 35) -> str:
+    def fetch_ledger_summary_report(self, target_date, max_wait_seconds: int = 35, allow_create: bool = True) -> str:
         """
         Fetch Amazon FBA Ledger Summary View (GET_LEDGER_SUMMARY_VIEW_DATA) for target_date (IST).
-        Reuses an existing DONE report covering target_date if available, otherwise requests and downloads one.
+        Reuses an existing DONE report covering target_date if available, otherwise requests and downloads one when allow_create is True.
         """
         if not self.Reports:
             raise RuntimeError("SP-API Reports library not available")
@@ -562,6 +562,8 @@ class SPAPIAmazonClient(AmazonClient):
             logger.warning(f"Could not reuse existing Ledger report for {target_d}: {e}")
 
         # 2. Request a new daily FC-level ledger summary report
+        if not allow_create:
+            return ""
         create_res = reports_api.create_report(
             reportType="GET_LEDGER_SUMMARY_VIEW_DATA",
             dataStartTime=ist_start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
