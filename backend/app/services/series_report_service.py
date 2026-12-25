@@ -1904,6 +1904,288 @@ class SeriesReportService:
         )
 
     @staticmethod
+    def _parse_spapi_ledger_inventory(
+        raw_ledger: str,
+        ledger_date_used: date,
+        chd_wh_codes: set,
+        known_skus: Dict[str, str],
+        name_to_sku: Dict[str, str],
+        prod_by_sku: Dict[str, Product],
+        warehouses: List[Warehouse],
+        hub_map: Dict[int, Any],
+        amazon_service_cls: Any,
+        search: Optional[str] = None,
+    ) -> Tuple[Dict[str, Dict[str, Any]], List[List[Any]], List[List[Any]]]:
+        """Parse SP-API Ledger Summary TSV/CSV (excluding Chandigarh locations) into per-SKU totals and summaries."""
+        if not raw_ledger or len([ln for ln in raw_ledger.splitlines() if ln.strip()]) <= 1:
+            return {}, [], []
+
+        sample_line = raw_ledger.splitlines()[0]
+        delim = "\t" if "\t" in sample_line else ","
+        reader = csv.DictReader(io.StringIO(raw_ledger), delimiter=delim)
+        target_dt_strs = {
+            ledger_date_used.strftime("%m/%d/%Y"),
+            ledger_date_used.strftime("%Y-%m-%d"),
+            ledger_date_used.strftime("%d/%m/%Y"),
+        }
+        search_val = search.strip().lower() if isinstance(search, str) and search.strip() else None
+
+        sku_totals: Dict[str, Dict[str, Any]] = {}
+        fc_totals: Dict[str, Dict[str, Any]] = {}
+        fc_breakdown_rows: List[List[Any]] = []
+        godown_rows: List[List[Any]] = []
+
+        for row in reader:
+            row_dt = (row.get("Date") or "").strip()
+            if row_dt and row_dt not in target_dt_strs:
+                continue
+            loc = (row.get("Location") or "").strip().upper()
+            if not loc or loc in chd_wh_codes:
+                continue
+            qty = int(float(row.get("Ending Warehouse Balance") or 0))
+            if qty == 0:
+                continue
+
+            disp = (row.get("Disposition") or "").strip().upper()
+            raw_msku = (row.get("MSKU") or "").strip()
+            title = (row.get("Title") or "").strip()
+            norm_sku = amazon_service_cls.normalize_amazon_sku(
+                raw_msku, known_skus, name_to_sku=name_to_sku, title=title
+            )
+            if norm_sku and norm_sku.strip().upper() in prod_by_sku:
+                p = prod_by_sku[norm_sku.strip().upper()]
+                sku_key = p.sku
+                brand = getattr(p, "brand", None) or "(NIL)"
+                name = p.name
+                pack_size = p.unit or ""
+                hsn = p.hsn or ""
+                gst_rate = float(p.default_gst_rate or 18.0)
+                pur_rate = float(p.item_rate or 0.0)
+            else:
+                sku_key = raw_msku
+                brand = "(RATE MISSING)"
+                name = title or raw_msku
+                pack_size = "PCS"
+                hsn = ""
+                gst_rate = 18.0
+                pur_rate = 0.0
+
+            if search_val and search_val not in sku_key.lower() and search_val not in (name or "").lower():
+                continue
+
+            sku_entry = sku_totals.setdefault(sku_key, {
+                "brand": brand, "sku": sku_key, "name": name, "pack_size": pack_size,
+                "qty": 0.0, "hsn": hsn, "gst_rate": gst_rate, "pur_rate": pur_rate,
+            })
+            sku_entry["qty"] += float(qty)
+
+            line_val = qty * pur_rate
+            fc_entry = fc_totals.setdefault(loc, {"qty": 0, "val": 0.0})
+            fc_entry["qty"] += qty
+            fc_entry["val"] += line_val
+            fc_breakdown_rows.append([
+                loc, raw_msku, sku_key, name, disp or "SELLABLE",
+                qty, round(pur_rate, 2), round(line_val, 2),
+            ])
+
+        for loc_code in sorted(fc_totals):
+            wh_obj = next((w for w in warehouses if (w.code or "").strip().upper() == loc_code), None)
+            hub_obj = hub_map.get(wh_obj.hub_id) if wh_obj and wh_obj.hub_id else None
+            godown_rows.append([
+                "Amazon FC (Excl. Chandigarh)",
+                loc_code,
+                wh_obj.name if wh_obj else (hub_obj.state if hub_obj else loc_code),
+                f"Amazon SP-API Ledger ({ledger_date_used.strftime('%d/%m/%Y')})",
+                fc_totals[loc_code]["qty"],
+                round(fc_totals[loc_code]["val"], 2),
+            ])
+
+        return sku_totals, godown_rows, fc_breakdown_rows
+
+    @staticmethod
+    def _fetch_non_empty_spapi_ledger(
+        client: Any,
+        desired_date: date,
+        today_ist: date,
+        chd_wh_codes: set,
+        known_skus: Dict[str, str],
+        name_to_sku: Dict[str, str],
+        prod_by_sku: Dict[str, Product],
+        warehouses: List[Warehouse],
+        hub_map: Dict[int, Any],
+        amazon_service_cls: Any,
+        search: Optional[str] = None,
+        allow_create: bool = True,
+    ) -> Tuple[bool, date, Dict[str, Dict[str, Any]], List[List[Any]], List[List[Any]]]:
+        """
+        Fetch SP-API Ledger for desired_date; when desired_date is within the recent 5-day lag
+        window and returns empty or header-only rows, reuse recent ready DONE reports (up to 5 days back).
+        """
+        candidate_dates: List[Tuple[date, bool]] = []
+        if desired_date >= today_ist - timedelta(days=5):
+            # Prefer ready DONE reports first (desired_date back 5 days) before requesting creation
+            for delta in range(0, 6):
+                d = desired_date - timedelta(days=delta)
+                candidate_dates.append((d, False))
+            if allow_create:
+                candidate_dates.append((desired_date, True))
+        else:
+            candidate_dates.append((desired_date, allow_create))
+
+        tried = set()
+        for cand_d, should_create in candidate_dates:
+            if (cand_d, should_create) in tried:
+                continue
+            tried.add((cand_d, should_create))
+            raw = client.fetch_ledger_summary_report(cand_d, max_wait_seconds=25, allow_create=should_create)
+            sku_totals, godown_rows, fc_breakdown = SeriesReportService._parse_spapi_ledger_inventory(
+                raw_ledger=raw,
+                ledger_date_used=cand_d,
+                chd_wh_codes=chd_wh_codes,
+                known_skus=known_skus,
+                name_to_sku=name_to_sku,
+                prod_by_sku=prod_by_sku,
+                warehouses=warehouses,
+                hub_map=hub_map,
+                amazon_service_cls=amazon_service_cls,
+                search=search,
+            )
+            if sku_totals or fc_breakdown:
+                return True, cand_d, sku_totals, godown_rows, fc_breakdown
+
+        return False, desired_date, {}, [], []
+
+    @staticmethod
+    def _compute_period_register_flows(
+        db: Session,
+        company_id: Optional[int],
+        prod_by_id: Dict[int, Product],
+        prod_by_sku: Dict[str, Product],
+        included_wh_ids: List[int],
+        period_start: date,
+        period_end: date,
+        include_purchases_and_sales: bool = True,
+    ) -> Dict[str, Dict[str, float]]:
+        """Aggregate Purchase, Sales, Sales Return, Receipts, and Issues per SKU for [period_start, period_end]."""
+        start_dt = datetime.combine(period_start, datetime.min.time())
+        end_dt = datetime.combine(period_end, datetime.max.time())
+        flows: Dict[str, Dict[str, float]] = {}
+
+        def _row(sku_key: str) -> Dict[str, float]:
+            if sku_key not in flows:
+                flows[sku_key] = {
+                    "purchase": 0.0,
+                    "pur_return": 0.0,
+                    "receipts": 0.0,
+                    "sale": 0.0,
+                    "sale_val": 0.0,
+                    "sale_return": 0.0,
+                    "sale_return_val": 0.0,
+                    "issues": 0.0,
+                }
+            return flows[sku_key]
+
+        def _resolve_sku(pid: Optional[int], raw_sku: Optional[str]) -> Optional[str]:
+            if pid and pid in prod_by_id and prod_by_id[pid].sku:
+                return prod_by_id[pid].sku
+            if raw_sku:
+                up = raw_sku.strip().upper()
+                if up in prod_by_sku and prod_by_sku[up].sku:
+                    return prod_by_sku[up].sku
+            return None
+
+        if include_purchases_and_sales:
+            # 1. Purchases
+            pur_dt_expr = func.coalesce(Purchase.date, Purchase.created_at)
+            pur_q = db.query(PurchaseItem.product_id, PurchaseItem.product_sku, func.sum(PurchaseItem.qty)).join(
+                Purchase, Purchase.id == PurchaseItem.purchase_id
+            ).filter(
+                func.coalesce(Purchase.status, "") != "Cancelled",
+                pur_dt_expr >= start_dt,
+                pur_dt_expr <= end_dt,
+            )
+            if company_id:
+                pur_q = pur_q.filter(Purchase.company_id == company_id)
+            for pid, psku, q in pur_q.group_by(PurchaseItem.product_id, PurchaseItem.product_sku).all():
+                sk = _resolve_sku(pid, psku)
+                if sk and float(q or 0) != 0:
+                    _row(sk)["purchase"] += float(q or 0)
+
+            # 2. Sales
+            sale_q = db.query(
+                SaleItem.product_id,
+                SaleItem.sku,
+                func.sum(SaleItem.quantity),
+                func.sum(SaleItem.taxable_amount),
+            ).join(Sale, Sale.id == SaleItem.sale_id).filter(
+                func.coalesce(Sale.status, "") != "Cancelled",
+                Sale.sale_date >= start_dt,
+                Sale.sale_date <= end_dt,
+            )
+            if company_id:
+                sale_q = sale_q.filter(Sale.company_id == company_id)
+            for pid, ssku, q, val in sale_q.group_by(SaleItem.product_id, SaleItem.sku).all():
+                sk = _resolve_sku(pid, ssku)
+                if sk and (float(q or 0) != 0 or float(val or 0) != 0):
+                    r = _row(sk)
+                    r["sale"] += float(q or 0)
+                    r["sale_val"] += float(val or 0)
+
+            # 3. Sales Returns
+            sr_q = db.query(
+                SalesReturnItem.product_id,
+                SalesReturnItem.sku_snapshot,
+                func.sum(SalesReturnItem.returned_quantity),
+                func.sum(func.coalesce(SalesReturnItem.total_price, 0) - func.coalesce(SalesReturnItem.tax_amount, 0)),
+            ).join(SalesReturn, SalesReturn.id == SalesReturnItem.return_id).filter(
+                func.coalesce(SalesReturn.status, "") != "Cancelled",
+                SalesReturn.return_date >= start_dt,
+                SalesReturn.return_date <= end_dt,
+            )
+            if company_id:
+                sr_q = sr_q.filter(SalesReturn.company_id == company_id)
+            for pid, rsku, q, val in sr_q.group_by(SalesReturnItem.product_id, SalesReturnItem.sku_snapshot).all():
+                sk = _resolve_sku(pid, rsku)
+                if sk and (float(q or 0) != 0 or float(val or 0) != 0):
+                    r = _row(sk)
+                    r["sale_return"] += float(q or 0)
+                    r["sale_return_val"] += float(val or 0)
+
+        # 4. Warehouse stock movements (Receipts, Issues, Purchase Reversals)
+        if included_wh_ids:
+            ignored_noise = {"HalteDB Rollback", "HalteDB Sync"}
+            pur_in_sources = {"PURCHASE"}
+            pur_rev_sources = {"PURCHASE_RETURN", "PURCHASE_DELETE_REVERSE", "PURCHASE_EDIT_REVERSE"}
+            sale_sources = {"OFFLINE_POS", "SALE", "WEBSITE_HALTE", "SALE_CANCELLED", "SALE_DELETE_RESTORE", "Customer Return"}
+
+            mov_q = db.query(
+                InventoryMovement.product_id,
+                InventoryMovement.source,
+                func.sum(InventoryMovement.qty_changed),
+            ).filter(
+                InventoryMovement.warehouse_id.in_(included_wh_ids),
+                InventoryMovement.timestamp >= start_dt,
+                InventoryMovement.timestamp <= end_dt,
+            )
+            if company_id:
+                mov_q = mov_q.filter(InventoryMovement.company_id == company_id)
+            for pid, src, delta in mov_q.group_by(InventoryMovement.product_id, InventoryMovement.source).all():
+                sk = _resolve_sku(pid, None)
+                d_val = float(delta or 0)
+                if not sk or d_val == 0 or src in ignored_noise:
+                    continue
+                if src in pur_in_sources or src in sale_sources:
+                    continue
+                if src in pur_rev_sources and d_val < 0:
+                    _row(sk)["pur_return"] += abs(d_val)
+                elif d_val > 0:
+                    _row(sk)["receipts"] += d_val
+                elif d_val < 0:
+                    _row(sk)["issues"] += abs(d_val)
+
+        return flows
+
+    @staticmethod
     def _compute_db_inventory_as_of(
         db: Session,
         company_id: Optional[int],
@@ -2014,24 +2296,45 @@ class SeriesReportService:
         extra_sheets: List[Tuple[str, List[str], List[List[Any]], set]] = []
         today_ist = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
         target_date = min(date_to or today_ist, today_ist)
+        period_start = date_from if (date_from and date_from <= target_date) else target_date.replace(day=1)
+        opening_date = period_start - timedelta(days=1)
+
+        def _make_entry(brand: str, sku_key: str, name: str, pack_size: str, closing_qty: float, opening_qty: float, hsn: str, gst_rate: float, pur_rate: float) -> Dict[str, Any]:
+            return {
+                "brand": brand,
+                "sku": sku_key,
+                "name": name,
+                "pack_size": pack_size,
+                "qty": float(closing_qty),
+                "opening_qty": float(opening_qty),
+                "hsn": hsn,
+                "gst_rate": gst_rate,
+                "pur_rate": pur_rate,
+            }
+
+        included_wh_ids: List[int] = []
 
         if not use_scoped_closing:
-            # Legacy ALL warehouses mode, now respecting date_to rollback accurately
+            # Legacy ALL warehouses mode, respecting date_to closing and opening_date rollback accurately
             wh_ids = [w.id for w in warehouses]
+            included_wh_ids = wh_ids
             stock_map = SeriesReportService._compute_db_inventory_as_of(db, company_id, wh_ids, date_to)
+            open_map = SeriesReportService._compute_db_inventory_as_of(db, company_id, wh_ids, opening_date)
             sku_rows_map: Dict[str, Dict[str, Any]] = {}
             for p in products:
                 qty_sum = sum(stock_map.get((wid, p.id), 0) for wid in wh_ids)
-                sku_rows_map[p.sku] = {
-                    "brand": getattr(p, "brand", None) or "(NIL)",
-                    "sku": p.sku,
-                    "name": p.name,
-                    "pack_size": p.unit or "",
-                    "qty": float(qty_sum),
-                    "hsn": p.hsn or "",
-                    "gst_rate": float(p.default_gst_rate or 18.0),
-                    "pur_rate": float(p.item_rate or 0.0),
-                }
+                open_sum = sum(open_map.get((wid, p.id), 0) for wid in wh_ids)
+                sku_rows_map[p.sku] = _make_entry(
+                    brand=getattr(p, "brand", None) or "(NIL)",
+                    sku_key=p.sku,
+                    name=p.name,
+                    pack_size=p.unit or "",
+                    closing_qty=qty_sum,
+                    opening_qty=open_sum,
+                    hsn=p.hsn or "",
+                    gst_rate=float(p.default_gst_rate or 18.0),
+                    pur_rate=float(p.item_rate or 0.0),
+                )
             ordered_entries = [sku_rows_map[p.sku] for p in products]
             scope_label = "All Godowns"
         else:
@@ -2046,19 +2349,18 @@ class SeriesReportService:
             include_chd = scope in ("CHD_EXCL_VSHB", "CHD_PHYSICAL_ONLY", "JSPL_CLOSING_FINAL", "JSPL_CLOSING_PHYSICAL")
             exclude_kwz2_from_chd = scope in ("CHD_PHYSICAL_ONLY", "JSPL_CLOSING_PHYSICAL")
 
-            def _add_entry(sku_key: str, brand: str, name: str, pack_size: str, qty: int, hsn: str, gst_rate: float, pur_rate: float):
+            def _add_entry(
+                sku_key: str, brand: str, name: str, pack_size: str,
+                closing_delta: float, opening_delta: float,
+                hsn: str, gst_rate: float, pur_rate: float,
+            ):
                 if sku_key not in sku_rows_map:
-                    sku_rows_map[sku_key] = {
-                        "brand": brand,
-                        "sku": sku_key,
-                        "name": name,
-                        "pack_size": pack_size,
-                        "qty": 0.0,
-                        "hsn": hsn,
-                        "gst_rate": gst_rate,
-                        "pur_rate": pur_rate,
-                    }
-                sku_rows_map[sku_key]["qty"] += float(qty)
+                    sku_rows_map[sku_key] = _make_entry(
+                        brand=brand, sku_key=sku_key, name=name, pack_size=pack_size,
+                        closing_qty=0.0, opening_qty=0.0, hsn=hsn, gst_rate=gst_rate, pur_rate=pur_rate,
+                    )
+                sku_rows_map[sku_key]["qty"] += float(closing_delta)
+                sku_rows_map[sku_key]["opening_qty"] += float(opening_delta)
 
             # Part 1: Chandigarh stock (strictly excluding virtual VSHB)
             if include_chd:
@@ -2068,14 +2370,17 @@ class SeriesReportService:
                     if _is_chd_wh(w) and (w.code or "").strip().upper() not in excluded_chd_codes
                 ]
                 chd_wh_ids = [w.id for w in chd_whs]
+                included_wh_ids.extend(chd_wh_ids)
                 chd_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, chd_wh_ids, date_to)
+                chd_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, chd_wh_ids, opening_date)
 
                 for w in chd_whs:
                     w_qty = 0
                     w_val = 0.0
                     for p in products:
                         q = int(chd_stock.get((w.id, p.id), 0) or 0)
-                        if q == 0:
+                        oq = int(chd_open.get((w.id, p.id), 0) or 0)
+                        if q == 0 and oq == 0:
                             continue
                         rate = float(p.item_rate or 0.0)
                         w_qty += q
@@ -2085,7 +2390,8 @@ class SeriesReportService:
                             brand=getattr(p, "brand", None) or "(NIL)",
                             name=p.name,
                             pack_size=p.unit or "",
-                            qty=q,
+                            closing_delta=q,
+                            opening_delta=oq,
                             hsn=p.hsn or "",
                             gst_rate=float(p.default_gst_rate or 18.0),
                             pur_rate=rate,
@@ -2113,92 +2419,81 @@ class SeriesReportService:
             # Part 2: Amazon FC Stock excluding Chandigarh (matched directly to Amazon SP-API Ledger)
             if include_amazon_fc:
                 ledger_parsed = False
+                open_ledger_sku_map: Dict[str, float] = {}
                 try:
                     client = get_amazon_client(company_id=company_id, db=db) if company_id else None
                     if isinstance(client, SPAPIAmazonClient):
-                        raw_ledger = client.fetch_ledger_summary_report(target_date, max_wait_seconds=35)
-                        ledger_date_used = target_date
-                        if (not raw_ledger or not raw_ledger.strip()) and target_date >= today_ist:
-                            prev_d = today_ist - timedelta(days=1)
-                            raw_ledger = client.fetch_ledger_summary_report(prev_d, max_wait_seconds=35)
-                            if raw_ledger and raw_ledger.strip():
-                                ledger_date_used = prev_d
-                        if raw_ledger and raw_ledger.strip():
-                            sample_line = raw_ledger.splitlines()[0]
-                            delim = "\t" if "\t" in sample_line else ","
-                            reader = csv.DictReader(io.StringIO(raw_ledger), delimiter=delim)
-                            target_dt_strs = {
-                                ledger_date_used.strftime("%m/%d/%Y"),
-                                ledger_date_used.strftime("%Y-%m-%d"),
-                                ledger_date_used.strftime("%d/%m/%Y"),
-                            }
-                            fc_totals: Dict[str, Dict[str, Any]] = {}
-                            for row in reader:
-                                row_dt = (row.get("Date") or "").strip()
-                                if row_dt and row_dt not in target_dt_strs:
-                                    continue
-                                loc = (row.get("Location") or "").strip().upper()
-                                if not loc or loc in chd_wh_codes:
-                                    continue
-                                qty = int(float(row.get("Ending Warehouse Balance") or 0))
-                                if qty == 0:
-                                    continue
-                                disp = (row.get("Disposition") or "").strip().upper()
-                                raw_msku = (row.get("MSKU") or "").strip()
-                                title = (row.get("Title") or "").strip()
-                                norm_sku = AmazonService.normalize_amazon_sku(
-                                    raw_msku, known_skus, name_to_sku=name_to_sku, title=title
+                        ledger_parsed, ledger_date_used, fc_close_map, fc_godowns, fc_breakdown_rows = (
+                            SeriesReportService._fetch_non_empty_spapi_ledger(
+                                client=client,
+                                desired_date=target_date,
+                                today_ist=today_ist,
+                                chd_wh_codes=chd_wh_codes,
+                                known_skus=known_skus,
+                                name_to_sku=name_to_sku,
+                                prod_by_sku=prod_by_sku,
+                                warehouses=warehouses,
+                                hub_map=hub_map,
+                                amazon_service_cls=AmazonService,
+                                search=search,
+                                allow_create=True,
+                            )
+                        )
+                        if ledger_parsed:
+                            godown_summary_rows.extend(fc_godowns)
+                            # Fetch opening FC ledger for period_start - 1 day (reuse DONE or quick fetch)
+                            ok_open, _, fc_open_map, _, _ = SeriesReportService._fetch_non_empty_spapi_ledger(
+                                client=client,
+                                desired_date=opening_date,
+                                today_ist=today_ist,
+                                chd_wh_codes=chd_wh_codes,
+                                known_skus=known_skus,
+                                name_to_sku=name_to_sku,
+                                prod_by_sku=prod_by_sku,
+                                warehouses=warehouses,
+                                hub_map=hub_map,
+                                amazon_service_cls=AmazonService,
+                                search=search,
+                                allow_create=False,
+                            )
+                            if ok_open:
+                                for sk, oinfo in fc_open_map.items():
+                                    open_ledger_sku_map[sk] = oinfo["qty"]
+                                    if sk not in fc_close_map:
+                                        _add_entry(
+                                            sku_key=sk, brand=oinfo["brand"], name=oinfo["name"],
+                                            pack_size=oinfo["pack_size"], closing_delta=0.0,
+                                            opening_delta=oinfo["qty"], hsn=oinfo["hsn"],
+                                            gst_rate=oinfo["gst_rate"], pur_rate=oinfo["pur_rate"],
+                                        )
+                            else:
+                                # Fallback FC opening to ERP DB non-CHD FCs on opening_date
+                                non_chd_ids = [w.id for w in warehouses if not _is_chd_wh(w)]
+                                fc_db_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, non_chd_ids, opening_date)
+                                for p in products:
+                                    oq = sum(int(fc_db_open.get((wid, p.id), 0) or 0) for wid in non_chd_ids)
+                                    if oq != 0:
+                                        open_ledger_sku_map[p.sku] = float(oq)
+                                        if p.sku not in fc_close_map:
+                                            _add_entry(
+                                                sku_key=p.sku, brand=getattr(p, "brand", None) or "(NIL)", name=p.name,
+                                                pack_size=p.unit or "", closing_delta=0.0, opening_delta=oq,
+                                                hsn=p.hsn or "", gst_rate=float(p.default_gst_rate or 18.0),
+                                                pur_rate=float(p.item_rate or 0.0),
+                                            )
+
+                            for sk, info in fc_close_map.items():
+                                _add_entry(
+                                    sku_key=sk,
+                                    brand=info["brand"],
+                                    name=info["name"],
+                                    pack_size=info["pack_size"],
+                                    closing_delta=info["qty"],
+                                    opening_delta=open_ledger_sku_map.get(sk, 0.0),
+                                    hsn=info["hsn"],
+                                    gst_rate=info["gst_rate"],
+                                    pur_rate=info["pur_rate"],
                                 )
-                                if norm_sku and norm_sku.strip().upper() in prod_by_sku:
-                                    p = prod_by_sku[norm_sku.strip().upper()]
-                                    sku_key = p.sku
-                                    brand = getattr(p, "brand", None) or "(NIL)"
-                                    name = p.name
-                                    pack_size = p.unit or ""
-                                    hsn = p.hsn or ""
-                                    gst_rate = float(p.default_gst_rate or 18.0)
-                                    pur_rate = float(p.item_rate or 0.0)
-                                else:
-                                    sku_key = raw_msku
-                                    brand = "(RATE MISSING)"
-                                    name = title or raw_msku
-                                    pack_size = "PCS"
-                                    hsn = ""
-                                    gst_rate = 18.0
-                                    pur_rate = 0.0
-
-                                if search and isinstance(search, str) and search.strip():
-                                    sv = search.strip().lower()
-                                    if sv not in sku_key.lower() and sv not in (name or "").lower():
-                                        continue
-
-                                _add_entry(sku_key, brand, name, pack_size, qty, hsn, gst_rate, pur_rate)
-                                line_val = qty * pur_rate
-                                fc_entry = fc_totals.setdefault(loc, {"qty": 0, "val": 0.0})
-                                fc_entry["qty"] += qty
-                                fc_entry["val"] += line_val
-                                fc_breakdown_rows.append([
-                                    loc,
-                                    raw_msku,
-                                    sku_key,
-                                    name,
-                                    disp or "SELLABLE",
-                                    qty,
-                                    round(pur_rate, 2),
-                                    round(line_val, 2),
-                                ])
-                            for loc_code in sorted(fc_totals):
-                                wh_obj = next((w for w in warehouses if (w.code or "").strip().upper() == loc_code), None)
-                                hub_obj = hub_map.get(wh_obj.hub_id) if wh_obj and wh_obj.hub_id else None
-                                godown_summary_rows.append([
-                                    "Amazon FC (Excl. Chandigarh)",
-                                    loc_code,
-                                    wh_obj.name if wh_obj else (hub_obj.state if hub_obj else loc_code),
-                                    f"Amazon SP-API Ledger ({target_date.strftime('%d/%m/%Y')})",
-                                    fc_totals[loc_code]["qty"],
-                                    round(fc_totals[loc_code]["val"], 2),
-                                ])
-                            ledger_parsed = True
                 except Exception as led_err:
                     logger.warning(f"SP-API Ledger fetch failed for company {company_id} on {target_date}: {led_err}")
 
@@ -2206,13 +2501,16 @@ class SeriesReportService:
                     # Fallback to ERP DB non-Chandigarh warehouses as of target_date
                     non_chd_whs = [w for w in warehouses if not _is_chd_wh(w)]
                     non_chd_ids = [w.id for w in non_chd_whs]
+                    included_wh_ids.extend(non_chd_ids)
                     non_chd_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, non_chd_ids, date_to)
+                    non_chd_open = SeriesReportService._compute_db_inventory_as_of(db, company_id, non_chd_ids, opening_date)
                     for w in non_chd_whs:
                         w_qty = 0
                         w_val = 0.0
                         for p in products:
                             q = int(non_chd_stock.get((w.id, p.id), 0) or 0)
-                            if q == 0:
+                            oq = int(non_chd_open.get((w.id, p.id), 0) or 0)
+                            if q == 0 and oq == 0:
                                 continue
                             rate = float(p.item_rate or 0.0)
                             w_qty += q
@@ -2222,7 +2520,8 @@ class SeriesReportService:
                                 brand=getattr(p, "brand", None) or "(NIL)",
                                 name=p.name,
                                 pack_size=p.unit or "",
-                                qty=q,
+                                closing_delta=q,
+                                opening_delta=oq,
                                 hsn=p.hsn or "",
                                 gst_rate=float(p.default_gst_rate or 18.0),
                                 pur_rate=rate,
@@ -2236,10 +2535,47 @@ class SeriesReportService:
                             round(w_val, 2),
                         ])
 
+            # Enrich scoped entries with period register activity (Purchases, Sales, Returns, Receipts, Issues)
+            flows = SeriesReportService._compute_period_register_flows(
+                db=db,
+                company_id=company_id,
+                prod_by_id=prod_by_id,
+                prod_by_sku=prod_by_sku,
+                included_wh_ids=included_wh_ids,
+                period_start=period_start,
+                period_end=target_date,
+                include_purchases_and_sales=(scope != "AMAZON_FC_EXCL_CHD"),
+            )
+            search_val = search.strip().lower() if isinstance(search, str) and search.strip() else None
+            for sk, fl in flows.items():
+                if sk.upper().startswith("SERV"):
+                    continue
+                if sk not in sku_rows_map and sk.strip().upper() in prod_by_sku:
+                    p = prod_by_sku[sk.strip().upper()]
+                    if search_val and search_val not in p.sku.lower() and search_val not in (p.name or "").lower():
+                        continue
+                    _add_entry(
+                        sku_key=p.sku,
+                        brand=getattr(p, "brand", None) or "(NIL)",
+                        name=p.name,
+                        pack_size=p.unit or "",
+                        closing_delta=0.0,
+                        opening_delta=0.0,
+                        hsn=p.hsn or "",
+                        gst_rate=float(p.default_gst_rate or 18.0),
+                        pur_rate=float(p.item_rate or 0.0),
+                    )
+                if sk in sku_rows_map:
+                    sku_rows_map[sk]["flow"] = fl
+
             ordered_entries = [
                 sku_rows_map[k]
                 for k in sorted(sku_rows_map.keys())
-                if sku_rows_map[k]["qty"] != 0
+                if (
+                    sku_rows_map[k]["qty"] != 0
+                    or sku_rows_map[k]["opening_qty"] != 0
+                    or any(sku_rows_map[k].get("flow", {}).get(fld, 0) != 0 for fld in ("purchase", "pur_return", "receipts", "sale", "sale_return", "issues"))
+                )
             ]
 
             if godown_summary_rows:
@@ -2269,10 +2605,34 @@ class SeriesReportService:
 
             scope_label = scope
 
+        if not use_scoped_closing:
+            flows = SeriesReportService._compute_period_register_flows(
+                db=db,
+                company_id=company_id,
+                prod_by_id=prod_by_id,
+                prod_by_sku=prod_by_sku,
+                included_wh_ids=included_wh_ids,
+                period_start=period_start,
+                period_end=target_date,
+                include_purchases_and_sales=True,
+            )
+            for entry in ordered_entries:
+                fl = flows.get(entry["sku"])
+                if fl:
+                    entry["flow"] = fl
+
         data_rows: List[List[Any]] = []
         sno = 0
         grand_closing_stock = 0.0
         grand_opening_stock = 0.0
+        grand_purchase = 0.0
+        grand_pur_return = 0.0
+        grand_receipts = 0.0
+        grand_sale = 0.0
+        grand_sale_return = 0.0
+        grand_net_sale = 0.0
+        grand_net_sale_val = 0.0
+        grand_issues = 0.0
         grand_closing_val = 0.0
 
         for entry in ordered_entries:
@@ -2282,7 +2642,17 @@ class SeriesReportService:
             name = entry["name"]
             pack_size = entry["pack_size"]
             closing_stock = float(entry["qty"] or 0)
-            opening_stock = closing_stock
+            opening_stock = float(entry.get("opening_qty") or 0)
+            fl = entry.get("flow") or {}
+            pur_qty = float(fl.get("purchase", 0.0))
+            pur_ret_qty = float(fl.get("pur_return", 0.0))
+            rec_qty = float(fl.get("receipts", 0.0))
+            sale_qty = float(fl.get("sale", 0.0))
+            sr_qty = float(fl.get("sale_return", 0.0))
+            net_sale_qty = sale_qty - sr_qty
+            net_sale_val = round(float(fl.get("sale_val", 0.0)) - float(fl.get("sale_return_val", 0.0)), 2)
+            iss_qty = float(fl.get("issues", 0.0))
+
             hsn = entry["hsn"]
             gst_rate = float(entry["gst_rate"] or 18.0)
             gst_tax = f"GST {int(gst_rate) if gst_rate.is_integer() else gst_rate}%"
@@ -2297,17 +2667,17 @@ class SeriesReportService:
                 pack_size,                                     # 4: PACK/SIZE
                 closing_stock,                                 # 5: CLOSING STOCK
                 opening_stock,                                 # 6: OPENING STOCK-1
-                "",                                            # 7: PURCHASE-1
+                pur_qty if pur_qty != 0 else "",               # 7: PURCHASE-1
                 "",                                            # 8: PUR FREE QTY
-                "",                                            # 9: PUR.RETURN-1
-                "",                                            # 10: RECEIPTS-1
-                "",                                            # 11: SALE-1
+                pur_ret_qty if pur_ret_qty != 0 else "",       # 9: PUR.RETURN-1
+                rec_qty if rec_qty != 0 else "",               # 10: RECEIPTS-1
+                sale_qty if sale_qty != 0 else "",             # 11: SALE-1
                 "",                                            # 12: SALE FREE QTY
-                "",                                            # 13: SALE RETURN-1
+                sr_qty if sr_qty != 0 else "",                 # 13: SALE RETURN-1
                 "",                                            # 14: SR FREE QTY
-                "",                                            # 15: NET SALE-1
-                "",                                            # 16: NET SALE VALUE-1
-                "",                                            # 17: ISSUES-1
+                net_sale_qty if (sale_qty != 0 or sr_qty != 0) else "",  # 15: NET SALE-1
+                net_sale_val if (sale_qty != 0 or sr_qty != 0 or net_sale_val != 0) else "",  # 16: NET SALE VALUE-1
+                iss_qty if iss_qty != 0 else "",               # 17: ISSUES-1
                 hsn,                                           # 18: GROUP9
                 gst_tax,                                       # 19: GST TAX
                 closing_val                                    # 20: CLOSING VALUE(PUR RATE)
@@ -2316,6 +2686,14 @@ class SeriesReportService:
 
             grand_closing_stock += closing_stock
             grand_opening_stock += opening_stock
+            grand_purchase += pur_qty
+            grand_pur_return += pur_ret_qty
+            grand_receipts += rec_qty
+            grand_sale += sale_qty
+            grand_sale_return += sr_qty
+            grand_net_sale += net_sale_qty
+            grand_net_sale_val += net_sale_val
+            grand_issues += iss_qty
             grand_closing_val += closing_val
 
         if sno > 0:
@@ -2325,7 +2703,17 @@ class SeriesReportService:
                 "", "", "",                                    # 2-4: (empty)
                 grand_closing_stock,                           # 5: CLOSING STOCK
                 grand_opening_stock,                           # 6: OPENING STOCK-1
-                "", "", "", "", "", "", "", "", "", "", "",    # 7-17: (empty)
+                grand_purchase,                                # 7: PURCHASE-1
+                "",                                            # 8: PUR FREE QTY
+                grand_pur_return,                              # 9: PUR.RETURN-1
+                grand_receipts,                                # 10: RECEIPTS-1
+                grand_sale,                                    # 11: SALE-1
+                "",                                            # 12: SALE FREE QTY
+                grand_sale_return,                             # 13: SALE RETURN-1
+                "",                                            # 14: SR FREE QTY
+                grand_net_sale,                                # 15: NET SALE-1
+                round(grand_net_sale_val, 2),                  # 16: NET SALE VALUE-1
+                grand_issues,                                  # 17: ISSUES-1
                 "", "",                                        # 18-19: (empty)
                 round(grand_closing_val, 2)                    # 20: CLOSING VALUE(PUR RATE)
             ]
