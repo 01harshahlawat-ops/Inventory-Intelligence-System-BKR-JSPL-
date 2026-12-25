@@ -2244,6 +2244,14 @@ class SeriesReportService:
         scope = (series or "ALL").strip().upper()
         if scope in ("", "GST", "JGST"):
             scope = "ALL"
+        if scope == "STATE_HUB_FC_CS":
+            return SeriesReportService.generate_state_hub_fc_closing_report(
+                db=db,
+                company_id=company_id,
+                date_to=date_to,
+                search=search,
+                file_format=file_format,
+            )
 
         prod_query = db.query(Product)
         if company_id:
@@ -2362,12 +2370,16 @@ class SeriesReportService:
                 sku_rows_map[sku_key]["qty"] += float(closing_delta)
                 sku_rows_map[sku_key]["opening_qty"] += float(opening_delta)
 
-            # Part 1: Chandigarh stock (strictly excluding virtual VSHB)
+            # Part 1: Chandigarh stock (strictly excluding virtual VSHB, plus KWZ2/IN FCs for CHD_PHYSICAL_ONLY)
+            chd_breakdown_skus: Dict[Tuple[int, str], int] = {}
+            chd_whs: List[Warehouse] = []
             if include_chd:
-                excluded_chd_codes = {"VSHB", "KWZ2"} if exclude_kwz2_from_chd else {"VSHB"}
+                excluded_chd_codes = {"VSHB", "KWZ2", "IN"} if exclude_kwz2_from_chd else {"VSHB"}
                 chd_whs = [
                     w for w in warehouses
-                    if _is_chd_wh(w) and (w.code or "").strip().upper() not in excluded_chd_codes
+                    if _is_chd_wh(w)
+                    and (w.code or "").strip().upper() not in excluded_chd_codes
+                    and not (exclude_kwz2_from_chd and str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper() == "FULFILLMENT_CENTER")
                 ]
                 chd_wh_ids = [w.id for w in chd_whs]
                 included_wh_ids.extend(chd_wh_ids)
@@ -2380,6 +2392,8 @@ class SeriesReportService:
                     for p in products:
                         q = int(chd_stock.get((w.id, p.id), 0) or 0)
                         oq = int(chd_open.get((w.id, p.id), 0) or 0)
+                        if q != 0:
+                            chd_breakdown_skus[(w.id, p.sku)] = q
                         if q == 0 and oq == 0:
                             continue
                         rate = float(p.item_rate or 0.0)
@@ -2397,7 +2411,7 @@ class SeriesReportService:
                             pur_rate=rate,
                         )
                     godown_summary_rows.append([
-                        "Chandigarh (Excl. VSHB)",
+                        "Chandigarh Offline (3 WHs)" if exclude_kwz2_from_chd else "Chandigarh (Excl. VSHB)",
                         w.code,
                         w.name,
                         "ERP DB (As of Date)",
@@ -2602,6 +2616,35 @@ class SeriesReportService:
                     fc_breakdown_rows,
                     {6, 7, 8},
                 ))
+            if include_chd and len(chd_whs) > 1 and chd_breakdown_skus:
+                wh_headers = ["SKU", "Brand", "Product Name", *[w.code for w in chd_whs], "Combined Qty", "Pur Rate", "Combined Value"]
+                wh_rows: List[List[Any]] = []
+                wh_col_totals = [0 for _ in chd_whs]
+                comb_tot_q = 0
+                comb_tot_v = 0.0
+                active_chd_skus = sorted({sk for (_, sk) in chd_breakdown_skus.keys()})
+                for sk in active_chd_skus:
+                    p = prod_by_sku.get(sk.strip().upper())
+                    if not p:
+                        continue
+                    qtys = [chd_breakdown_skus.get((w.id, sk), 0) for w in chd_whs]
+                    tot_q = sum(qtys)
+                    if tot_q == 0:
+                        continue
+                    rate = float(p.item_rate or 0.0)
+                    val = round(tot_q * rate, 2)
+                    for idx_w, qv in enumerate(qtys):
+                        wh_col_totals[idx_w] += qv
+                    comb_tot_q += tot_q
+                    comb_tot_v += val
+                    wh_rows.append([
+                        p.sku, getattr(p, "brand", None) or "(NIL)", p.name,
+                        *qtys, tot_q, round(rate, 2), val,
+                    ])
+                if wh_rows:
+                    wh_rows.append(["GRAND TOTAL", "", "", *wh_col_totals, comb_tot_q, "", round(comb_tot_v, 2)])
+                    num_cols = set(range(4, len(wh_headers) + 1))
+                    extra_sheets.append(("CHD Warehouse Breakdown", wh_headers, wh_rows, num_cols))
 
             scope_label = scope
 
@@ -2732,6 +2775,285 @@ class SeriesReportService:
             report_type_label=f"Closing Stock Register ({scope_label})",
             file_format=file_format,
             extra_sheets=extra_sheets,
+        )
+
+    @staticmethod
+    def generate_state_hub_fc_closing_report(
+        db: Session,
+        company_id: Optional[int] = None,
+        date_to: Optional[Union[date, str]] = None,
+        search: Optional[str] = None,
+        file_format: str = "excel",
+    ) -> Tuple[Union[str, bytes], str, str, int]:
+        """
+        Generates a Closing Stock (CS) Report broken down by every State Hub and every FC / Offline Godown.
+        Excludes virtual VSHB stock; pulls Chandigarh offline warehouses from ERP DB and Amazon FCs
+        (including KWZ2) from Amazon SP-API Ledger (falling back to ERP DB if unavailable).
+        """
+        from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
+        from app.services.amazon_service import AmazonService
+
+        date_to = parse_date_param(date_to)
+        today_ist = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
+        target_date = min(date_to or today_ist, today_ist)
+
+        prod_q = db.query(Product)
+        if company_id:
+            prod_q = prod_q.filter(Product.company_id == company_id)
+        products = prod_q.order_by(Product.sku.asc()).all()
+        prod_by_sku = {p.sku.strip().upper(): p for p in products if p.sku}
+        known_skus = {p.sku.strip().upper(): p.sku for p in products if p.sku}
+        name_to_sku = {p.name.strip().upper(): p.sku for p in products if p.name and p.sku}
+
+        wh_q = db.query(Warehouse)
+        if company_id:
+            wh_q = wh_q.filter(Warehouse.company_id == company_id)
+        warehouses = wh_q.order_by(Warehouse.id.asc()).all()
+        hub_q = db.query(StateHub)
+        if company_id:
+            hub_q = hub_q.filter(StateHub.company_id == company_id)
+        hubs = hub_q.order_by(StateHub.id.asc()).all()
+        hub_map = {h.id: h for h in hubs}
+        wh_by_code = {(w.code or "").strip().upper(): w for w in warehouses if w.code}
+
+        search_val = search.strip().lower() if isinstance(search, str) and search.strip() else None
+
+        # Detail rows: [hub_label, fc_code, wh_name, msku, sku, prod_name, brand, hsn, gst_tax, disp, qty, rate, value, source]
+        detail_rows: List[List[Any]] = []
+        # Summary per (hub_label, fc_code): {"wh_name", "source", "skus", "qty", "val"}
+        fc_summary_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        def _hub_label_for_wh(wh: Optional[Warehouse], code: str) -> str:
+            if wh and wh.hub_id and wh.hub_id in hub_map:
+                h = hub_map[wh.hub_id]
+                if h.hub_code == "CHD":
+                    return "CHD Offline (Physical)"
+                if h.hub_code == "CHANDIGARH":
+                    return "Chandigarh FC"
+                return h.state or h.hub_code
+            return "Other / Unmapped FC"
+
+        def _ensure_fc(hub_lbl: str, code: str, wh_name: str, src: str):
+            k = (hub_lbl, code)
+            if k not in fc_summary_map:
+                fc_summary_map[k] = {"wh_name": wh_name, "source": src, "skus": set(), "qty": 0, "val": 0.0}
+            return fc_summary_map[k]
+
+        # 1. Non-FC Physical Godowns (CHD-24/9, CHD - 150, CHD - 185), strictly excluding virtual VSHB
+        offline_whs = [
+            w for w in warehouses
+            if (w.code or "").strip().upper() != "VSHB"
+            and str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper() != "FULFILLMENT_CENTER"
+        ]
+        offline_ids = [w.id for w in offline_whs]
+        offline_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, offline_ids, date_to)
+        for w in offline_whs:
+            hl = _hub_label_for_wh(w, w.code)
+            fcs = _ensure_fc(hl, w.code, w.name, f"ERP DB ({target_date.strftime('%d/%m/%Y')})")
+            for p in products:
+                q = int(offline_stock.get((w.id, p.id), 0) or 0)
+                if q == 0:
+                    continue
+                if search_val and search_val not in p.sku.lower() and search_val not in (p.name or "").lower():
+                    continue
+                rate = float(p.item_rate or 0.0)
+                val = round(q * rate, 2)
+                gst_r = float(p.default_gst_rate or 18.0)
+                gst_s = f"GST {int(gst_r) if gst_r.is_integer() else gst_r}%"
+                fcs["skus"].add(p.sku)
+                fcs["qty"] += q
+                fcs["val"] += val
+                detail_rows.append([
+                    hl, w.code, w.name, p.sku, p.sku, p.name,
+                    getattr(p, "brand", None) or "(NIL)", p.hsn or "", gst_s,
+                    "PHYSICAL", q, round(rate, 2), val, f"ERP DB ({target_date.strftime('%d/%m/%Y')})",
+                ])
+
+        # 2. All Amazon FCs (including KWZ2, excluding VSHB virtual stock)
+        fc_whs = [
+            w for w in warehouses
+            if str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper() == "FULFILLMENT_CENTER"
+        ]
+        ledger_parsed = False
+        ledger_date_used = target_date
+        try:
+            client = get_amazon_client(company_id=company_id, db=db) if company_id else None
+            if isinstance(client, SPAPIAmazonClient):
+                ledger_parsed, ledger_date_used, _, _, fc_bk = SeriesReportService._fetch_non_empty_spapi_ledger(
+                    client=client,
+                    desired_date=target_date,
+                    today_ist=today_ist,
+                    chd_wh_codes={"VSHB"},
+                    known_skus=known_skus,
+                    name_to_sku=name_to_sku,
+                    prod_by_sku=prod_by_sku,
+                    warehouses=warehouses,
+                    hub_map=hub_map,
+                    amazon_service_cls=AmazonService,
+                    search=search,
+                    allow_create=True,
+                )
+                if ledger_parsed:
+                    src_lbl = f"Amazon SP-API Ledger ({ledger_date_used.strftime('%d/%m/%Y')})"
+                    for w in fc_whs:
+                        _ensure_fc(_hub_label_for_wh(w, w.code), w.code, w.name, src_lbl)
+                    for row in fc_bk:
+                        loc, raw_msku, erp_sku, prod_name, disp, q, rate, val = row
+                        w_obj = wh_by_code.get(loc)
+                        hl = _hub_label_for_wh(w_obj, loc)
+                        w_name = w_obj.name if w_obj else loc
+                        p_obj = prod_by_sku.get((erp_sku or "").strip().upper())
+                        brand = (getattr(p_obj, "brand", None) or "(NIL)") if p_obj else "(RATE MISSING)"
+                        hsn = (p_obj.hsn or "") if p_obj else ""
+                        gst_r = float(p_obj.default_gst_rate or 18.0) if p_obj else 18.0
+                        gst_s = f"GST {int(gst_r) if gst_r.is_integer() else gst_r}%"
+                        fcs = _ensure_fc(hl, loc, w_name, src_lbl)
+                        fcs["skus"].add(erp_sku)
+                        fcs["qty"] += int(q)
+                        fcs["val"] += float(val)
+                        detail_rows.append([
+                            hl, loc, w_name, raw_msku, erp_sku, prod_name, brand,
+                            hsn, gst_s, disp, int(q), float(rate), float(val), src_lbl,
+                        ])
+        except Exception as e:
+            logger.warning(f"State Hub & FC CS SP-API fetch failed: {e}")
+
+        if not ledger_parsed:
+            fc_ids = [w.id for w in fc_whs]
+            fc_stock = SeriesReportService._compute_db_inventory_as_of(db, company_id, fc_ids, date_to)
+            src_lbl = f"ERP DB Fallback ({target_date.strftime('%d/%m/%Y')})"
+            for w in fc_whs:
+                hl = _hub_label_for_wh(w, w.code)
+                fcs = _ensure_fc(hl, w.code, w.name, src_lbl)
+                for p in products:
+                    q = int(fc_stock.get((w.id, p.id), 0) or 0)
+                    if q == 0:
+                        continue
+                    if search_val and search_val not in p.sku.lower() and search_val not in (p.name or "").lower():
+                        continue
+                    rate = float(p.item_rate or 0.0)
+                    val = round(q * rate, 2)
+                    gst_r = float(p.default_gst_rate or 18.0)
+                    gst_s = f"GST {int(gst_r) if gst_r.is_integer() else gst_r}%"
+                    fcs["skus"].add(p.sku)
+                    fcs["qty"] += q
+                    fcs["val"] += val
+                    detail_rows.append([
+                        hl, w.code, w.name, p.sku, p.sku, p.name,
+                        getattr(p, "brand", None) or "(NIL)", p.hsn or "", gst_s,
+                        "DB_FC", q, round(rate, 2), val, src_lbl,
+                    ])
+
+        # Build State Hub Summary + FC Summary + Per-Hub tabs
+        hub_agg: Dict[str, Dict[str, Any]] = {}
+        fc_summary_rows: List[List[Any]] = []
+        for (hl, code), info in sorted(fc_summary_map.items()):
+            fc_summary_rows.append([
+                hl, code, info["wh_name"], info["source"],
+                len(info["skus"]), info["qty"], round(info["val"], 2),
+            ])
+            ha = hub_agg.setdefault(hl, {"fcs": [], "skus": set(), "qty": 0, "val": 0.0})
+            ha["fcs"].append(code)
+            ha["skus"].update(info["skus"])
+            ha["qty"] += info["qty"]
+            ha["val"] += info["val"]
+
+        state_hub_rows: List[List[Any]] = []
+        for hl in sorted(hub_agg.keys()):
+            ha = hub_agg[hl]
+            state_hub_rows.append([
+                hl, ", ".join(ha["fcs"]), len(ha["skus"]), ha["qty"], round(ha["val"], 2),
+            ])
+        tot_qty = sum(r[3] for r in state_hub_rows)
+        tot_val = round(sum(r[4] for r in state_hub_rows), 2)
+        tot_skus = len({r[4] for r in detail_rows})
+        state_hub_rows.append(["GRAND TOTAL", f"As of {target_date.strftime('%d/%m/%Y')}", tot_skus, tot_qty, tot_val])
+        fc_summary_rows.append(["GRAND TOTAL", "", f"As of {target_date.strftime('%d/%m/%Y')}", "", tot_skus, tot_qty, tot_val])
+
+        detail_headers = [
+            "State Hub", "FC / Warehouse", "Warehouse Name", "Amazon MSKU", "ERP SKU",
+            "Product Name", "Brand", "HSN", "GST Tax", "Disposition",
+            "Closing Qty", "Pur Rate", "Closing Value", "Data Source",
+        ]
+        detail_rows_sorted = sorted(detail_rows, key=lambda r: (r[0], r[1], r[4]))
+        detail_with_total = detail_rows_sorted + [[
+            "GRAND TOTAL", "", "", "", "", "", "", "", "", "", tot_qty, "", tot_val, "",
+        ]]
+
+        as_of_tag = target_date.strftime("%Y%m%d")
+        ts_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        filename_base = f"StateHub_FC_Closing_Stock_{as_of_tag}_{ts_str}"
+
+        if file_format.lower() == "csv":
+            out = io.StringIO()
+            writer = csv.writer(out)
+            writer.writerow(detail_headers)
+            _write_csv_rows(writer, detail_with_total, {12, 13})
+            content = out.getvalue()
+            filename = f"{filename_base}.csv"
+            filepath = os.path.join(REPORTS_DIR, filename)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(content)
+            if company_id:
+                db.add(ReportHistory(
+                    company_id=company_id, report_type="State Hub & FC Closing Stock",
+                    file_path=filepath, download_link=f"/api/reports/download/{filename}",
+                ))
+                db.commit()
+            return content, filename, "text/csv", len(detail_rows_sorted)
+
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+
+        wb = openpyxl.Workbook()
+        # Remove default sheet after creating structured sheets via _append_extra_sheets
+        default_ws = wb.active
+        header_fill = PatternFill(start_color="F0F0F0", end_color="F0F0F0", fill_type="solid")
+        header_font = Font(name="Calibri", size=10, bold=True, color="0F172A")
+        thin_border = Border(
+            left=Side(style="thin", color="E2E8F0"), right=Side(style="thin", color="E2E8F0"),
+            top=Side(style="thin", color="E2E8F0"), bottom=Side(style="thin", color="E2E8F0"),
+        )
+        grand_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+
+        sheets_to_write: List[Tuple[str, List[str], List[List[Any]], set]] = [
+            ("State Hub Summary", ["State Hub", "Warehouses / FCs", "Unique SKUs", "Closing Qty", "Closing Value (Pur Rate)"], state_hub_rows, {3, 4, 5}),
+            ("FC Summary", ["State Hub", "FC / Warehouse", "Warehouse Name", "Data Source", "Unique SKUs", "Closing Qty", "Closing Value (Pur Rate)"], fc_summary_rows, {5, 6, 7}),
+            ("All Hub & FC Details", detail_headers, detail_with_total, {11, 12, 13}),
+        ]
+
+        # Per-State-Hub individual sheets
+        rows_by_hub: Dict[str, List[List[Any]]] = {}
+        for r in detail_rows_sorted:
+            rows_by_hub.setdefault(r[0], []).append(r)
+        for hl in sorted(hub_agg.keys()):
+            hrows = rows_by_hub.get(hl, [])
+            hq = sum(r[10] for r in hrows)
+            hv = round(sum(r[12] for r in hrows), 2)
+            hrows_tot = hrows + [["GRAND TOTAL", "", "", "", "", "", "", "", "", "", hq, "", hv, ""]]
+            short_title = f"Hub - {hl}"[:31].replace("/", "-").replace("\\", "-").replace("*", "").replace("?", "").replace("[", "").replace("]", "")
+            sheets_to_write.append((short_title, detail_headers, hrows_tot, {11, 12, 13}))
+
+        _append_extra_sheets(wb, sheets_to_write, header_fill, header_font, thin_border, grand_fill)
+        wb.remove(default_ws)
+
+        stream = io.BytesIO()
+        wb.save(stream)
+        excel_bytes = stream.getvalue()
+        filename = f"{filename_base}.xlsx"
+        filepath = os.path.join(REPORTS_DIR, filename)
+        with open(filepath, "wb") as f:
+            f.write(excel_bytes)
+        if company_id:
+            db.add(ReportHistory(
+                company_id=company_id, report_type="State Hub & FC Closing Stock",
+                file_path=filepath, download_link=f"/api/reports/download/{filename}",
+            ))
+            db.commit()
+        return (
+            excel_bytes, filename,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            len(detail_rows_sorted),
         )
 
     @staticmethod

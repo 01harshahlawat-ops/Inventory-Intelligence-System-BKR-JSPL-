@@ -255,6 +255,7 @@ const DownloadCentre = () => {
         { id: 'AMAZON_FC_EXCL_CHD', label: 'Amazon FC Stock Only (Excl. Chandigarh & VSHB — Amazon Matched)' },
         { id: 'CHD_EXCL_VSHB', label: 'Chandigarh Stock Only (Excl. VSHB)' },
         { id: 'CHD_PHYSICAL_ONLY', label: 'Chandigarh Physical Only (Excl. VSHB & KWZ2)' },
+        { id: 'STATE_HUB_FC_CS', label: 'State Hub & FC Closing Stock Breakdown (Per Hub & FC)' },
         { id: 'ALL', label: 'All Godowns (ERP DB)' },
       ];
     }
