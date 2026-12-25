@@ -397,7 +397,10 @@ def _read_uploaded_files(filenames: List[str]) -> pd.DataFrame:
 legacy_router = APIRouter(prefix="/api", dependencies=[Depends(get_current_user)])
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+@limiter.exempt
 def health_check():
     return {"status": "ok", "message": "Amazon Logic Transformer is running."}
 
