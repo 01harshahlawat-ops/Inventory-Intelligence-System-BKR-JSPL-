@@ -385,7 +385,17 @@ class HalteReconciliationService:
                     AmazonLiveAllocation.order_id == oid,
                 ).all()
                 for er in existing_rows:
-                    if er.status not in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED) and er.status != mapped_status:
+                    er_line_u = (er.amazon_line_item_id or "").upper()
+                    if (
+                        er.status in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED)
+                        or bool(er.closed)
+                        or bool((er.invoice_number or "").strip())
+                        or "_CANCEL" in er_line_u
+                        or "_REF" in er_line_u
+                        or "_REPL" in er_line_u
+                    ):
+                        continue
+                    if er.status != mapped_status:
                         prev = er.status.value if hasattr(er.status, "value") else str(er.status)
                         er.status = mapped_status
                         er.updated_at = datetime.utcnow()
@@ -467,7 +477,7 @@ class HalteReconciliationService:
                     order_date=p_dt,
                     invoice_number=order_inv_no,
                     invoice_date=p_dt,
-                    shipment_date=p_dt if mapped_status == AllocationStatus.SHIPPED else None,
+                    shipment_date=None,
                     gross_amount=gross_amt,
                     tax_amount=tax_amt,
                     net_amount=net_amt,

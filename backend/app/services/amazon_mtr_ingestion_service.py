@@ -254,10 +254,13 @@ def _parse_mtr_context(
 
         unified_records: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
         ref_counts: Dict[Tuple[str, str], int] = {}
+        cancel_counts: Dict[Tuple[str, str], int] = {}
+        repl_counts: Dict[Tuple[str, str], int] = {}
         row_count = 0
         detected_company_ids = set()
         min_dt: Optional[datetime] = None
         max_dt: Optional[datetime] = None
+        ship_month_counts: Dict[Tuple[int, int], int] = {}
         unmapped_map: Dict[str, Dict[str, Any]] = {}
 
         for _, row in df.iterrows():
@@ -298,25 +301,32 @@ def _parse_mtr_context(
 
             tx_type = clean_str(_get(row, "Transaction Type", "transaction-type"))
             status = map_transaction_status(tx_type)
+            tx_lower = (tx_type or "").lower()
 
-            if tx_type and tx_type.lower() == "refund":
+            if tx_lower == "refund":
                 cnt = ref_counts.get((order_id, raw_line_id), 0) + 1
                 ref_counts[(order_id, raw_line_id)] = cnt
                 line_item_id = f"{raw_line_id}_REF_{cnt}" if cnt > 1 else f"{raw_line_id}_REF"
-            elif tx_type and tx_type.lower() in ("cancel", "cancelled", "canceled"):
-                line_item_id = f"{raw_line_id}_CANCEL"
-            elif tx_type and tx_type.lower() == "freereplacement":
-                line_item_id = f"{raw_line_id}_REPL"
+            elif tx_lower in ("cancel", "cancelled", "canceled"):
+                cnt = cancel_counts.get((order_id, raw_line_id), 0) + 1
+                cancel_counts[(order_id, raw_line_id)] = cnt
+                line_item_id = f"{raw_line_id}_CANCEL_{cnt}" if cnt > 1 else f"{raw_line_id}_CANCEL"
+            elif tx_lower == "freereplacement":
+                cnt = repl_counts.get((order_id, raw_line_id), 0) + 1
+                repl_counts[(order_id, raw_line_id)] = cnt
+                line_item_id = f"{raw_line_id}_REPL_{cnt}" if cnt > 1 else f"{raw_line_id}_REPL"
             else:
                 line_item_id = raw_line_id
 
             inv_num = clean_str(_get(row, "Invoice Number", "invoice-number"))
             inv_date = clean_dt(_get(row, "Invoice Date", "invoice-date"))
             ship_date = clean_dt(_get(row, "Shipment Date", "shipment-date"))
-            if tx_type and tx_type.lower() == "refund":
+            if tx_lower == "refund":
                 cn_date = clean_dt(_get(row, "Credit Note Date", "credit-note-date"))
                 if cn_date:
                     ship_date = cn_date
+            if ship_date and tx_lower in ("shipment", "refund"):
+                ship_month_counts[(ship_date.year, ship_date.month)] = ship_month_counts.get((ship_date.year, ship_date.month), 0) + 1
             order_date = clean_dt(_get(row, "Order Date", "order-date")) or inv_date
 
             for dt_cand in (ship_date, inv_date, order_date):
@@ -353,17 +363,22 @@ def _parse_mtr_context(
             amazon_network = "MFN" if is_mfn else "AFN"
 
             qty = clean_int(_get(row, "Quantity", "quantity"), 1)
-            gross_amt = clean_float(_get(row, "Tax Exclusive Gross", "tax-exclusive-gross"))
-            tax_amt = clean_float(_get(row, "Total Tax Amount", "total-tax-amount"))
-            net_amt = clean_float(_get(row, "Invoice Amount", "invoice-amount"))
+            if status == "CANCELLED":
+                gross_amt = 0.0
+                tax_amt = 0.0
+                net_amt = 0.0
+            else:
+                gross_amt = clean_float(_get(row, "Tax Exclusive Gross", "tax-exclusive-gross"))
+                tax_amt = clean_float(_get(row, "Total Tax Amount", "total-tax-amount"))
+                net_amt = clean_float(_get(row, "Invoice Amount", "invoice-amount"))
 
-            if net_amt is not None and gross_amt is None:
-                gst_pct = 18.0
-                gst_val = _get(row, "gst_rate", "Gst Rate")
-                if gst_val is not None and pd.notna(gst_val):
-                    gst_pct = clean_float(gst_val) or 18.0
-                gross_amt = round(net_amt / (1.0 + (gst_pct / 100.0)), 2)
-                tax_amt = round(net_amt - gross_amt, 2)
+                if net_amt is not None and gross_amt is None:
+                    gst_pct = 18.0
+                    gst_val = _get(row, "gst_rate", "Gst Rate")
+                    if gst_val is not None and pd.notna(gst_val):
+                        gst_pct = clean_float(gst_val) or 18.0
+                    gross_amt = round(net_amt / (1.0 + (gst_pct / 100.0)), 2)
+                    tax_amt = round(net_amt - gross_amt, 2)
 
             if not mapped_prod_id and status != "CANCELLED":
                 u_entry = unmapped_map.setdefault(raw_sku_upper, {
@@ -410,6 +425,16 @@ def _parse_mtr_context(
             row_count += 1
 
         existing_deducted_keys = _extract_existing_deducted_keys(cur, list(detected_company_ids or [target_company_id or 3]))
+
+        # Assign MTR period start timestamp onto Cancel rows whose invoice_date is from an earlier month
+        # (e.g. Oct-dated Credit Note cancelled in Nov MTR) so MTR report filtering keeps them in their MTR month
+        # while the CSV/Excel exporter still emits None for Cancel Shipment Date.
+        dominant_ym = max(ship_month_counts.items(), key=lambda kv: kv[1])[0] if ship_month_counts else None
+        if dominant_ym:
+            period_anchor = datetime(dominant_ym[0], dominant_ym[1], 1, 0, 0, 0)
+            for rec in unified_records.values():
+                if rec["status"] == "CANCELLED" and not rec["ship_date"] and rec["inv_date"] and rec["inv_date"] < period_anchor:
+                    rec["ship_date"] = period_anchor
     finally:
         conn.close()
 
@@ -752,6 +777,53 @@ def ingest_amazon_mtr(
             chunk = insert_payload[i:i + 1000]
             execute_values(cur, insert_query, chunk, page_size=1000)
             conn.commit()
+
+    # Bot cleanup: close un-invoiced SP-API/Halte stubs superseded by MTR rows or un-invoiced S02-* in MTR period
+    covered_order_skus = list({(v["company_id"], v["order_id"], v["sku_upper"]) for v in unified_records.values()})
+    if covered_order_skus:
+        execute_values(
+            cur,
+            """
+            UPDATE amazon_live_allocations AS a
+            SET status = 'CANCELLED'::"allocationstatus",
+                closed = TRUE,
+                allocated_qty = 0,
+                updated_at = NOW()
+            FROM (VALUES %s) AS v(company_id, order_id, sku)
+            WHERE a.company_id = v.company_id
+              AND a.order_id = v.order_id
+              AND UPPER(TRIM(a.sku)) = v.sku
+              AND (a.invoice_number IS NULL OR TRIM(a.invoice_number) = '')
+              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REF%%'
+              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_CANCEL%%'
+              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REPL%%'
+              AND a.status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED');
+            """,
+            covered_order_skus,
+            page_size=1000,
+        )
+        conn.commit()
+
+    shipment_items_cnt = [v for v in unified_records.values() if v["status"] == "SHIPPED"]
+    if len(shipment_items_cnt) >= 10 and ctx["date_from"] and ctx["date_to"]:
+        comp_list = list({v["company_id"] for v in unified_records.values()})
+        cur.execute(
+            """
+            UPDATE amazon_live_allocations
+            SET status = 'CANCELLED'::"allocationstatus",
+                closed = TRUE,
+                allocated_qty = 0,
+                updated_at = NOW()
+            WHERE company_id = ANY(%s)
+              AND order_id ILIKE 'S02-%%'
+              AND (invoice_number IS NULL OR TRIM(invoice_number) = '')
+              AND status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED')
+              AND COALESCE(shipment_date, invoice_date, order_date) >= %s::timestamp
+              AND COALESCE(shipment_date, invoice_date, order_date) <= (%s::date + INTERVAL '1 day' - INTERVAL '1 second');
+            """,
+            (comp_list, ctx["date_from"], ctx["date_to"]),
+        )
+        conn.commit()
 
     # Calculate summary
     shipment_items = [v for v in unified_records.values() if v["status"] == "SHIPPED"]

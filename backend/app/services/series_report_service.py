@@ -762,13 +762,110 @@ class SeriesReportService:
             return excel_bytes, filename, media_type, len(data_rows)
 
     @staticmethod
+    def _get_mtr_reconciled_months(db: Session, company_id: Optional[int] = None) -> set:
+        """
+        Return {(year, month)} tuples where official Amazon MTR data has been ingested
+        (identified by closed, MTR-invoiced SHIPPED allocations with positive net_amount).
+        """
+        alloc_date_col = get_allocation_date_expr(db, False)
+        q = db.query(alloc_date_col).filter(
+            AmazonLiveAllocation.status == AllocationStatus.SHIPPED,
+            AmazonLiveAllocation.closed.is_(True),
+            AmazonLiveAllocation.invoice_number.isnot(None),
+            ~AmazonLiveAllocation.invoice_number.ilike("AMZ-%"),
+            AmazonLiveAllocation.net_amount > 0,
+        )
+        if company_id:
+            q = q.filter(AmazonLiveAllocation.company_id == company_id)
+        months = set()
+        for (dt_val,) in q.all():
+            if dt_val:
+                months.add((dt_val.year, dt_val.month))
+        return months
+
+    @staticmethod
+    def _get_mtr_covered_order_skus(
+        db: Session, company_id: Optional[int], order_ids: List[str]
+    ) -> set:
+        """
+        Return {(order_id, SKU)} pairs that already have an MTR-invoiced, replacement (_REPL),
+        or cancellation (_CANCEL) allocation in DB so un-invoiced SP-API stubs are never double-billed.
+        """
+        clean_oids = list({o.strip() for o in order_ids if o and o.strip()})
+        if not clean_oids:
+            return set()
+        q = db.query(AmazonLiveAllocation.order_id, AmazonLiveAllocation.sku).filter(
+            AmazonLiveAllocation.order_id.in_(clean_oids),
+            or_(
+                and_(
+                    AmazonLiveAllocation.invoice_number.isnot(None),
+                    AmazonLiveAllocation.invoice_number != "",
+                    ~AmazonLiveAllocation.invoice_number.ilike("AMZ-%"),
+                ),
+                AmazonLiveAllocation.amazon_line_item_id.ilike("%_REPL%"),
+                AmazonLiveAllocation.amazon_line_item_id.ilike("%_CANCEL%"),
+            ),
+        )
+        if company_id:
+            q = q.filter(AmazonLiveAllocation.company_id == company_id)
+        return {((oid or "").strip(), (sku or "").strip().upper()) for oid, sku in q.all()}
+
+    @staticmethod
+    def _parse_warehouse_filter(
+        db: Session,
+        company_id: Optional[int],
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
+    ) -> Tuple[bool, List[int], set]:
+        """Parse warehouse_ids into (is_subset_filter, selected_ids, selected_codes)."""
+        parsed_ids: List[int] = []
+        if isinstance(warehouse_ids, str):
+            parsed_ids = [int(x.strip()) for x in warehouse_ids.split(",") if x.strip().isdigit()]
+        elif isinstance(warehouse_ids, (list, tuple, set)):
+            parsed_ids = [int(x) for x in warehouse_ids if str(x).strip().isdigit()]
+        if not parsed_ids:
+            return False, [], set()
+
+        wh_q = db.query(Warehouse.id, Warehouse.code).filter(Warehouse.status == "ACTIVE")
+        if company_id:
+            wh_q = wh_q.filter(Warehouse.company_id == company_id)
+        company_whs = wh_q.all()
+        active_map = {wid: (code or "").strip().upper() for wid, code in company_whs}
+        parsed_set = {wid for wid in parsed_ids if wid in active_map}
+        if not parsed_set or len(parsed_set) >= len(active_map):
+            return False, list(active_map.keys()), set(active_map.values())
+        return True, sorted(parsed_set), {active_map[wid] for wid in parsed_set if active_map[wid]}
+
+    @staticmethod
+    def _alloc_wh_clause(wh_id_list: List[int], wh_codes_set: set):
+        """Build SQLAlchemy OR filter matching AmazonLiveAllocation warehouse_id or invoice prefix."""
+        clauses = []
+        if wh_id_list:
+            clauses.append(AmazonLiveAllocation.warehouse_id.in_(wh_id_list))
+        for code in sorted(wh_codes_set):
+            if code:
+                clauses.append(AmazonLiveAllocation.invoice_number.ilike(f"{code}-%"))
+        return or_(*clauses) if clauses else (AmazonLiveAllocation.warehouse_id == -1)
+
+    @staticmethod
+    def _matches_wh_alloc(wh_id: Optional[int], inv_no: Optional[str], wh_id_set: set, wh_codes_set: set) -> bool:
+        """Check whether an allocation or invoice prefix belongs to the selected warehouses."""
+        if wh_id in wh_id_set:
+            return True
+        if inv_no and "-" in inv_no:
+            pref = inv_no.split("-", 1)[0].strip().upper()
+            if pref in wh_codes_set:
+                return True
+        return False
+
+    @staticmethod
     def generate_series_sales_report(
         db: Session,
         company_id: Optional[int] = None,
         series: str = "GST",
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "csv"
+        file_format: str = "csv",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates the Accountant Series-Wise Sales Report in the exact 47-column format.
@@ -912,6 +1009,24 @@ class SeriesReportService:
         )
         sales = sales_query.order_by(Sale.sale_date.asc(), Sale.id.asc()).all()
 
+        is_wh_subset, sel_wh_ids, sel_wh_codes = SeriesReportService._parse_warehouse_filter(
+            db, company_id, warehouse_ids
+        )
+        if is_wh_subset:
+            ref_rows = db.query(InventoryMovement.reference_id).filter(
+                InventoryMovement.warehouse_id.in_(sel_wh_ids),
+                InventoryMovement.reference_id.isnot(None),
+            )
+            if company_id:
+                ref_rows = ref_rows.filter(InventoryMovement.company_id == company_id)
+            allowed_refs = {str(r[0]).strip().upper() for r in ref_rows.distinct().all() if r[0]}
+            sales = [
+                s for s in sales
+                if ((s.invoice_number or "").strip().upper() in allowed_refs)
+                or ((s.bill_number or "").strip().upper() in allowed_refs)
+                or ((s.invoice_number or "").split("-", 1)[0].strip().upper() in sel_wh_codes)
+            ]
+
         # Check if series matches an active warehouse code (e.g. VSHB, IN, KWZ2, BLR4, BOM5, etc.)
         matched_warehouse_query = db.query(Warehouse).filter(
             func.upper(Warehouse.code) == series_clean,
@@ -928,7 +1043,8 @@ class SeriesReportService:
             matched_wh = matched_warehouse_query.first()
 
         is_in_series = series_clean in ("IN", "VSHB") or (bool(matched_wh) and (matched_wh.code or "").strip().upper() in ("IN", "VSHB"))
-        is_amazon_target = series_clean in ("AMAZON", "AFN", "MFN", "IN") or bool(matched_wh)
+        has_selected_fc = is_wh_subset and any(c not in ("VSHB", "CHD-24/9", "CHD - 150", "CHD - 185", "BKR_CENTRAL") for c in sel_wh_codes)
+        is_amazon_target = series_clean in ("AMAZON", "AFN", "MFN", "IN") or bool(matched_wh) or has_selected_fc
         amazon_allocations = []
         if is_amazon_target:
             alloc_date_col = get_allocation_date_expr(db, is_in_series)
@@ -956,10 +1072,19 @@ class SeriesReportService:
                 or_(
                     AmazonLiveAllocation.net_amount.is_(None),
                     AmazonLiveAllocation.net_amount > 0
-                )
+                ),
+                or_(
+                    ~AmazonLiveAllocation.order_id.ilike("S02-%"),
+                    and_(
+                        AmazonLiveAllocation.invoice_number.isnot(None),
+                        AmazonLiveAllocation.invoice_number != "",
+                    ),
+                ),
             )
             if company_id:
                 alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
+            if is_wh_subset:
+                alloc_query = alloc_query.filter(SeriesReportService._alloc_wh_clause(sel_wh_ids, sel_wh_codes))
             if series_clean in ("AMAZON", "ALL"):
                 pass  # All Amazon allocations (both AFN and MFN)
             elif series_clean == "AFN":
@@ -983,7 +1108,7 @@ class SeriesReportService:
                     )
                 else:
                     alloc_query = alloc_query.filter(AmazonLiveAllocation.warehouse_id == matched_wh.id)
-            else:
+            elif not is_wh_subset:
                 # Strict isolation: if series code is given but warehouse not found by ID, filter by invoice_number prefix
                 alloc_query = alloc_query.filter(
                     or_(
@@ -1003,20 +1128,28 @@ class SeriesReportService:
             ).all()
 
             # Deduplicate allocations by (order_id, sku, invoice_number) to ensure strictly 1 outward sales row per SKU per invoice,
-            # preferring official MTR-invoiced rows over pending-MTR order rows for the same (order_id, sku).
+            # preferring official MTR-invoiced rows and excluding un-invoiced stubs covered by MTR or belonging to MTR-reconciled months.
+            mtr_reconciled_months = SeriesReportService._get_mtr_reconciled_months(db, company_id)
+            mtr_covered_order_skus = SeriesReportService._get_mtr_covered_order_skus(
+                db, company_id, [a.order_id for a in amazon_allocations if not (a.invoice_number or "").strip()]
+            )
             invoiced_order_skus = {
                 ((a.order_id or "").strip(), (a.sku or "").strip().upper())
                 for a in amazon_allocations
                 if (a.invoice_number or "").strip()
-            }
+            } | mtr_covered_order_skus
             unique_allocs = []
             seen_alloc_keys = {}
             for a in amazon_allocations:
                 oid_k = (a.order_id or "").strip()
                 sku_k = (a.sku or "").strip().upper()
                 inv_k = (a.invoice_number or "").strip().upper()
-                if not inv_k and (oid_k, sku_k) in invoiced_order_skus:
-                    continue
+                if not inv_k:
+                    if (oid_k, sku_k) in invoiced_order_skus:
+                        continue
+                    eff_dt = a.shipment_date or a.invoice_date or a.order_date
+                    if eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
+                        continue
                 key = (oid_k, sku_k, inv_k)
                 if key not in seen_alloc_keys:
                     seen_alloc_keys[key] = a
@@ -1787,18 +1920,24 @@ class SeriesReportService:
         vendor_id: Optional[int] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "csv"
+        file_format: str = "csv",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates the Official 15-Column HSN WISE PURCHASE REPORT matching media_1793182489464_8bbd9f4d.xlsx.
         """
         date_from = parse_date_param(date_from)
         date_to = parse_date_param(date_to)
+        is_wh_subset, sel_wh_ids, _ = SeriesReportService._parse_warehouse_filter(
+            db, company_id, warehouse_ids
+        )
         query = db.query(Purchase)
         if company_id:
             query = query.filter(Purchase.company_id == company_id)
         if vendor_id:
             query = query.filter(Purchase.vendor_id == vendor_id)
+        if is_wh_subset:
+            query = query.filter(Purchase.warehouse_id.in_(sel_wh_ids))
         if date_from:
             query = query.filter(func.coalesce(Purchase.date, Purchase.created_at) >= datetime.combine(date_from, datetime.min.time()))
         if date_to:
@@ -3533,7 +3672,8 @@ class SeriesReportService:
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
         returns_filter: str = "all",
-        file_format: str = "excel"
+        file_format: str = "excel",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates the unified 35-column Sales Return Register for Accountant matching SALE RETURN FORMAT.xlsx.
@@ -3611,6 +3751,19 @@ class SeriesReportService:
 
         include_pos = returns_filter in ("all", "pos", "billing", "sr", "offline", "website")
         include_amazon = returns_filter in ("all", "amazon", "ggsr")
+        is_wh_subset, sel_wh_ids, sel_wh_codes = SeriesReportService._parse_warehouse_filter(
+            db, company_id, warehouse_ids
+        )
+        sel_wh_id_set = set(sel_wh_ids)
+        allowed_ret_refs = set()
+        if is_wh_subset:
+            ref_q = db.query(InventoryMovement.reference_id).filter(
+                InventoryMovement.warehouse_id.in_(sel_wh_ids),
+                InventoryMovement.reference_id.isnot(None),
+            )
+            if company_id:
+                ref_q = ref_q.filter(InventoryMovement.company_id == company_id)
+            allowed_ret_refs = {str(r[0]).strip().upper() for r in ref_q.distinct().all() if r[0]}
 
         # 1. POS & WEBSITE (HALTE) SALES RETURNS (Confirmed only, SR series: SR-20+)
         if include_pos:
@@ -3636,6 +3789,15 @@ class SeriesReportService:
                 selectinload(SalesReturn.sale)
             )
             pos_returns = pos_q.order_by(func.coalesce(SalesReturn.return_date, SalesReturn.created_at).asc(), SalesReturn.id.asc()).all()
+            if is_wh_subset:
+                pos_returns = [
+                    r for r in pos_returns
+                    if ((r.return_number or "").strip().upper() in allowed_ret_refs)
+                    or (r.sale and (
+                        ((r.sale.invoice_number or "").strip().upper() in allowed_ret_refs)
+                        or ((r.sale.bill_number or "").strip().upper() in allowed_ret_refs)
+                    ))
+                ]
 
             for ret in pos_returns:
                 items = ret.items or []
@@ -3846,6 +4008,7 @@ class SeriesReportService:
                 ar_by_order_sku.setdefault(key, []).append(ar)
 
             # Query returned allocations (MTR Refund rows + Dec Pending-MTR returns)
+            mtr_reconciled_months = SeriesReportService._get_mtr_reconciled_months(db, company_id)
             amz_q = db.query(AmazonLiveAllocation).filter(
                 AmazonLiveAllocation.status == AllocationStatus.RETURNED
             )
@@ -3874,12 +4037,14 @@ class SeriesReportService:
 
                 if hist_info:
                     canonical_dt = hist_info[1]
-                elif primary_dt and primary_dt < datetime(2026, 10, 1) and insp_dt:
+                elif primary_dt and primary_dt < datetime(2026, 10, 1) and insp_dt and insp_dt < datetime(2026, 11, 1):
                     canonical_dt = insp_dt
                 else:
                     canonical_dt = primary_dt
 
                 if not _is_ggsr_eligible(inv_clean, alloc.warehouse_id, alloc.amazon_network_at_allocation, canonical_dt):
+                    continue
+                if is_wh_subset and not SeriesReportService._matches_wh_alloc(alloc.warehouse_id, inv_clean, sel_wh_id_set, sel_wh_codes):
                     continue
 
                 returned_qty_by_key[(o_key, s_key)] = returned_qty_by_key.get((o_key, s_key), 0) + abs(int(alloc.allocated_qty or alloc.reconciled_qty or 1))
@@ -3966,16 +4131,24 @@ class SeriesReportService:
                 primary_ar_dt = ar.received_at or ar.requested_at or ar.inspected_at
                 if hist_info:
                     chosen_dt = hist_info[1]
-                elif primary_ar_dt and primary_ar_dt < datetime(2026, 10, 1) and ar.inspected_at:
+                elif primary_ar_dt and primary_ar_dt < datetime(2026, 10, 1) and ar.inspected_at and ar.inspected_at < datetime(2026, 11, 1):
                     chosen_dt = ar.inspected_at
                 else:
                     chosen_dt = primary_ar_dt
+
+                # Once an official MTR is ingested for a Nov 2026+ month, only MTR Refund rows appear in GGSR
+                if chosen_dt and chosen_dt >= datetime(2026, 11, 1) and (chosen_dt.year, chosen_dt.month) in mtr_reconciled_months:
+                    continue
 
                 if not _is_ggsr_eligible(
                     orig_inv,
                     sa.warehouse_id if sa else None,
                     sa.amazon_network_at_allocation if sa else None,
                     chosen_dt,
+                ):
+                    continue
+                if is_wh_subset and not SeriesReportService._matches_wh_alloc(
+                    sa.warehouse_id if sa else None, orig_inv, sel_wh_id_set, sel_wh_codes
                 ):
                     continue
                 if not chosen_dt:
@@ -4239,7 +4412,8 @@ class SeriesReportService:
         company_id: Optional[int] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "excel"
+        file_format: str = "excel",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates Amazon Returns in the exact 35-column format matching SALE RETURN FORMAT.xlsx.
@@ -4250,7 +4424,8 @@ class SeriesReportService:
             date_from=date_from,
             date_to=date_to,
             returns_filter="amazon",
-            file_format=file_format
+            file_format=file_format,
+            warehouse_ids=warehouse_ids,
         )
 
     @staticmethod
@@ -4260,7 +4435,8 @@ class SeriesReportService:
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
         returns_filter: str = "pos",
-        file_format: str = "excel"
+        file_format: str = "excel",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates POS & Website Sales Returns (SR series only, excluding Amazon GGSR)
@@ -4272,7 +4448,8 @@ class SeriesReportService:
             date_from=date_from,
             date_to=date_to,
             returns_filter=returns_filter or "pos",
-            file_format=file_format
+            file_format=file_format,
+            warehouse_ids=warehouse_ids,
         )
 
     @staticmethod
@@ -4282,7 +4459,8 @@ class SeriesReportService:
         warehouse_code: Optional[str] = None,
         date_from: Optional[Union[date, str]] = None,
         date_to: Optional[Union[date, str]] = None,
-        file_format: str = "excel"
+        file_format: str = "excel",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
     ) -> Tuple[Union[str, bytes], str, str, int]:
         """
         Generates the Amazon Merchant Tax Report (MTR) in the official 86-column Logic ERP format.
@@ -4302,18 +4480,30 @@ class SeriesReportService:
         is_in_series = (wh_clean in ("IN", "VSHB"))
         alloc_date_col = get_allocation_date_expr(db, is_in_series)
 
-        # Exclude zero-qty synthetic stubs while capturing Shipments, Refunds, and valid Cancellations
+        # Exclude zero-qty synthetic stubs and un-invoiced S02-* replacements while capturing Shipments, Refunds, Cancels, FreeReplacements
         alloc_query = db.query(AmazonLiveAllocation).filter(
             or_(
                 AmazonLiveAllocation.allocated_qty > 0,
                 AmazonLiveAllocation.reconciled_qty > 0,
-            )
+            ),
+            or_(
+                ~AmazonLiveAllocation.order_id.ilike("S02-%"),
+                and_(
+                    AmazonLiveAllocation.invoice_number.isnot(None),
+                    AmazonLiveAllocation.invoice_number != "",
+                ),
+            ),
         )
         if company_id:
             alloc_query = alloc_query.filter(AmazonLiveAllocation.company_id == company_id)
 
         matched_wh = None
-        if wh_clean and wh_clean not in ("ALL", "AMAZON"):
+        is_wh_subset, sel_wh_ids, sel_wh_codes = SeriesReportService._parse_warehouse_filter(
+            db, company_id, warehouse_ids
+        )
+        if is_wh_subset:
+            alloc_query = alloc_query.filter(SeriesReportService._alloc_wh_clause(sel_wh_ids, sel_wh_codes))
+        elif wh_clean and wh_clean not in ("ALL", "AMAZON"):
             if wh_clean == "MFN":
                 alloc_query = alloc_query.filter(AmazonLiveAllocation.amazon_network_at_allocation == AmazonNetworkType.MFN)
             elif wh_clean == "AFN":
@@ -4355,18 +4545,42 @@ class SeriesReportService:
             AmazonLiveAllocation.id.asc()
         ).all()
 
-        # Deduplicate duplicate cancellation/shipment rows per (order_id, sku, trans_type)
+        # Deduplicate while preserving split-FC shipments, multi-unit refunds, and multiple invoice cancels.
+        # Drop un-invoiced SP-API stubs in MTR-reconciled months or when an MTR row already covers (order_id, sku).
+        mtr_reconciled_months = SeriesReportService._get_mtr_reconciled_months(db, company_id)
+        mtr_covered_os = SeriesReportService._get_mtr_covered_order_skus(
+            db, company_id, [a.order_id for a in allocations if not (a.invoice_number or "").strip()]
+        )
         dedup_allocs = []
-        seen_mtr_keys: Dict[Tuple[str, str, str], int] = {}
+        seen_mtr_keys: Dict[Tuple[str, ...], int] = {}
         for a in allocations:
+            oid_k = (a.order_id or "").strip()
+            sku_k = (a.sku or "").strip().upper()
+            inv_k = (a.invoice_number or "").strip().upper()
+            line_k = (a.amazon_line_item_id or "").strip().upper()
             a_st = (a.status.value if hasattr(a.status, "value") else str(a.status or "")).upper()
-            if a_st == "CANCELLED" or "_CANCEL" in (a.amazon_line_item_id or "").upper():
+
+            if "_REPL" in line_k:
+                tt = "FreeReplacement"
+            elif a_st == "CANCELLED" or "_CANCEL" in line_k:
                 tt = "Cancel"
-            elif a_st in ("RETURNED", "REFUNDED") or "-C-" in (a.invoice_number or "") or (a.invoice_number or "").startswith("CN-") or "_REF" in (a.amazon_line_item_id or "").upper():
+            elif a_st in ("RETURNED", "REFUNDED") or "-C-" in inv_k or inv_k.startswith("CN-") or "_REF" in line_k:
                 tt = "Refund"
             else:
                 tt = "Shipment"
-            key = ((a.order_id or "").strip(), (a.sku or "").strip().upper(), tt)
+
+            if tt == "Shipment" and not inv_k:
+                if (oid_k, sku_k) in mtr_covered_os:
+                    continue
+                eff_dt = a.shipment_date or a.invoice_date or a.order_date
+                if eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
+                    continue
+
+            if tt == "Refund":
+                key = (oid_k, sku_k, tt, inv_k, line_k)
+            else:
+                key = (oid_k, sku_k, tt, inv_k)
+
             if key not in seen_mtr_keys:
                 seen_mtr_keys[key] = len(dedup_allocs)
                 dedup_allocs.append(a)
@@ -4428,12 +4642,22 @@ class SeriesReportService:
 
             # Determine transaction type
             alloc_status_str = (alloc.status.value if hasattr(alloc.status, "value") else str(alloc.status or "")).upper()
-            is_returned = (alloc_status_str in ("RETURNED", "REFUNDED") or "-C-" in (alloc.invoice_number or "") or (alloc.invoice_number or "").startswith("CN-"))
-            is_cancelled = (alloc_status_str == "CANCELLED")
+            line_id_upper = (alloc.amazon_line_item_id or "").upper()
+            is_repl = "_REPL" in line_id_upper
+            is_cancelled = (not is_repl) and (alloc_status_str == "CANCELLED" or "_CANCEL" in line_id_upper)
+            is_returned = (not is_repl) and (not is_cancelled) and (
+                alloc_status_str in ("RETURNED", "REFUNDED")
+                or "-C-" in (alloc.invoice_number or "")
+                or (alloc.invoice_number or "").startswith("CN-")
+                or "_REF" in line_id_upper
+            )
 
-            if is_cancelled:
+            if is_repl:
+                trans_type = "FreeReplacement"
+                invoice_num = alloc.invoice_number
+            elif is_cancelled:
                 trans_type = "Cancel"
-                invoice_num = None
+                invoice_num = alloc.invoice_number
             elif is_returned:
                 trans_type = "Refund"
                 invoice_num = alloc.invoice_number
@@ -4484,7 +4708,7 @@ class SeriesReportService:
             tax_rate = fallback_rate
 
             # Amounts calculation
-            if is_cancelled:
+            if is_cancelled or is_repl:
                 invoice_amt = 0.0
                 tax_exclusive_gross = 0.0
                 total_tax_amt = 0.0
@@ -4771,7 +4995,8 @@ class SeriesReportService:
                 vendor_id=vendor_id,
                 date_from=date_from,
                 date_to=date_to,
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )
         elif rt in ("amazon_returns", "amazon-returns", "amazon_return"):
             return SeriesReportService.generate_amazon_returns_report(
@@ -4779,7 +5004,8 @@ class SeriesReportService:
                 company_id=company_id,
                 date_from=date_from,
                 date_to=date_to,
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )
         elif rt in ("sales_returns", "sales-returns", "pos_returns", "returns"):
             return SeriesReportService.generate_sales_returns_report(
@@ -4788,7 +5014,8 @@ class SeriesReportService:
                 date_from=date_from,
                 date_to=date_to,
                 returns_filter="pos",
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )
         elif rt in ("amazon_mtr", "amazon-mtr", "mtr"):
             return SeriesReportService.generate_amazon_mtr_report(
@@ -4797,7 +5024,8 @@ class SeriesReportService:
                 warehouse_code=series,
                 date_from=date_from,
                 date_to=date_to,
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )
         elif rt in ("inventory", "stock", "closing_stock", "inventory_register"):
             return SeriesReportService.generate_inventory_register(
@@ -4816,5 +5044,6 @@ class SeriesReportService:
                 series=series,
                 date_from=date_from,
                 date_to=date_to,
-                file_format=file_format
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
             )

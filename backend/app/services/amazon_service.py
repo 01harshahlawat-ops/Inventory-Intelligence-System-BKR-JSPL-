@@ -318,6 +318,16 @@ class AmazonService:
                     for alloc in existing_allocations:
                         if order.get("ship_state") and not alloc.state_name:
                             alloc.state_name = order.get("ship_state")
+                        line_u = (alloc.amazon_line_item_id or "").upper()
+                        is_mtr_locked = (
+                            bool(alloc.closed)
+                            or bool((alloc.invoice_number or "").strip())
+                            or "_CANCEL" in line_u
+                            or "_REF" in line_u
+                            or "_REPL" in line_u
+                        )
+                        if is_mtr_locked:
+                            continue
                         if alloc.status != mapped_status:
                             if alloc.status in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED):
                                 continue
@@ -410,7 +420,15 @@ class AmazonService:
                                 ).with_for_update().first()
 
                             if existing:
-                                if existing.status in [AllocationStatus.RETURNED, AllocationStatus.REFUNDED]:
+                                ex_line_u = (existing.amazon_line_item_id or "").upper()
+                                if (
+                                    existing.status in [AllocationStatus.RETURNED, AllocationStatus.REFUNDED]
+                                    or bool(existing.closed)
+                                    or bool((existing.invoice_number or "").strip())
+                                    or "_CANCEL" in ex_line_u
+                                    or "_REF" in ex_line_u
+                                    or "_REPL" in ex_line_u
+                                ):
                                     counters["skipped"] += 1
                                     continue
 

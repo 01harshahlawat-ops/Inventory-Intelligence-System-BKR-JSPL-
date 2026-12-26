@@ -328,8 +328,8 @@ const DownloadCentre = () => {
   const handleSearch = (val) => { setSearch(val); setPage(1); };
 
   const handleDownloadReport = async (format) => {
-    if (selectedCategory === 'inventory' && selectedWarehouseIds.length === 0) {
-      alert('Please select at least one warehouse for Closing Stock.');
+    if (warehouses.length > 0 && selectedWarehouseIds.length === 0) {
+      alert('Please select at least one warehouse.');
       return;
     }
     setIsExporting(true);
@@ -340,7 +340,7 @@ const DownloadCentre = () => {
         reportType: selectedCategory,
         series: finalSeries,
         vendorId: selectedVendorId ? parseInt(selectedVendorId) : undefined,
-        warehouseIds: selectedCategory === 'inventory' ? selectedWarehouseIds : undefined,
+        warehouseIds: selectedWarehouseIds,
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         format
@@ -366,9 +366,10 @@ const DownloadCentre = () => {
       link.click();
       link.parentNode.removeChild(link);
 
-      const typeLabel = selectedCategory === 'inventory'
-        ? `ACCOUNTANT_INVENTORY_${selectedWarehouseIds.length}_WH`
-        : `ACCOUNTANT_${selectedCategory.toUpperCase()}${selectedCategory === 'sales' ? `_${finalSeries}` : ''}`;
+      const whSuffix = selectedWarehouseIds.length > 0 && selectedWarehouseIds.length < warehouses.length
+        ? `_${selectedWarehouseIds.length}_WH`
+        : '';
+      const typeLabel = `ACCOUNTANT_${selectedCategory.toUpperCase()}${selectedCategory === 'sales' ? `_${finalSeries}` : ''}${whSuffix}`;
       saveDownloadMetadata({
         reportType: typeLabel,
         filename,
@@ -570,86 +571,85 @@ const DownloadCentre = () => {
             </div>
           )}
 
-          {selectedCategory === 'inventory' && (
-            <div ref={warehouseDropdownRef} style={{ position: 'relative', maxWidth: '640px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Select Warehouses
-              </div>
-              <button
-                type="button"
-                className={styles.multiSelectTrigger}
-                onClick={() => setIsWarehouseDropdownOpen(o => !o)}
-              >
-                <span className={styles.multiSelectText}>{warehouseSummaryLabel}</span>
-                <FiChevronDown style={{ flexShrink: 0, transform: isWarehouseDropdownOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
-              </button>
-              {isWarehouseDropdownOpen && (
-                <div className={styles.multiSelectMenu}>
-                  <div className={styles.multiSelectHeader}>
-                    <input
-                      type="text"
-                      className={styles.multiSelectSearch}
-                      placeholder="Search warehouse code or name..."
-                      value={warehouseSearch}
-                      onChange={(e) => setWarehouseSearch(e.target.value)}
-                      autoFocus
-                    />
-                    <div className={styles.multiSelectActions}>
-                      <button
-                        type="button"
-                        className={styles.multiSelectActionBtn}
-                        onClick={() => setSelectedWarehouseIds(warehouses.map(w => w.id))}
-                      >
-                        Select All
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.multiSelectActionBtn}
-                        onClick={() => setSelectedWarehouseIds([])}
-                      >
-                        Clear
-                      </button>
-                      <span className={styles.multiSelectCount}>
-                        {selectedWarehouseIds.length}/{warehouses.length}
-                      </span>
-                    </div>
-                  </div>
-                  <div className={styles.multiSelectList}>
-                    {filteredWarehouses.length === 0 ? (
-                      <div style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
-                        No warehouses found
-                      </div>
-                    ) : (
-                      filteredWarehouses.map((wh) => {
-                        const checked = selectedWarehouseIds.includes(wh.id);
-                        const isFc = String(wh.warehouse_type || '').toUpperCase() === 'FULFILLMENT_CENTER';
-                        return (
-                          <label key={wh.id} className={`${styles.multiSelectItem} ${checked ? styles.multiSelectItemChecked : ''}`}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleWarehouseId(wh.id)}
-                            />
-                            <span className={styles.multiSelectCode}>{wh.code}</span>
-                            <span className={styles.multiSelectName}>{wh.name}</span>
-                            <span className={`${styles.whTypeBadge} ${isFc ? styles.whTypeBadgeFc : ''}`}>
-                              {isFc ? 'FC' : 'WH'}
-                            </span>
-                          </label>
-                        );
-                      })
-                    )}
+          {/* Universal Multi-Select Warehouses Dropdown across ALL report tabs */}
+          <div ref={warehouseDropdownRef} style={{ position: 'relative', maxWidth: '640px' }}>
+            <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', marginBottom: '6px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              Select Warehouses
+            </div>
+            <button
+              type="button"
+              className={styles.multiSelectTrigger}
+              onClick={() => setIsWarehouseDropdownOpen(o => !o)}
+            >
+              <span className={styles.multiSelectText}>{warehouseSummaryLabel}</span>
+              <FiChevronDown style={{ flexShrink: 0, transform: isWarehouseDropdownOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.15s' }} />
+            </button>
+            {isWarehouseDropdownOpen && (
+              <div className={styles.multiSelectMenu}>
+                <div className={styles.multiSelectHeader}>
+                  <input
+                    type="text"
+                    className={styles.multiSelectSearch}
+                    placeholder="Search warehouse code or name..."
+                    value={warehouseSearch}
+                    onChange={(e) => setWarehouseSearch(e.target.value)}
+                    autoFocus
+                  />
+                  <div className={styles.multiSelectActions}>
+                    <button
+                      type="button"
+                      className={styles.multiSelectActionBtn}
+                      onClick={() => setSelectedWarehouseIds(warehouses.map(w => w.id))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.multiSelectActionBtn}
+                      onClick={() => setSelectedWarehouseIds([])}
+                    >
+                      Clear
+                    </button>
+                    <span className={styles.multiSelectCount}>
+                      {selectedWarehouseIds.length}/{warehouses.length}
+                    </span>
                   </div>
                 </div>
-              )}
-            </div>
-          )}
+                <div className={styles.multiSelectList}>
+                  {filteredWarehouses.length === 0 ? (
+                    <div style={{ padding: '12px', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
+                      No warehouses found
+                    </div>
+                  ) : (
+                    filteredWarehouses.map((wh) => {
+                      const checked = selectedWarehouseIds.includes(wh.id);
+                      const isFc = String(wh.warehouse_type || '').toUpperCase() === 'FULFILLMENT_CENTER';
+                      return (
+                        <label key={wh.id} className={`${styles.multiSelectItem} ${checked ? styles.multiSelectItemChecked : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleWarehouseId(wh.id)}
+                          />
+                          <span className={styles.multiSelectCode}>{wh.code}</span>
+                          <span className={styles.multiSelectName}>{wh.name}</span>
+                          <span className={`${styles.whTypeBadge} ${isFc ? styles.whTypeBadgeFc : ''}`}>
+                            {isFc ? 'FC' : 'WH'}
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
 
           {selectedCategory === 'amazon_mtr' && (
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
                 <div style={{ fontSize: '12px', fontWeight: 600, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  Filter By Warehouse / Fulfillment Center (FC)
+                  Amazon MTR Actions
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
@@ -697,25 +697,6 @@ const DownloadCentre = () => {
                   <strong>MTR Sync Success:</strong> Processed {uploadResult.total_rows_parsed} rows ({uploadResult.shipments?.count} shipments, Net Rs. {Number(uploadResult.shipments?.net_amount || 0).toLocaleString('en-IN')}; {uploadResult.refunds?.count} refunds, Net Rs. {Number(uploadResult.refunds?.net_amount || 0).toLocaleString('en-IN')}).
                 </div>
               )}
-
-              <div className={styles.seriesPills}>
-                {mtrWarehouses.map((wh) => (
-                  <button
-                    key={wh.code}
-                    type="button"
-                    className={`${styles.pillBtn} ${selectedSeries === wh.code ? styles.pillBtnActive : ''}`}
-                    onClick={() => setSelectedSeries(wh.code)}
-                  >
-                    {selectedSeries === wh.code && <FiCheck style={{ marginRight: '4px', verticalAlign: 'middle' }} />}
-                    {wh.code === 'ALL' ? 'All Warehouses / FCs' : `${wh.code} (${wh.name})`}
-                    {wh.order_count > 0 && (
-                      <span style={{ marginLeft: '6px', fontSize: '10px', background: selectedSeries === wh.code ? 'rgba(255,255,255,0.3)' : '#e2e8f0', padding: '1px 6px', borderRadius: '10px' }}>
-                        {wh.order_count}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 
