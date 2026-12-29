@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { FiEdit3, FiPlus, FiTrash2, FiDownload } from 'react-icons/fi';
+import { FiEdit3, FiPlus, FiTrash2, FiDownload, FiX, FiInfo } from 'react-icons/fi';
 import { amazonService } from '../../services/amazonService';
 import { useNotificationStore } from '../../stores/notificationStore';
 import useCompanyStore from '../../stores/useCompanyStore';
@@ -373,11 +373,24 @@ const AmazonOrders = () => {
         {
             key: 'warehouse_code',
             label: 'Channel / FC',
-            render: (val, ord) => (
-                <span>
-                    <strong>{ord.network || 'AFN'}</strong>{val ? ` · ${val}` : ''}
-                </span>
-            ),
+            render: (val, ord) => {
+                const net = ord.network || 'AFN';
+                const stLower = String(ord.status || '').toLowerCase();
+                const isPendingAfn = net === 'AFN' && (stLower === 'pending' || stLower === 'unshipped') && (!val || val === 'VSHB');
+                return (
+                    <div>
+                        <div>
+                            <strong>{net}</strong>
+                            {val ? ` · ${val === 'VSHB' ? 'VSHB (Seller Flex)' : val}` : ''}
+                        </div>
+                        {isPendingAfn && (
+                            <div style={{ fontSize: '11px', color: '#92400e' }}>
+                                Seller Flex / FC routed on ship
+                            </div>
+                        )}
+                    </div>
+                );
+            },
         },
         {
             key: 'state_name',
@@ -422,12 +435,12 @@ const AmazonOrders = () => {
             key: 'actions',
             label: 'Actions',
             render: (_, ord) => (
-                <div style={{ display: 'flex', gap: '6px' }}>
+                <div className={styles.actionGroup}>
                     <button
                         type="button"
                         onClick={() => openEditModal(ord)}
                         title="Edit order / report fields"
-                        style={{ padding: '5px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#fff', color: '#1e293b', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px' }}
+                        className={styles.editActionBtn}
                     >
                         <FiEdit3 /> Edit
                     </button>
@@ -435,7 +448,7 @@ const AmazonOrders = () => {
                         type="button"
                         onClick={() => setDeletingOrder(ord)}
                         title="Delete order from Orders & Reports"
-                        style={{ padding: '5px 8px', borderRadius: '5px', border: '1px solid #fecaca', background: '#fef2f2', color: '#b91c1c', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                        className={styles.deleteActionBtn}
                     >
                         <FiTrash2 />
                     </button>
@@ -470,6 +483,14 @@ const AmazonOrders = () => {
                     >
                         Sync Latest Orders
                     </Button>
+                </div>
+            </div>
+
+            <div className={styles.infoNoteBanner}>
+                <FiInfo style={{ fontSize: '1.15rem', flexShrink: 0, marginTop: '2px', color: '#2563eb' }} />
+                <div>
+                    <strong>Order Source Note (For Cashiers):</strong> This page shows <strong>all Amazon.in orders — Seller Flex (VSHB) + National Amazon FCs (BOM5, BLR8, PNQ3, MAA4, etc.) + Easy Ship (MFN) combined</strong> — not Seller Flex alone.
+                    While an <strong>AFN</strong> order is still <strong>Pending</strong>, Amazon does not specify whether it is Seller Flex or a National FC until it ships, so pending AFN orders show <em>VSHB (Seller Flex) · routed on ship</em> temporarily.
                 </div>
             </div>
 
@@ -634,246 +655,245 @@ const AmazonOrders = () => {
             )}
 
             {editorMode && (
-                <div className={styles.modalOverlay}>
-                    <div className={styles.modal} style={{ maxWidth: '680px', width: '95%' }}>
-                        <h3>{editorMode === 'edit' ? `Edit Amazon Order (${editingOrder?.order_id})` : 'Add New Amazon Order'}</h3>
+                <div className={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget) setEditorMode(null); }}>
+                    <div className={styles.orderModal}>
+                        <div className={styles.orderModalHeader}>
+                            <h3>{editorMode === 'edit' ? `Edit Amazon Order · ${editingOrder?.order_id}` : 'Add New Amazon Order'}</h3>
+                            <button type="button" className={styles.orderModalCloseBtn} onClick={() => setEditorMode(null)} aria-label="Close modal">
+                                <FiX />
+                            </button>
+                        </div>
                         <form
                             onSubmit={(e) => {
                                 e.preventDefault();
                                 saveMutation.mutate();
                             }}
-                            style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '12px' }}
+                            style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
                         >
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Amazon Order ID *</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        placeholder="e.g. 402-1234567-8901234"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.order_id}
-                                        onChange={(e) => setFormData({ ...formData, order_id: e.target.value })}
-                                    />
+                            <div className={styles.orderModalBody}>
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Order &amp; Product Details</p>
+                                    <div className={styles.orderGrid2}>
+                                        <div className={styles.orderField}>
+                                            <label>Amazon Order ID *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="e.g. 402-1234567-8901234"
+                                                className={styles.orderInput}
+                                                value={formData.order_id}
+                                                onChange={(e) => setFormData({ ...formData, order_id: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Invoice No. (for GST Reports)</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. VSHB-1600 or IN-650"
+                                                className={styles.orderInput}
+                                                value={formData.invoice_number}
+                                                onChange={(e) => setFormData({ ...formData, invoice_number: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGridSku}>
+                                        <div className={styles.orderField}>
+                                            <label>SKU *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                list="amazon-order-skus"
+                                                placeholder="Type or pick SKU..."
+                                                className={styles.orderInput}
+                                                value={formData.sku}
+                                                onChange={(e) => handleSkuChange(e.target.value)}
+                                            />
+                                            <datalist id="amazon-order-skus">
+                                                {products.map((p) => (
+                                                    <option key={p.sku} value={p.sku}>{p.name}</option>
+                                                ))}
+                                            </datalist>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Qty *</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                required
+                                                className={styles.orderInput}
+                                                value={formData.qty}
+                                                onChange={(e) => setFormData({ ...formData, qty: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>HSN Code</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. 84248200"
+                                                className={styles.orderInput}
+                                                value={formData.hsn_code}
+                                                onChange={(e) => setFormData({ ...formData, hsn_code: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Status</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.status}
+                                                onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                                            >
+                                                <option value="Shipped">Shipped</option>
+                                                <option value="Pending">Pending</option>
+                                                <option value="Unshipped">Unshipped</option>
+                                                <option value="Cancelled">Cancelled</option>
+                                                <option value="Returned">Returned</option>
+                                            </select>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Channel</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.network}
+                                                onChange={(e) => setFormData({ ...formData, network: e.target.value })}
+                                            >
+                                                <option value="AFN">AFN (Amazon FBA / Seller Flex)</option>
+                                                <option value="MFN">MFN (Self / Easy Ship)</option>
+                                            </select>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Warehouse / FC</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.warehouse_id}
+                                                onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
+                                            >
+                                                <option value="">Select Warehouse...</option>
+                                                {warehouses.map((w) => (
+                                                    <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
                                 </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Invoice No. (for GST Reports)</label>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g. VSHB-1600 or IN-650"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.invoice_number}
-                                        onChange={(e) => setFormData({ ...formData, invoice_number: e.target.value })}
-                                    />
+
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Dates &amp; Tax Amounts</p>
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Order Date</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.order_date}
+                                                onChange={(e) => setFormData({ ...formData, order_date: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Invoice Date</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.invoice_date}
+                                                onChange={(e) => setFormData({ ...formData, invoice_date: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Shipment Date (Report Date)</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.shipment_date}
+                                                onChange={(e) => setFormData({ ...formData, shipment_date: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Net / Invoice Amt (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                placeholder="Auto-splits Gross & Tax"
+                                                className={styles.orderInput}
+                                                value={formData.net_amount}
+                                                onChange={(e) => handleNetChange(e.target.value)}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Taxable Gross (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                className={styles.orderInput}
+                                                value={formData.gross_amount}
+                                                onChange={(e) => setFormData({ ...formData, gross_amount: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Total Tax (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                className={styles.orderInput}
+                                                value={formData.tax_amount}
+                                                onChange={(e) => setFormData({ ...formData, tax_amount: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
+
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Buyer / GST Details</p>
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Buyer / Party Name</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Optional B2C / Party B2B"
+                                                className={styles.orderInput}
+                                                value={formData.party_name}
+                                                onChange={(e) => setFormData({ ...formData, party_name: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Ship-To State</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. Maharashtra"
+                                                className={styles.orderInput}
+                                                value={formData.state_name}
+                                                onChange={(e) => setFormData({ ...formData, state_name: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Buyer GSTIN (B2B)</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Optional 15-char GSTIN"
+                                                className={styles.orderInput}
+                                                value={formData.customer_gstin}
+                                                onChange={(e) => setFormData({ ...formData, customer_gstin: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <label className={styles.orderLockToggle}>
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.closed}
+                                        onChange={(e) => setFormData({ ...formData, closed: e.target.checked })}
+                                    />
+                                    Lock from live sync overwrites (recommended for manual edits &amp; invoiced rows)
+                                </label>
                             </div>
 
-                            <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>SKU *</label>
-                                    <input
-                                        type="text"
-                                        required
-                                        list="amazon-order-skus"
-                                        placeholder="Type or pick SKU..."
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.sku}
-                                        onChange={(e) => handleSkuChange(e.target.value)}
-                                    />
-                                    <datalist id="amazon-order-skus">
-                                        {products.map((p) => (
-                                            <option key={p.sku} value={p.sku}>{p.name}</option>
-                                        ))}
-                                    </datalist>
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Qty *</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        required
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.qty}
-                                        onChange={(e) => setFormData({ ...formData, qty: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>HSN Code</label>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g. 84248200"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.hsn_code}
-                                        onChange={(e) => setFormData({ ...formData, hsn_code: e.target.value })}
-                                    />
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Status</label>
-                                    <select
-                                        className={styles.selectInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.status}
-                                        onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                                    >
-                                        <option value="Shipped">Shipped</option>
-                                        <option value="Pending">Pending</option>
-                                        <option value="Unshipped">Unshipped</option>
-                                        <option value="Cancelled">Cancelled</option>
-                                        <option value="Returned">Returned</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Channel</label>
-                                    <select
-                                        className={styles.selectInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.network}
-                                        onChange={(e) => setFormData({ ...formData, network: e.target.value })}
-                                    >
-                                        <option value="AFN">AFN (Amazon FBA)</option>
-                                        <option value="MFN">MFN (Self/Easy Ship)</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Warehouse / FC</label>
-                                    <select
-                                        className={styles.selectInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.warehouse_id}
-                                        onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
-                                    >
-                                        <option value="">Select Warehouse...</option>
-                                        {warehouses.map((w) => (
-                                            <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Order Date</label>
-                                    <input
-                                        type="date"
-                                        className={styles.dateInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.order_date}
-                                        onChange={(e) => setFormData({ ...formData, order_date: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Invoice Date</label>
-                                    <input
-                                        type="date"
-                                        className={styles.dateInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.invoice_date}
-                                        onChange={(e) => setFormData({ ...formData, invoice_date: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Shipment Date (Report Date)</label>
-                                    <input
-                                        type="date"
-                                        className={styles.dateInput}
-                                        style={{ width: '100%' }}
-                                        value={formData.shipment_date}
-                                        onChange={(e) => setFormData({ ...formData, shipment_date: e.target.value })}
-                                    />
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Net / Invoice Amt (₹)</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        placeholder="Auto-splits Gross & Tax"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.net_amount}
-                                        onChange={(e) => handleNetChange(e.target.value)}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Taxable Gross (₹)</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.gross_amount}
-                                        onChange={(e) => setFormData({ ...formData, gross_amount: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Total Tax (₹)</label>
-                                    <input
-                                        type="number"
-                                        step="0.01"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.tax_amount}
-                                        onChange={(e) => setFormData({ ...formData, tax_amount: e.target.value })}
-                                    />
-                                </div>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px' }}>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Buyer / Party Name</label>
-                                    <input
-                                        type="text"
-                                        placeholder="Optional for B2C / Party for B2B"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.party_name}
-                                        onChange={(e) => setFormData({ ...formData, party_name: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Ship-To State</label>
-                                    <input
-                                        type="text"
-                                        placeholder="e.g. Maharashtra"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.state_name}
-                                        onChange={(e) => setFormData({ ...formData, state_name: e.target.value })}
-                                    />
-                                </div>
-                                <div>
-                                    <label style={{ fontSize: '12px', fontWeight: 600 }}>Buyer GSTIN (B2B)</label>
-                                    <input
-                                        type="text"
-                                        placeholder="Optional 15-char GSTIN"
-                                        className={styles.searchInput}
-                                        style={{ width: '100%', maxWidth: '100%' }}
-                                        value={formData.customer_gstin}
-                                        onChange={(e) => setFormData({ ...formData, customer_gstin: e.target.value })}
-                                    />
-                                </div>
-                            </div>
-
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: '#334155', marginTop: '4px' }}>
-                                <input
-                                    type="checkbox"
-                                    checked={formData.closed}
-                                    onChange={(e) => setFormData({ ...formData, closed: e.target.checked })}
-                                />
-                                Lock from live sync overwrites (recommended for manual edits &amp; invoiced rows)
-                            </label>
-
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+                            <div className={styles.orderModalFooter}>
                                 <Button type="button" variant="secondary" onClick={() => setEditorMode(null)}>
                                     Cancel
                                 </Button>
