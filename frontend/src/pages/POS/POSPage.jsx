@@ -339,6 +339,34 @@ const POSPage = ({ serviceMode = false }) => {
   const [gstinError, setGstinError] = useState('');
 
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [purchaseRatesMap, setPurchaseRatesMap] = useState({});
+
+  useEffect(() => {
+    setPurchaseRatesMap({});
+  }, [currentCompany?.id]);
+
+  useEffect(() => {
+    const missing = [...new Set(
+      (cart || [])
+        .map(item => String(item.sku || '').trim().toUpperCase())
+        .filter(sku => sku && sku !== 'SERVICE CHARGE' && !(sku in purchaseRatesMap))
+    )];
+    if (missing.length === 0) return;
+    let active = true;
+    posService.getPurchaseRates(missing)
+      .then((rates) => {
+        if (!active) return;
+        setPurchaseRatesMap(prev => {
+          const next = { ...prev };
+          missing.forEach(sku => {
+            next[sku] = rates[sku] || null;
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [cart, purchaseRatesMap]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearchTerm(searchTerm), 300);
@@ -403,6 +431,18 @@ const POSPage = ({ serviceMode = false }) => {
   const addToCart = (product) => {
     setSearchResults([]);
     setSearchTerm('');
+
+    const skuKey = String(product.sku || '').trim().toUpperCase();
+    if (skuKey && product.purchase_rate !== undefined) {
+      setPurchaseRatesMap(prev => ({
+        ...prev,
+        [skuKey]: product.purchase_rate != null ? {
+          purchase_rate: product.purchase_rate,
+          purchase_gst_pct: product.purchase_gst_pct,
+          purchase_rate_source: product.purchase_rate_source,
+        } : null,
+      }));
+    }
 
     const existingIndex = cart.findIndex(item => item.product_id === product.id);
     if (existingIndex >= 0) {
@@ -1398,6 +1438,14 @@ const POSPage = ({ serviceMode = false }) => {
                       </div>
                       <div className={styles.searchItemRight}>
                         <span className={styles.searchItemPrice}>₹{Number(result.item_rate || result.selling_price || 0).toFixed(2)}</span>
+                        {result.purchase_rate != null && (
+                          <span
+                            className={styles.searchItemCost}
+                            title={`Cashier only (not printed on bill)${result.purchase_rate_source === 'TRANSFER' ? ' — Latest Transfer Rate' : ' — Latest Purchase Rate'}`}
+                          >
+                            Buy: ₹{Number(result.purchase_rate).toFixed(2)}
+                          </span>
+                        )}
                         <span className={`${styles.searchStockBadge} ${result.available_stock < 5 ? styles.low : ''}`}>
                           {result.available_stock > 0 ? `✓ Stock: ${result.available_stock}` : 'Out of Stock'}
                         </span>
@@ -1417,6 +1465,7 @@ const POSPage = ({ serviceMode = false }) => {
                     <th style={{ width: '95px', textAlign: 'center' }}>HSN</th>
                     <th style={{ width: '64px', textAlign: 'center' }}>Qty</th>
                     <th style={{ width: '35px', textAlign: 'center' }}>Unit</th>
+                    <th style={{ width: '92px', textAlign: 'right' }} title="Cashier-only Purchase Rate (ex-GST) — NOT shown on bill">Buy Rate</th>
                     <th style={{ width: '100px', textAlign: 'right' }}>Rate (₹)</th>
                     <th style={{ width: '74px', textAlign: 'right' }}>Disc %</th>
                     <th style={{ width: '88px', textAlign: 'right' }}>Disc (₹)</th>
@@ -1430,6 +1479,11 @@ const POSPage = ({ serviceMode = false }) => {
                 <tbody>
                   {cart.map((item, index) => {
                     const totalTax = isInterState ? (item.igst || 0) : ((item.cgst || 0) + (item.sgst || 0));
+                    const costInfo = purchaseRatesMap[String(item.sku || '').trim().toUpperCase()];
+                    const purchaseRate = costInfo?.purchase_rate;
+                    const qtyNum = Number(item.quantity) || 0;
+                    const netUnitSelling = qtyNum > 0 ? ((qtyNum * (Number(item.selling_price) || 0)) - (Number(item.discount) || 0)) / qtyNum : (Number(item.selling_price) || 0);
+                    const isBelowCost = purchaseRate != null && netUnitSelling > 0 && netUnitSelling < purchaseRate;
                     return (
                       <tr key={`${item.sku}-${index}`} className={styles.cartRow}>
                         <td className={styles.productCell}>
@@ -1466,6 +1520,18 @@ const POSPage = ({ serviceMode = false }) => {
                           />
                         </td>
                         <td className={styles.unitCell}>{item.unit || 'PCS'}</td>
+                        <td className={styles.costCell}>
+                          {purchaseRate != null ? (
+                            <span
+                              className={`${styles.costBadge} ${isBelowCost ? styles.costBadgeBelow : ''}`}
+                              title={`Cashier only — not on bill (${costInfo.purchase_rate_source === 'TRANSFER' ? 'Latest BKR Transfer Rate' : 'Latest Purchase Rate'}, ex-GST${costInfo.purchase_gst_pct ? `; ₹${(purchaseRate * (1 + costInfo.purchase_gst_pct / 100)).toFixed(2)} incl. ${costInfo.purchase_gst_pct}% GST` : ''})${isBelowCost ? ' • Selling below purchase rate!' : ''}`}
+                            >
+                              ₹{Number(purchaseRate).toFixed(2)}
+                            </span>
+                          ) : (
+                            <span style={{ color: '#94a3b8', fontSize: '12px' }}>—</span>
+                          )}
+                        </td>
                         <td style={{ textAlign: 'right' }}>
                           <input
                             type="number"
@@ -1523,7 +1589,7 @@ const POSPage = ({ serviceMode = false }) => {
                   })}
                   {cart.length === 0 && (
                     <tr>
-                      <td colSpan={12}>
+                      <td colSpan={13}>
                         <div className={styles.emptyCart}>
                           <FiShoppingBag size={40} style={{ opacity: 0.4 }} />
                           <div className={styles.emptyCartTitle}>No products added yet</div>

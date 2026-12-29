@@ -46,6 +46,16 @@ export const posService = {
     return normalizeResponse(res.data);
   },
 
+  getPurchaseRates: async (skus = []) => {
+    const clean = [...new Set((skus || []).map(s => String(s || '').trim().toUpperCase()).filter(s => s && s !== 'SERVICE CHARGE'))];
+    if (clean.length === 0) return {};
+    const res = await api.get('/api/pos/products/purchase-rates', {
+      params: { skus: clean.join(',') }
+    });
+    const data = normalizeResponse(res.data);
+    return data?.rates || {};
+  },
+
   checkout: async (payload) => {
     if (!navigator.onLine) {
       posService.enqueueOfflineSale(payload, payload.idempotency_key);

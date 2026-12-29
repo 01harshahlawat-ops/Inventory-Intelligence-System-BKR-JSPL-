@@ -280,6 +280,34 @@ const EditInvoicePage = () => {
   const [gstinError, setGstinError] = useState('');
 
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
+  const [purchaseRatesMap, setPurchaseRatesMap] = useState({});
+
+  useEffect(() => {
+    setPurchaseRatesMap({});
+  }, [currentCompany?.id]);
+
+  useEffect(() => {
+    const missing = [...new Set(
+      (cart || [])
+        .map(item => String(item.sku || '').trim().toUpperCase())
+        .filter(sku => sku && sku !== 'SERVICE CHARGE' && !(sku in purchaseRatesMap))
+    )];
+    if (missing.length === 0) return;
+    let active = true;
+    posService.getPurchaseRates(missing)
+      .then((rates) => {
+        if (!active) return;
+        setPurchaseRatesMap(prev => {
+          const next = { ...prev };
+          missing.forEach(sku => {
+            next[sku] = rates[sku] || null;
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [cart, purchaseRatesMap]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearchTerm(searchTerm), 300);
@@ -344,6 +372,18 @@ const EditInvoicePage = () => {
   const addToCart = (product) => {
     setSearchResults([]);
     setSearchTerm('');
+
+    const skuKey = String(product.sku || '').trim().toUpperCase();
+    if (skuKey && product.purchase_rate !== undefined) {
+      setPurchaseRatesMap(prev => ({
+        ...prev,
+        [skuKey]: product.purchase_rate != null ? {
+          purchase_rate: product.purchase_rate,
+          purchase_gst_pct: product.purchase_gst_pct,
+          purchase_rate_source: product.purchase_rate_source,
+        } : null,
+      }));
+    }
 
     const existingIndex = cart.findIndex(item => item.product_id === product.id);
     if (existingIndex >= 0) {
@@ -1073,6 +1113,14 @@ const EditInvoicePage = () => {
                     </div>
                     <div className={styles.searchItemRight}>
                       <span className={styles.searchItemPrice}>₹{Number(result.default_price || 0).toFixed(2)}</span>
+                      {result.purchase_rate != null && (
+                        <span
+                          className={styles.searchItemCost}
+                          title={`Cashier only (not printed on bill)${result.purchase_rate_source === 'TRANSFER' ? ' — Latest Transfer Rate' : ' — Latest Purchase Rate'}`}
+                        >
+                          Buy: ₹{Number(result.purchase_rate).toFixed(2)}
+                        </span>
+                      )}
                       <span className={`${styles.searchStockBadge} ${result.available_stock < 5 ? styles.low : ''}`}>
                         Stock: {result.available_stock}
                       </span>
@@ -1092,6 +1140,7 @@ const EditInvoicePage = () => {
                   <th>HSN</th>
                   <th>Qty</th>
                   <th>Unit</th>
+                  <th style={{ width: '92px', textAlign: 'right' }} title="Cashier-only Purchase Rate (ex-GST) — NOT shown on bill">Buy Rate</th>
                   <th>Rate (₹)</th>
                   <th style={{ width: '74px', textAlign: 'right' }}>Disc %</th>
                   <th style={{ width: '88px', textAlign: 'right' }}>Disc (₹)</th>
@@ -1103,7 +1152,13 @@ const EditInvoicePage = () => {
                 </tr>
               </thead>
               <tbody>
-                {(cart || []).map((item, index) => (
+                {(cart || []).map((item, index) => {
+                  const costInfo = purchaseRatesMap[String(item.sku || '').trim().toUpperCase()];
+                  const purchaseRate = costInfo?.purchase_rate;
+                  const qtyNum = Number(item.quantity) || 0;
+                  const netUnitSelling = qtyNum > 0 ? ((qtyNum * (Number(item.selling_price) || 0)) - (Number(item.discount) || 0)) / qtyNum : (Number(item.selling_price) || 0);
+                  const isBelowCost = purchaseRate != null && netUnitSelling > 0 && netUnitSelling < purchaseRate;
+                  return (
                   <tr key={`${item.sku}-${index}`}>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1145,6 +1200,18 @@ const EditInvoicePage = () => {
                       />
                     </td>
                     <td className={styles.unitCell}>{item.unit || 'PCS'}</td>
+                    <td className={styles.costCell}>
+                      {purchaseRate != null ? (
+                        <span
+                          className={`${styles.costBadge} ${isBelowCost ? styles.costBadgeBelow : ''}`}
+                          title={`Cashier only — not on bill (${costInfo.purchase_rate_source === 'TRANSFER' ? 'Latest BKR Transfer Rate' : 'Latest Purchase Rate'}, ex-GST${costInfo.purchase_gst_pct ? `; ₹${(purchaseRate * (1 + costInfo.purchase_gst_pct / 100)).toFixed(2)} incl. ${costInfo.purchase_gst_pct}% GST` : ''})${isBelowCost ? ' • Selling below purchase rate!' : ''}`}
+                        >
+                          ₹{Number(purchaseRate).toFixed(2)}
+                        </span>
+                      ) : (
+                        <span style={{ color: '#94a3b8', fontSize: '12px' }}>—</span>
+                      )}
+                    </td>
                     <td>
                       <input
                         type="number"
@@ -1205,10 +1272,11 @@ const EditInvoicePage = () => {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {cart.length === 0 && (
                   <tr>
-                    <td colSpan={isInterState ? 12 : 13} style={{textAlign: 'center', padding: '24px', color: '#666'}}>
+                    <td colSpan={isInterState ? 13 : 14} style={{textAlign: 'center', padding: '24px', color: '#666'}}>
                       Cart is empty. Search products to add.
                     </td>
                   </tr>

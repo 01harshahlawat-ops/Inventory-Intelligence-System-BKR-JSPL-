@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from uuid import uuid4
 
 from app.models.db import get_db
-from app.models.schema import Company, Product, Warehouse, WarehouseType, Inventory, Sale, SaleItem, CompanySettings, SalesReturn, SalesReturnItem, User, InventoryMovement, StockTransfer, StockTransferItem
+from app.models.schema import Company, Product, Warehouse, WarehouseType, Inventory, Sale, SaleItem, CompanySettings, SalesReturn, SalesReturnItem, User, InventoryMovement, StockTransfer, StockTransferItem, Purchase, PurchaseItem
 from app.api.dependencies import get_current_company_id, get_current_user
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.services.invoice_number_service import InvoiceNumberService
@@ -235,6 +235,113 @@ class PosCheckoutRequest(BaseModel):
 
 # --- Endpoints ---
 
+def _get_latest_purchase_rates(
+    db: Session,
+    company_id: int,
+    product_ids: Optional[List[int]] = None,
+    skus: Optional[List[str]] = None,
+) -> dict:
+    """Return latest cashier-only ex-GST purchase rates per uppercase SKU for the active company.
+
+    Priority:
+      1. Latest non-cancelled PurchaseItem.unit_cost in `company_id` (preferring RECEIVED bills).
+      2. Latest non-cancelled inter-company StockTransferItem.unit_price received into `company_id`.
+    """
+    skus_upper = {
+        str(s).strip().upper()
+        for s in (skus or [])
+        if s and str(s).strip() and str(s).strip().upper() != "SERVICE CHARGE"
+    }
+    prod_ids = {int(pid) for pid in (product_ids or []) if pid}
+    if not skus_upper and not prod_ids:
+        return {}
+
+    rate_map = {}
+
+    # 1. Direct PurchaseItem cost within company_id
+    match_clauses = []
+    if prod_ids:
+        match_clauses.append(PurchaseItem.product_id.in_(list(prod_ids)))
+    if skus_upper:
+        match_clauses.append(func.upper(PurchaseItem.product_sku).in_(list(skus_upper)))
+
+    if match_clauses:
+        po_rows = (
+            db.query(
+                func.upper(func.coalesce(Product.sku, PurchaseItem.product_sku)).label("sku_upper"),
+                PurchaseItem.unit_cost,
+                PurchaseItem.gst_pct,
+            )
+            .join(Purchase, Purchase.id == PurchaseItem.purchase_id)
+            .outerjoin(Product, Product.id == PurchaseItem.product_id)
+            .filter(
+                Purchase.company_id == company_id,
+                func.upper(func.coalesce(Purchase.status, "")) != "CANCELLED",
+                PurchaseItem.unit_cost > 0,
+                or_(*match_clauses),
+            )
+            .order_by(
+                case((func.upper(func.coalesce(Purchase.status, "")) == "RECEIVED", 0), else_=1).asc(),
+                Purchase.date.desc().nullslast(),
+                Purchase.id.desc(),
+                PurchaseItem.id.desc(),
+            )
+            .all()
+        )
+        for sku_upper, unit_cost, gst_pct in po_rows:
+            if sku_upper and sku_upper not in rate_map:
+                rate_map[sku_upper] = {
+                    "purchase_rate": round(float(unit_cost), 2),
+                    "purchase_gst_pct": round(float(gst_pct or 0.0), 2),
+                    "purchase_rate_source": "PURCHASE",
+                }
+
+    # 2. Fallback to latest inter-company transfer unit_price (e.g., JSPL receiving from BKR)
+    missing_skus = [s for s in skus_upper if s not in rate_map]
+    if missing_skus:
+        st_rows = (
+            db.query(
+                func.upper(Product.sku).label("sku_upper"),
+                StockTransferItem.unit_price,
+                Product.default_gst_rate,
+            )
+            .join(StockTransfer, StockTransfer.id == StockTransferItem.transfer_id)
+            .join(Product, Product.id == StockTransferItem.product_id)
+            .outerjoin(Sale, Sale.id == StockTransfer.invoice_id)
+            .filter(
+                StockTransfer.to_company_id == company_id,
+                func.upper(func.coalesce(StockTransfer.status, "")) != "CANCELLED",
+                or_(Sale.id == None, func.upper(func.coalesce(Sale.status, "")) != "CANCELLED"),
+                StockTransferItem.unit_price > 0,
+                func.upper(Product.sku).in_(missing_skus),
+            )
+            .order_by(StockTransfer.id.desc(), StockTransferItem.id.desc())
+            .all()
+        )
+        for sku_upper, unit_price, gst_pct in st_rows:
+            if sku_upper and sku_upper not in rate_map:
+                rate_map[sku_upper] = {
+                    "purchase_rate": round(float(unit_price), 2),
+                    "purchase_gst_pct": round(float(gst_pct or 0.0), 2),
+                    "purchase_rate_source": "TRANSFER",
+                }
+
+    return rate_map
+
+
+@router.get("/products/purchase-rates")
+def get_pos_purchase_rates(
+    skus: str = "",
+    company_id: int = Depends(get_bkr_company_id),
+    db: Session = Depends(get_db),
+):
+    """Cashier-only lookup of latest purchase rates for active POS/Edit cart items (never included on bills)."""
+    sku_list = [s.strip() for s in (skus or "").split(",") if s and s.strip()]
+    if not sku_list:
+        return {"rates": {}}
+    return {"rates": _get_latest_purchase_rates(db, company_id, skus=sku_list)}
+
+
 @router.get("/products/search")
 def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id: int = Depends(get_bkr_company_id), db: Session = Depends(get_db)):
     if not q or len(q) < 2:
@@ -298,12 +405,20 @@ def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id:
             if fb.sku not in sku_fallback_map or (fb.hsn and fb.item_rate and fb.item_rate > 0):
                 sku_fallback_map[fb.sku] = fb
 
+    purchase_rates = _get_latest_purchase_rates(
+        db=db,
+        company_id=company_id,
+        product_ids=[r.id for r in results],
+        skus=[r.sku for r in results if r.sku],
+    )
+
     response_items = []
     for r in results:
         fb = sku_fallback_map.get(r.sku)
         hsn_val = r.hsn or (fb.hsn if fb else None) or "84248200"
         price_val = r.default_price if (r.default_price and r.default_price > 0) else ((fb.item_rate if fb and fb.item_rate else 0.0) if fb else r.default_price)
         gst_val = r.default_gst_rate if r.default_gst_rate is not None else ((fb.default_gst_rate if fb else 18.0) if fb else r.default_gst_rate)
+        cost_info = purchase_rates.get((r.sku or "").strip().upper(), {})
 
         response_items.append({
             "id": r.id,
@@ -315,6 +430,9 @@ def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id:
             "category": r.category or (fb.category if fb else None),
             "default_price": price_val,
             "default_gst_rate": gst_val,
+            "purchase_rate": cost_info.get("purchase_rate"),
+            "purchase_gst_pct": cost_info.get("purchase_gst_pct"),
+            "purchase_rate_source": cost_info.get("purchase_rate_source"),
             "available_stock": 999999 if (r.category in ["SERV", "SERVICE"] or r.sku == "SERVICE CHARGE") else r.available_stock
         })
     return response_items
