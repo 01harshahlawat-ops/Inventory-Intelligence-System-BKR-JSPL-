@@ -147,7 +147,7 @@ export default function SalesReturnsPage() {
 
   return (
     <div className={styles.container}>
-      <div className={styles.header}>
+      <div className={`${styles.header} ${styles.noPrint}`}>
         <div>
           <h2 style={{ margin: 0 }}>Sales Returns</h2>
           <span style={{ fontSize: '12px', color: '#64748b' }}>
@@ -181,7 +181,9 @@ export default function SalesReturnsPage() {
       </div>
 
       {/* Clear Sales Returns Tabs: Combined SR Series + Separate Views */}
-      <div style={{
+      <div
+        className={styles.noPrint}
+        style={{
         display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '16px',
         borderBottom: '2px solid #e2e8f0', paddingBottom: '10px'
       }}>
@@ -211,7 +213,7 @@ export default function SalesReturnsPage() {
 
       {returnsError && <div className={styles.errorText} style={{color: 'red', marginBottom: '16px'}}>Failed to load sales returns.</div>}
 
-      <div className={styles.tableWrapper}>
+      <div className={`${styles.tableWrapper} ${styles.noPrint}`}>
         <table className={styles.table}>
           <thead>
             <tr>
