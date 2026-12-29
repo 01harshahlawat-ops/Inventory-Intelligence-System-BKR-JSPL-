@@ -148,9 +148,18 @@ class PurchaseService:
 
     @staticmethod
     def update_purchase(db: Session, purchase_id: int, request: PurchaseDraftRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
+
+        edit_idem_key = f"EDIT_{request.idempotency_key.strip()}" if (request.idempotency_key and request.idempotency_key.strip()) else None
+        if edit_idem_key and purchase.idempotency_key == edit_idem_key:
+            return {
+                "id": purchase.id,
+                "status": purchase.status,
+                "total_amount": float(purchase.total_amount or 0.0),
+                "idempotent": True,
+            }
         
         target_company_id = purchase.company_id
         edit_timestamp = int(datetime.utcnow().timestamp())
@@ -360,6 +369,9 @@ class PurchaseService:
                     notes=f"Adjustment from bill edit for {purchase.invoice_number or purchase.id}"
                 )
                 db.add(vt)
+
+        if edit_idem_key:
+            purchase.idempotency_key = edit_idem_key
                 
         return {"id": purchase.id, "status": purchase.status, "total_amount": total_amount}
 
@@ -383,7 +395,7 @@ class PurchaseService:
 
     @staticmethod
     def receive_purchase(db: Session, purchase_id: int, request: PurchaseReceiveRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
             
@@ -468,7 +480,7 @@ class PurchaseService:
 
     @staticmethod
     def record_payment(db: Session, purchase_id: int, request: PurchasePaymentRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
         

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
 import useCompanyStore from '../../stores/useCompanyStore';
@@ -41,6 +41,7 @@ export default function EditPurchase() {
 
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [draftIdempotency] = useState(crypto.randomUUID());
+  const isSubmittingRef = useRef(false);
   const [allProducts, setAllProducts] = useState([]);
 
   useEffect(() => {
@@ -191,6 +192,7 @@ export default function EditPurchase() {
   };
 
   const handleUpdatePurchase = async () => {
+    if (isSubmittingRef.current) return;
     if (!vendorName.trim()) {
       alert("Please select or enter a Vendor Name.");
       return;
@@ -200,6 +202,7 @@ export default function EditPurchase() {
       return;
     }
 
+    isSubmittingRef.current = true;
     try {
       setLoading(true);
       const payload = {
@@ -230,6 +233,7 @@ export default function EditPurchase() {
       alert('Purchase bill updated successfully!');
       navigate('/purchases/list');
     } catch (e) {
+      isSubmittingRef.current = false;
       handleError(e);
     } finally {
       setLoading(false);
@@ -237,18 +241,21 @@ export default function EditPurchase() {
   };
 
   const handleReceiveStock = async () => {
+    if (isSubmittingRef.current) return;
+    if (!confirm(`Are you sure you want to receive stock for this purchase (${invoiceNumber || id})? This will update warehouse inventory.`)) {
+      return;
+    }
+    isSubmittingRef.current = true;
     try {
-      if (!confirm(`Are you sure you want to receive stock for this purchase (${invoiceNumber || id})? This will update warehouse inventory.`)) {
-        return;
-      }
       setLoading(true);
       const recvRes = await PurchaseService.receivePurchase(id, {
-        idempotency_key: `recv-${crypto.randomUUID()}`,
+        idempotency_key: `recv-${draftIdempotency}`,
         warehouse_id: warehouseId ? parseInt(warehouseId) : null
       });
       alert(`Stock received successfully! Added ${recvRes.movements} inventory movements.`);
       navigate('/purchases/list');
     } catch (e) {
+      isSubmittingRef.current = false;
       handleError(e);
     } finally {
       setLoading(false);
