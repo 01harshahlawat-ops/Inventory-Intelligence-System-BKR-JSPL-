@@ -21,6 +21,7 @@ import styles from './DownloadCentre.module.css';
 
 const REPORTS = [
   { id: 'ACCOUNTANT_SALES', label: 'Accountant Sales (Series-Wise)' },
+  { id: 'ACCOUNTANT_SALES_CHALLANS', label: 'Sales Challan Register' },
   { id: 'ACCOUNTANT_PURCHASES', label: 'Accountant Purchase Register' },
   { id: 'ACCOUNTANT_INVENTORY', label: 'Closing Stock Register (21-Col)' },
   { id: 'ACCOUNTANT_AMAZON_RETURNS', label: 'Accountant Amazon Returns' },
@@ -74,6 +75,13 @@ const REPORT_CATEGORIES = [
     icon: FiRotateCcw,
     title: 'Offline POS & Website Returns (Accountant 35-Column Format)',
     desc: 'Retail counter and Halte.in website sales returns (SR series), credit notes, and tax reversals formatted for your accountant (excludes Amazon GGSR returns).'
+  },
+  { 
+    id: 'sales_challans', 
+    label: 'Sales Challan Register', 
+    icon: FiFileText,
+    title: 'Sales Challan Register (SCH / CH Series · 45-Column Accountant Format)',
+    desc: 'Complete Sales Challan register with customer details, GST split, bill-wise totals, converted invoice references, and grand totals.'
   }
 ];
 
