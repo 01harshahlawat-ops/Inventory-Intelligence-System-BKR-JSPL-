@@ -246,14 +246,19 @@ const POSPage = ({ serviceMode = false }) => {
   });
   const autoBillNumber = nextInvData?.formatted_next_number || '';
 
-  const [selectedWarehouseId, setSelectedWarehouseId] = useState(savedState.selectedWarehouseId || '');
+  const prevStorageKeyRef = useRef(POS_STORAGE_KEY);
+  const [userPickedWarehouse, setUserPickedWarehouse] = useState(Boolean(savedState.userPickedWarehouse));
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState(
+    savedState.userPickedWarehouse ? (savedState.selectedWarehouseId || '') : ''
+  );
 
   const sortedWarehouses = useMemo(() => {
     const list = [...activeWarehouses];
     const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
     const is24_9 = (w) => {
       const code = (w.code || '').toUpperCase();
-      return code === 'CHD-24/9' || code.includes('24/9');
+      const name = (w.name || '').toUpperCase();
+      return code === 'CHD-24/9' || code.includes('24/9') || name.includes('24/9');
     };
     return list.sort((a, b) => {
       const aIs24_9 = isJspl && is24_9(a);
@@ -297,7 +302,8 @@ const POSPage = ({ serviceMode = false }) => {
     const def = jspl
       ? (whList.find(w => {
            const c = (w.code || '').toUpperCase();
-           return c === 'CHD-24/9' || c.includes('24/9');
+           const n = (w.name || '').toUpperCase();
+           return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
          }) ||
          whList.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
          whList.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
@@ -318,11 +324,11 @@ const POSPage = ({ serviceMode = false }) => {
     if (activeWarehouses.length > 0) {
       const defId = getDefaultWarehouseId(activeWarehouses, companyCode);
       const currentWh = activeWarehouses.find(w => String(w.id) === String(selectedWarehouseId));
-      if (!currentWh || (isJspl && currentWh.warehouse_type !== 'CENTRAL' && defId)) {
+      if (!currentWh || (!userPickedWarehouse && defId && String(selectedWarehouseId) !== String(defId)) || (isJspl && !userPickedWarehouse && currentWh.warehouse_type !== 'CENTRAL' && defId)) {
         setSelectedWarehouseId(defId);
       }
     }
-  }, [activeWarehouses, companyCode]);
+  }, [activeWarehouses, companyCode, userPickedWarehouse, isJspl]);
 
   const { data: companySettings } = useQuery({
     queryKey: ['companySettings'],
@@ -691,6 +697,7 @@ const POSPage = ({ serviceMode = false }) => {
       setPaymentReference('');
       setPaymentRemarks('');
       setSearchTerm('');
+      setUserPickedWarehouse(false);
       setSelectedWarehouseId(getDefaultWarehouseId(activeWarehouses, companyCode));
       localStorage.removeItem(POS_STORAGE_KEY);
       
@@ -992,13 +999,25 @@ const POSPage = ({ serviceMode = false }) => {
   };
 
 
+  // Reset / restore company-scoped warehouse selection when switching companies
+  useEffect(() => {
+    if (prevStorageKeyRef.current !== POS_STORAGE_KEY) {
+      prevStorageKeyRef.current = POS_STORAGE_KEY;
+      const nextSaved = getSavedState() || {};
+      const explicitPick = Boolean(nextSaved.userPickedWarehouse);
+      setUserPickedWarehouse(explicitPick);
+      setSelectedWarehouseId(explicitPick ? (nextSaved.selectedWarehouseId || '') : '');
+    }
+  }, [POS_STORAGE_KEY]);
+
   // Auto-save state to localStorage
   useEffect(() => {
+    if (prevStorageKeyRef.current !== POS_STORAGE_KEY) return;
     const stateToSave = {
-      cart, customerInfo, invoiceInfo, paymentMethod, paymentReference, paymentRemarks, invoicePrefix, invoiceType, selectedWarehouseId
+      cart, customerInfo, invoiceInfo, paymentMethod, paymentReference, paymentRemarks, invoicePrefix, invoiceType, selectedWarehouseId, userPickedWarehouse
     };
     localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(stateToSave));
-  }, [cart, customerInfo, invoiceInfo, paymentMethod, paymentReference, paymentRemarks, invoicePrefix, invoiceType, selectedWarehouseId]);
+  }, [POS_STORAGE_KEY, cart, customerInfo, invoiceInfo, paymentMethod, paymentReference, paymentRemarks, invoicePrefix, invoiceType, selectedWarehouseId, userPickedWarehouse]);
 
   
   const { data: customers = [] } = useQuery({
@@ -1046,6 +1065,7 @@ const POSPage = ({ serviceMode = false }) => {
       setPaymentMethod('Cash');
       setPaymentReference('');
       setPaymentRemarks('');
+      setUserPickedWarehouse(false);
       setSelectedWarehouseId(getDefaultWarehouseId(activeWarehouses, companyCode));
       localStorage.removeItem(POS_STORAGE_KEY);
     }
@@ -1155,7 +1175,10 @@ const POSPage = ({ serviceMode = false }) => {
                   <label>Dispatch Warehouse</label>
                   <select 
                     value={selectedWarehouseId} 
-                    onChange={e => setSelectedWarehouseId(e.target.value)}
+                    onChange={e => {
+                      setSelectedWarehouseId(e.target.value);
+                      setUserPickedWarehouse(true);
+                    }}
                     className={styles.inputField}
                   >
                     {(sortedWarehouses.length > 0 ? sortedWarehouses : activeWarehouses).map(w => (
