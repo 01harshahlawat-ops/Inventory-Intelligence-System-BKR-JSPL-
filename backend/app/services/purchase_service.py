@@ -148,31 +148,69 @@ class PurchaseService:
 
     @staticmethod
     def update_purchase(db: Session, purchase_id: int, request: PurchaseDraftRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
+
+        edit_idem_key = f"EDIT_{request.idempotency_key.strip()}" if (request.idempotency_key and request.idempotency_key.strip()) else None
+        if edit_idem_key and purchase.idempotency_key == edit_idem_key:
+            return {
+                "id": purchase.id,
+                "status": purchase.status,
+                "total_amount": float(purchase.total_amount or 0.0),
+                "idempotent": True,
+            }
         
         target_company_id = purchase.company_id
         edit_timestamp = int(datetime.utcnow().timestamp())
         
         if purchase.status == "RECEIVED":
-            # Reverse inventory for old items
+            # Reverse inventory for old items from the exact warehouse holding the latest purchase stock
             old_items = db.query(PurchaseItem).filter_by(purchase_id=purchase_id).all()
-            mov = db.query(InventoryMovement).filter_by(source="PURCHASE", reference_id=purchase.invoice_number or f"PUR-{purchase.id}").first()
-            wh_id = mov.warehouse_id if mov else (purchase.warehouse_id or PurchaseService.get_default_warehouse(db, target_company_id))
-            if not wh_id:
-                wh_id = PurchaseService.get_default_warehouse(db, target_company_id)
-            
+            ref_key = purchase.invoice_number or f"PUR-{purchase.id}"
+            fallback_wh = purchase.warehouse_id or PurchaseService.get_default_warehouse(db, target_company_id)
+
             for item in old_items:
+                latest_add = (
+                    db.query(InventoryMovement)
+                    .filter(
+                        InventoryMovement.company_id == target_company_id,
+                        InventoryMovement.product_id == item.product_id,
+                        InventoryMovement.source.in_(["PURCHASE", "AUTO_MERGE_TRANSFER"]),
+                        InventoryMovement.reference_id.in_([ref_key, f"AUTO_MERGE_{ref_key}"]),
+                        InventoryMovement.qty_changed > 0,
+                    )
+                    .order_by(InventoryMovement.id.desc())
+                    .first()
+                )
+                rev_wh_id = latest_add.warehouse_id if latest_add else fallback_wh
+                # If the latest add hit BKR AUTO_GODOWN (WH 2) and was auto-merged to WH 39, reverse from WH 39
+                if rev_wh_id == 2 and target_company_id == 2:
+                    merged_row = (
+                        db.query(InventoryMovement)
+                        .filter(
+                            InventoryMovement.company_id == target_company_id,
+                            InventoryMovement.product_id == item.product_id,
+                            InventoryMovement.source == "AUTO_MERGE_TRANSFER",
+                            InventoryMovement.reference_id == f"AUTO_MERGE_{ref_key}",
+                            InventoryMovement.warehouse_id == 39,
+                            InventoryMovement.qty_changed > 0,
+                        )
+                        .order_by(InventoryMovement.id.desc())
+                        .first()
+                    )
+                    if merged_row:
+                        rev_wh_id = 39
+
                 InventoryEventEngine.process_event(
                     db=db,
                     company_id=target_company_id,
                     product_sku=item.product_sku,
-                    warehouse_id=wh_id,
+                    warehouse_id=rev_wh_id,
                     quantity=int(round(item.qty)),
                     event_type="REMOVE", # Reversing the previous ADD
                     source="PURCHASE_EDIT_REVERSE",
-                    reference_id=purchase.invoice_number or f"PUR-{purchase.id}",
+                    reference_id=ref_key,
                     user_id=operator_id,
                     metadata_payload={"operation_id": f"REV_{purchase.id}_{item.id}_{edit_timestamp}"},
                     allow_negative_stock=True
@@ -286,10 +324,23 @@ class PurchaseService:
         
         # Re-apply inventory if status is RECEIVED
         if purchase.status == "RECEIVED":
-            mov = db.query(InventoryMovement).filter_by(source="PURCHASE", reference_id=purchase.invoice_number or f"PUR-{purchase.id}").first()
+            ref_key = purchase.invoice_number or f"PUR-{purchase.id}"
+            mov = (
+                db.query(InventoryMovement)
+                .filter(
+                    InventoryMovement.company_id == target_company_id,
+                    InventoryMovement.source == "PURCHASE",
+                    InventoryMovement.reference_id == ref_key,
+                    InventoryMovement.qty_changed > 0,
+                )
+                .order_by(InventoryMovement.id.desc())
+                .first()
+            )
             wh_id = request.warehouse_id or purchase.warehouse_id or (mov.warehouse_id if mov else PurchaseService.get_default_warehouse(db, target_company_id))
             if not wh_id:
                 wh_id = PurchaseService.get_default_warehouse(db, target_company_id)
+            if wh_id == 2 and target_company_id == 2:
+                wh_id = PurchaseService.get_default_warehouse(db, target_company_id) or wh_id
             purchase.warehouse_id = wh_id
             
             for p_item in new_items:
@@ -318,23 +369,33 @@ class PurchaseService:
                     notes=f"Adjustment from bill edit for {purchase.invoice_number or purchase.id}"
                 )
                 db.add(vt)
+
+        if edit_idem_key:
+            purchase.idempotency_key = edit_idem_key
                 
         return {"id": purchase.id, "status": purchase.status, "total_amount": total_amount}
 
     @staticmethod
     def get_default_warehouse(db: Session, company_id: int) -> Optional[int]:
-        wh = db.query(Warehouse).filter_by(company_id=company_id, status="ACTIVE").filter(
-            Warehouse.name.ilike('%central%') | Warehouse.name.ilike('%bkr%')
-        ).first()
-        if wh:
-            return wh.id
-        # Fallback to any active warehouse
-        wh = db.query(Warehouse).filter_by(company_id=company_id, status="ACTIVE").first()
-        return wh.id if wh else None
+        active = db.query(Warehouse).filter_by(company_id=company_id, status="ACTIVE").order_by(Warehouse.id.asc()).all()
+        for w in active:
+            if (w.code or "").strip().upper() in ("BKR_CENTRAL", "VSHB"):
+                return w.id
+        for w in active:
+            code_u = (w.code or "").strip().upper()
+            wt_u = str(getattr(w.warehouse_type, "value", w.warehouse_type) or "").upper()
+            if code_u != "AUTO_GODOWN" and wt_u == "CENTRAL":
+                return w.id
+        for w in active:
+            code_u = (w.code or "").strip().upper()
+            name_l = (w.name or "").strip().lower()
+            if code_u != "AUTO_GODOWN" and ("central" in name_l or "bkr" in name_l):
+                return w.id
+        return active[0].id if active else None
 
     @staticmethod
     def receive_purchase(db: Session, purchase_id: int, request: PurchaseReceiveRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
             
@@ -419,7 +480,7 @@ class PurchaseService:
 
     @staticmethod
     def record_payment(db: Session, purchase_id: int, request: PurchasePaymentRequest, operator_id: int) -> dict:
-        purchase = db.query(Purchase).filter_by(id=purchase_id).first()
+        purchase = db.query(Purchase).filter_by(id=purchase_id).with_for_update().first()
         if not purchase:
             raise ValueError("Purchase not found")
         

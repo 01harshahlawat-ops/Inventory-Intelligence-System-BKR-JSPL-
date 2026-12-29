@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../../stores/authStore';
 import useCompanyStore from '../../stores/useCompanyStore';
 import api from '../../services/api';
@@ -31,6 +31,7 @@ export default function CreatePurchase() {
 
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [draftIdempotency] = useState(crypto.randomUUID());
+  const isSubmittingRef = useRef(false);
   const [allProducts, setAllProducts] = useState([]);
   
   useEffect(() => {
@@ -124,6 +125,7 @@ export default function CreatePurchase() {
   };
 
   const handleSaveDraft = async () => {
+    if (isSubmittingRef.current) return;
     if (!vendorName.trim()) {
       alert("Please select or enter a Vendor Name.");
       return;
@@ -136,6 +138,7 @@ export default function CreatePurchase() {
       alert("Please enter at least one line item with SKU and quantity.");
       return;
     }
+    isSubmittingRef.current = true;
     try {
       setLoading(true);
       const payload = {
@@ -167,10 +170,12 @@ export default function CreatePurchase() {
       handleError(e);
     } finally {
       setLoading(false);
+      isSubmittingRef.current = false;
     }
   };
 
   const handleReceiveAndPay = async () => {
+    if (isSubmittingRef.current) return;
     if (!vendorName.trim()) {
       alert("Please select or enter a Vendor Name.");
       return;
@@ -184,6 +189,7 @@ export default function CreatePurchase() {
       return;
     }
 
+    isSubmittingRef.current = true;
     try {
       setLoading(true);
       
@@ -240,6 +246,7 @@ export default function CreatePurchase() {
       alert(msg);
       window.location.href = '/purchases'; // Redirect to list safely
     } catch (e) {
+      isSubmittingRef.current = false;
       handleError(e);
     } finally {
       setLoading(false);
