@@ -376,18 +376,24 @@ const AmazonOrders = () => {
             render: (val, ord) => {
                 const net = ord.network || 'AFN';
                 const stLower = String(ord.status || '').toLowerCase();
-                const isPendingAfn = net === 'AFN' && (stLower === 'pending' || stLower === 'unshipped') && (!val || val === 'VSHB');
+                const hasVshbInv = String(ord.invoice_number || '').toUpperCase().startsWith('VSHB-');
+                const isPendingAfn = net === 'AFN' && (stLower === 'pending' || stLower === 'unshipped') && !hasVshbInv && (!val || val === 'VSHB');
+                if (isPendingAfn) {
+                    return (
+                        <div>
+                            <div>
+                                <strong>{net}</strong> · <span style={{ color: '#b45309', fontWeight: 600 }}>FC Pending</span>
+                            </div>
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                Seller Flex or National FBA FC (updated on ship)
+                            </div>
+                        </div>
+                    );
+                }
+                const fcLabel = val === 'VSHB' ? 'VSHB (Seller Flex)' : (val === 'IN' ? 'IN (Easy Ship)' : val);
                 return (
                     <div>
-                        <div>
-                            <strong>{net}</strong>
-                            {val ? ` · ${val === 'VSHB' ? 'VSHB (Seller Flex)' : val}` : ''}
-                        </div>
-                        {isPendingAfn && (
-                            <div style={{ fontSize: '11px', color: '#92400e' }}>
-                                Seller Flex / FC routed on ship
-                            </div>
-                        )}
+                        <strong>{net}</strong>{fcLabel ? ` · ${fcLabel}` : ''}
                     </div>
                 );
             },
@@ -490,7 +496,7 @@ const AmazonOrders = () => {
                 <FiInfo style={{ fontSize: '1.15rem', flexShrink: 0, marginTop: '2px', color: '#2563eb' }} />
                 <div>
                     <strong>Order Source Note (For Cashiers):</strong> This page shows <strong>all Amazon.in orders — Seller Flex (VSHB) + National Amazon FCs (BOM5, BLR8, PNQ3, MAA4, etc.) + Easy Ship (MFN) combined</strong> — not Seller Flex alone.
-                    While an <strong>AFN</strong> order is still <strong>Pending</strong>, Amazon does not specify whether it is Seller Flex or a National FC until it ships, so pending AFN orders show <em>VSHB (Seller Flex) · routed on ship</em> temporarily.
+                    While an <strong>AFN</strong> order is still <strong>Pending</strong>, Amazon does not disclose whether Seller Flex or a National FBA FC will fulfill it until shipment, so it shows <em>AFN · FC Pending</em> rather than locking to Seller Flex.
                 </div>
             </div>
 
