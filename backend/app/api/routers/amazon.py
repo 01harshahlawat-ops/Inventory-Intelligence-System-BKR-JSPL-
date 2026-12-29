@@ -1,21 +1,24 @@
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, UploadFile, File
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from typing import Optional, List
 from datetime import datetime, time
-from sqlalchemy import func, or_
 import json
 import logging
+import time as pytime
+import uuid
 
 from app.models.db import get_db
 from app.api.dependencies import get_current_company_id, get_current_user
 from app.models.schema import (
-    AmazonLiveAllocation, AmazonSyncLog, AmazonDLQ, User, 
-    Warehouse, WarehouseExternalMapping, AmazonNetworkType, Inventory, Product
+    AmazonLiveAllocation, AmazonOrderEventLog, AmazonSyncLog, AmazonDLQ, User,
+    Warehouse, WarehouseExternalMapping, AmazonNetworkType, AllocationStatus, Inventory, Product
 )
 from app.services.amazon_service import AmazonService
 from app.services.amazon_client import get_amazon_client, get_amazon_connection_status
 from app.services.amazon_reconciliation_service import AmazonReconciliationService
+from app.services.audit_log_service import AuditLogService
 
 logger = logging.getLogger(__name__)
 
@@ -527,7 +530,7 @@ def get_amazon_orders(
 
     whs = db.query(Warehouse).filter(Warehouse.company_id == company_id).order_by(Warehouse.code.asc()).all()
     wh_map = {w.id: w for w in whs}
-    prod_rows = db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all()
+    prod_rows = db.query(Product.sku, Product.name, Product.hsn, Product.default_gst_rate).filter(Product.company_id == company_id).order_by(Product.sku.asc()).all()
     prod_map = {p.sku.strip().upper(): p.name for p in prod_rows if p.sku}
 
     latest_sync = (
@@ -573,6 +576,7 @@ def get_amazon_orders(
             "net_amount": float(a.net_amount) if a.net_amount is not None else None,
             "party_name": a.party_name,
             "state_name": a.state_name,
+            "hsn_code": a.hsn_code,
             "customer_gstin": a.customer_gstin,
         })
 
@@ -582,4 +586,345 @@ def get_amazon_orders(
         "latest_order_date": max_order_dt.isoformat() if max_order_dt else None,
         "last_spapi_sync": latest_sync.sync_start_time.isoformat() if latest_sync and latest_sync.sync_start_time else None,
         "warehouses": [{"id": w.id, "code": w.code, "name": w.name} for w in whs],
+        "products": [
+            {
+                "sku": p.sku,
+                "name": p.name,
+                "hsn": p.hsn or "",
+                "gst_rate": float(p.default_gst_rate if p.default_gst_rate is not None else 18.0),
+            }
+            for p in prod_rows if p.sku
+        ],
     }
+
+
+class AmazonOrderPayload(BaseModel):
+    order_id: str
+    sku: str
+    warehouse_id: Optional[int] = None
+    network: str = "AFN"
+    status: str = "Shipped"
+    qty: int = 1
+    invoice_number: Optional[str] = None
+    order_date: Optional[str] = None
+    invoice_date: Optional[str] = None
+    shipment_date: Optional[str] = None
+    gross_amount: Optional[float] = None
+    tax_amount: Optional[float] = None
+    net_amount: Optional[float] = None
+    party_name: Optional[str] = None
+    state_name: Optional[str] = None
+    hsn_code: Optional[str] = None
+    customer_gstin: Optional[str] = None
+    closed: Optional[bool] = None
+
+
+def _parse_iso_dt_nullable(raw: Optional[str]) -> Optional[datetime]:
+    if not raw or not str(raw).strip():
+        return None
+    s = str(raw).strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.replace(tzinfo=None)
+        return dt
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(s, fmt)
+            except ValueError:
+                continue
+        raise HTTPException(status_code=400, detail=f"Invalid datetime format: {raw}")
+
+
+def _resolve_status_enum(raw_status: Optional[str]) -> AllocationStatus:
+    s = (raw_status or "Shipped").strip().lower()
+    mapping = {
+        "shipped": AllocationStatus.SHIPPED,
+        "pending": AllocationStatus.PENDING,
+        "unshipped": AllocationStatus.UNSHIPPED,
+        "cancelled": AllocationStatus.CANCELLED,
+        "canceled": AllocationStatus.CANCELLED,
+        "returned": AllocationStatus.RETURNED,
+        "refunded": AllocationStatus.REFUNDED,
+    }
+    if s not in mapping:
+        raise HTTPException(status_code=400, detail=f"Unsupported order status: {raw_status}")
+    return mapping[s]
+
+
+def _serialize_amazon_order(a: AmazonLiveAllocation, wh_map: dict, prod_map: dict) -> dict:
+    wh = wh_map.get(a.warehouse_id)
+    eff = a.order_date or a.shipment_date or a.invoice_date or a.created_at
+    st_val = a.status.value if hasattr(a.status, "value") else str(a.status or "")
+    net_val = (
+        a.amazon_network_at_allocation.value
+        if hasattr(a.amazon_network_at_allocation, "value")
+        else str(a.amazon_network_at_allocation or "")
+    )
+    return {
+        "id": a.id,
+        "order_id": a.order_id,
+        "amazon_line_item_id": a.amazon_line_item_id,
+        "sku": a.sku,
+        "product_name": prod_map.get((a.sku or "").strip().upper()) or a.sku,
+        "warehouse_id": a.warehouse_id,
+        "warehouse_code": wh.code if wh else None,
+        "warehouse_name": wh.name if wh else None,
+        "network": net_val or "AFN",
+        "qty": int(a.allocated_qty if a.allocated_qty is not None else (a.reconciled_qty or 0)),
+        "status": st_val,
+        "closed": bool(a.closed),
+        "invoice_number": a.invoice_number,
+        "order_date": a.order_date.isoformat() if a.order_date else None,
+        "shipment_date": a.shipment_date.isoformat() if a.shipment_date else None,
+        "invoice_date": a.invoice_date.isoformat() if a.invoice_date else None,
+        "effective_date": eff.isoformat() if eff else None,
+        "gross_amount": float(a.gross_amount) if a.gross_amount is not None else None,
+        "tax_amount": float(a.tax_amount) if a.tax_amount is not None else None,
+        "net_amount": float(a.net_amount) if a.net_amount is not None else None,
+        "party_name": a.party_name,
+        "state_name": a.state_name,
+        "hsn_code": a.hsn_code,
+        "customer_gstin": a.customer_gstin,
+    }
+
+
+def _compute_amounts_with_gst(
+    status_enum: AllocationStatus,
+    gross_in: Optional[float],
+    tax_in: Optional[float],
+    net_in: Optional[float],
+    gst_rate: float,
+):
+    if status_enum == AllocationStatus.CANCELLED:
+        return 0.0, 0.0, 0.0
+    sign = -1.0 if status_enum in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED) else 1.0
+    gross_v = float(gross_in) if gross_in is not None else None
+    tax_v = float(tax_in) if tax_in is not None else None
+    net_v = float(net_in) if net_in is not None else None
+
+    if net_v is not None and gross_v is None:
+        gross_v = round(abs(net_v) / (1.0 + (gst_rate / 100.0)), 2) if gst_rate > 0 else round(abs(net_v), 2)
+        tax_v = round(abs(net_v) - gross_v, 2)
+    elif gross_v is not None and net_v is None:
+        tax_v = round(abs(gross_v) * (gst_rate / 100.0), 2) if tax_v is None else round(abs(tax_v), 2)
+        net_v = round(abs(gross_v) + tax_v, 2)
+    elif gross_v is not None and net_v is not None and tax_v is None:
+        tax_v = round(abs(net_v) - abs(gross_v), 2)
+
+    if gross_v is None and tax_v is None and net_v is None:
+        return None, None, None
+
+    g_abs = round(abs(gross_v or 0.0), 2)
+    t_abs = round(abs(tax_v or 0.0), 2)
+    n_abs = round(abs(net_v if net_v is not None else (g_abs + t_abs)), 2)
+    return sign * g_abs, sign * t_abs, sign * n_abs
+
+
+@router.post("/orders")
+def create_amazon_order(
+    payload: AmazonOrderPayload,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Manually add an Amazon order/invoice row reflected immediately in Orders & all Reports."""
+    order_id = (payload.order_id or "").strip()
+    sku = " ".join((payload.sku or "").strip().upper().split())
+    if not order_id or not sku:
+        raise HTTPException(status_code=400, detail="Order ID and SKU are required.")
+
+    status_enum = _resolve_status_enum(payload.status)
+    network_enum = AmazonNetworkType.MFN if (payload.network or "").strip().upper() == "MFN" else AmazonNetworkType.AFN
+
+    prod = db.query(Product).filter(Product.company_id == company_id, func.upper(Product.sku) == sku).first()
+    canonical_sku = prod.sku if prod else sku
+    gst_rate = float(prod.default_gst_rate) if (prod and prod.default_gst_rate is not None) else 18.0
+
+    wh_id = payload.warehouse_id
+    if not wh_id:
+        default_wh = (
+            db.query(Warehouse)
+            .filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE")
+            .order_by(Warehouse.id.asc())
+            .first()
+        )
+        wh_id = default_wh.id if default_wh else None
+
+    o_dt = _parse_iso_dt_nullable(payload.order_date) or datetime.utcnow().replace(microsecond=0)
+    s_dt = _parse_iso_dt_nullable(payload.shipment_date)
+    i_dt = _parse_iso_dt_nullable(payload.invoice_date) or s_dt or o_dt
+    inv_no = (payload.invoice_number or "").strip() or None
+    if status_enum in (AllocationStatus.SHIPPED, AllocationStatus.RETURNED) and not s_dt:
+        s_dt = i_dt
+
+    g_amt, t_amt, n_amt = _compute_amounts_with_gst(
+        status_enum, payload.gross_amount, payload.tax_amount, payload.net_amount, gst_rate
+    )
+    qty_val = max(0, int(payload.qty or 0))
+    is_closed = bool(payload.closed) if payload.closed is not None else bool(inv_no or status_enum == AllocationStatus.CANCELLED)
+
+    line_item_id = f"MANUAL_{int(pytime.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+    if status_enum in (AllocationStatus.RETURNED, AllocationStatus.REFUNDED):
+        line_item_id = f"{line_item_id}_REF"
+
+    alloc = AmazonLiveAllocation(
+        company_id=company_id,
+        order_id=order_id,
+        amazon_line_item_id=line_item_id,
+        sku=canonical_sku,
+        warehouse_id=wh_id,
+        amazon_network_at_allocation=network_enum,
+        allocated_qty=qty_val,
+        reconciled_qty=qty_val if is_closed else 0,
+        status=status_enum,
+        closed=is_closed,
+        order_date=o_dt,
+        invoice_number=inv_no,
+        invoice_date=i_dt,
+        shipment_date=s_dt,
+        gross_amount=g_amt,
+        tax_amount=t_amt,
+        net_amount=n_amt,
+        party_name=(payload.party_name or "").strip() or None,
+        state_name=(payload.state_name or "").strip() or None,
+        hsn_code=(payload.hsn_code or "").strip() or (prod.hsn if prod else None),
+        customer_gstin=(payload.customer_gstin or "").strip() or None,
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+    db.add(alloc)
+    db.flush()
+    AuditLogService.log(
+        db,
+        company_id=company_id,
+        entity_type="AmazonOrder",
+        entity_id=alloc.id,
+        event_type="AMAZON_ORDER_MANUAL_CREATE",
+        message=f"Added Amazon order {order_id} ({canonical_sku}, {status_enum.value}, Inv: {inv_no or 'Pending'})",
+        metadata={"order_id": order_id, "sku": canonical_sku, "user_id": getattr(current_user, "id", None)},
+    )
+    db.commit()
+    db.refresh(alloc)
+
+    wh_map = {w.id: w for w in db.query(Warehouse).filter(Warehouse.company_id == company_id).all()}
+    prod_map = {p.sku.strip().upper(): p.name for p in db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all() if p.sku}
+    return {"success": True, "order": _serialize_amazon_order(alloc, wh_map, prod_map)}
+
+
+@router.put("/orders/{alloc_id}")
+def update_amazon_order(
+    alloc_id: int,
+    payload: AmazonOrderPayload,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Edit any report/order field on an Amazon order row and lock it from sync overwrites."""
+    alloc = db.query(AmazonLiveAllocation).filter(
+        AmazonLiveAllocation.id == alloc_id,
+        AmazonLiveAllocation.company_id == company_id,
+    ).first()
+    if not alloc:
+        raise HTTPException(status_code=404, detail="Amazon order not found")
+
+    order_id = (payload.order_id or "").strip()
+    sku = " ".join((payload.sku or "").strip().upper().split())
+    if not order_id or not sku:
+        raise HTTPException(status_code=400, detail="Order ID and SKU are required.")
+
+    status_enum = _resolve_status_enum(payload.status)
+    network_enum = AmazonNetworkType.MFN if (payload.network or "").strip().upper() == "MFN" else AmazonNetworkType.AFN
+    prod = db.query(Product).filter(Product.company_id == company_id, func.upper(Product.sku) == sku).first()
+    canonical_sku = prod.sku if prod else sku
+    gst_rate = float(prod.default_gst_rate) if (prod and prod.default_gst_rate is not None) else 18.0
+
+    o_dt = _parse_iso_dt_nullable(payload.order_date) or alloc.order_date
+    i_dt = _parse_iso_dt_nullable(payload.invoice_date)
+    s_dt = _parse_iso_dt_nullable(payload.shipment_date)
+    inv_no = (payload.invoice_number or "").strip() or None
+    if status_enum in (AllocationStatus.SHIPPED, AllocationStatus.RETURNED) and not s_dt:
+        s_dt = i_dt or o_dt
+
+    g_amt, t_amt, n_amt = _compute_amounts_with_gst(
+        status_enum, payload.gross_amount, payload.tax_amount, payload.net_amount, gst_rate
+    )
+    qty_val = max(0, int(payload.qty or 0))
+    prev_status = alloc.status.value if hasattr(alloc.status, "value") else str(alloc.status or "")
+
+    alloc.order_id = order_id
+    alloc.sku = canonical_sku
+    if payload.warehouse_id:
+        alloc.warehouse_id = payload.warehouse_id
+    alloc.amazon_network_at_allocation = network_enum
+    alloc.allocated_qty = qty_val
+    alloc.status = status_enum
+    alloc.invoice_number = inv_no
+    alloc.order_date = o_dt
+    alloc.invoice_date = i_dt
+    alloc.shipment_date = s_dt
+    alloc.gross_amount = g_amt
+    alloc.tax_amount = t_amt
+    alloc.net_amount = n_amt
+    alloc.party_name = (payload.party_name or "").strip() or None
+    alloc.state_name = (payload.state_name or "").strip() or None
+    alloc.hsn_code = (payload.hsn_code or "").strip() or alloc.hsn_code or (prod.hsn if prod else None)
+    alloc.customer_gstin = (payload.customer_gstin or "").strip() or None
+    alloc.closed = bool(payload.closed) if payload.closed is not None else True
+    alloc.updated_at = datetime.utcnow()
+
+    if prev_status != status_enum.value:
+        db.add(AmazonOrderEventLog(
+            allocation_id=alloc.id,
+            previous_status=prev_status,
+            new_status=status_enum.value,
+            timestamp=datetime.utcnow(),
+        ))
+
+    AuditLogService.log(
+        db,
+        company_id=company_id,
+        entity_type="AmazonOrder",
+        entity_id=alloc.id,
+        event_type="AMAZON_ORDER_MANUAL_EDIT",
+        message=f"Edited Amazon order {order_id} ({canonical_sku}, {status_enum.value}, Inv: {inv_no or 'None'}, Net: {n_amt})",
+        metadata={"order_id": order_id, "sku": canonical_sku, "user_id": getattr(current_user, "id", None)},
+    )
+    db.commit()
+    db.refresh(alloc)
+
+    wh_map = {w.id: w for w in db.query(Warehouse).filter(Warehouse.company_id == company_id).all()}
+    prod_map = {p.sku.strip().upper(): p.name for p in db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all() if p.sku}
+    return {"success": True, "order": _serialize_amazon_order(alloc, wh_map, prod_map)}
+
+
+@router.delete("/orders/{alloc_id}")
+def delete_amazon_order(
+    alloc_id: int,
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete an Amazon order row so it is removed from Amazon Orders and all Reports."""
+    alloc = db.query(AmazonLiveAllocation).filter(
+        AmazonLiveAllocation.id == alloc_id,
+        AmazonLiveAllocation.company_id == company_id,
+    ).first()
+    if not alloc:
+        raise HTTPException(status_code=404, detail="Amazon order not found")
+
+    oid, sku, inv = alloc.order_id, alloc.sku, alloc.invoice_number
+    db.query(AmazonOrderEventLog).filter(AmazonOrderEventLog.allocation_id == alloc.id).delete()
+    db.delete(alloc)
+    AuditLogService.log(
+        db,
+        company_id=company_id,
+        entity_type="AmazonOrder",
+        entity_id=alloc_id,
+        event_type="AMAZON_ORDER_MANUAL_DELETE",
+        message=f"Deleted Amazon order {oid} ({sku}, Inv: {inv or 'None'})",
+        metadata={"order_id": oid, "sku": sku, "invoice_number": inv, "user_id": getattr(current_user, "id", None)},
+    )
+    db.commit()
+    return {"success": True, "deleted_id": alloc_id, "order_id": oid}

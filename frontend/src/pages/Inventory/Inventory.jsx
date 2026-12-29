@@ -67,7 +67,7 @@ const Inventory = () => {
     { 
       key: 'last_updated', 
       label: 'Last Updated', 
-      render: (val) => new Date(val).toLocaleString() 
+      render: (val) => (val ? new Date(val).toLocaleString() : '-') 
     },
     {
       key: 'actions',

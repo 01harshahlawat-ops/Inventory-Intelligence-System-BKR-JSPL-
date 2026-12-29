@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import PageContainer from '../../components/layout/PageContainer';
 import { Card } from '../../components/Card/Card';
 import { DataTable, TablePagination } from '../../components/DataTable';
@@ -10,10 +11,11 @@ import { DownloadHistoryModal } from './components/DownloadHistoryModal';
 import { useDownloadHistory, saveDownloadMetadata } from '../../hooks/useDownloadHistory';
 import useCompanyStore from '../../stores/useCompanyStore';
 import { reportsService } from '../../services/reports';
+import { ROUTES } from '../../constants/routes';
 import api from '../../services/api';
 import { 
   FiRefreshCw, FiTrash2, FiEye, FiDownload, FiFileText, 
-  FiCheck, FiShoppingBag, FiTruck, FiRotateCcw, FiLayers, FiUpload, FiChevronDown
+  FiCheck, FiShoppingBag, FiTruck, FiRotateCcw, FiLayers, FiUpload, FiChevronDown, FiEdit3
 } from 'react-icons/fi';
 import styles from './DownloadCentre.module.css';
 
@@ -76,6 +78,7 @@ const REPORT_CATEGORIES = [
 ];
 
 const DownloadCentre = () => {
+  const navigate = useNavigate();
   const { currentCompany, companyId } = useCompanyStore();
   const companyCode = (currentCompany?.code || '').toUpperCase();
   const isBkr = companyCode === 'BKR' || companyId === 2;
@@ -680,6 +683,16 @@ const DownloadCentre = () => {
                     <FiUpload style={{ marginRight: '6px', verticalAlign: 'middle' }} />
                     {isUploading ? 'Ingesting MTR Records...' : 'Upload Monthly Amazon MTR (.xlsx / .csv)'}
                   </button>
+                  <button
+                    type="button"
+                    className={styles.pillBtn}
+                    style={{ background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: 600 }}
+                    onClick={() => navigate(ROUTES.AMAZON_ORDERS)}
+                    title="Edit report fields, add missing Amazon orders, or delete entries — changes reflect in all reports"
+                  >
+                    <FiEdit3 style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+                    Add / Edit / Delete Amazon Orders →
+                  </button>
                 </div>
               </div>
 
@@ -697,6 +710,23 @@ const DownloadCentre = () => {
                   <strong>MTR Sync Success:</strong> Processed {uploadResult.total_rows_parsed} rows ({uploadResult.shipments?.count} shipments, Net Rs. {Number(uploadResult.shipments?.net_amount || 0).toLocaleString('en-IN')}; {uploadResult.refunds?.count} refunds, Net Rs. {Number(uploadResult.refunds?.net_amount || 0).toLocaleString('en-IN')}).
                 </div>
               )}
+            </div>
+          )}
+
+          {(selectedCategory === 'sales' || selectedCategory === 'amazon_returns') && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '6px', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <span style={{ fontSize: '12.5px', color: '#475569' }}>
+                Need to edit an Amazon invoice number, amount, GSTIN, state, or add/delete an order row before downloading?
+              </span>
+              <button
+                type="button"
+                className={styles.pillBtn}
+                style={{ background: '#f0fdf4', border: '1px solid #86efac', color: '#166534', fontWeight: 600 }}
+                onClick={() => navigate(ROUTES.AMAZON_ORDERS)}
+              >
+                <FiEdit3 style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+                Add / Edit / Delete Amazon Orders →
+              </button>
             </div>
           )}
 

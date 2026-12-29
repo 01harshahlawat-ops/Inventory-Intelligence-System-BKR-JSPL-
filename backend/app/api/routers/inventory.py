@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime, timezone
 
 from app.models.db import get_db
-from app.models.schema import Inventory, InventoryMovement, Product, User, Warehouse
+from app.models.schema import Inventory, InventoryMovement, Product, User, Warehouse, WarehouseType
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.services.inventory_validation import InventoryValidationService
 from app.services.inventory_adapter import InventoryAdapter
@@ -68,7 +68,51 @@ def get_inventory(warehouse_id: Optional[int] = None, company_id: int = Depends(
             query = query.filter(Inventory.warehouse_id.in_([39, 2]))
         else:
             query = query.filter(Inventory.warehouse_id == warehouse_id)
-    return query.order_by(Inventory.current_qty.desc(), Inventory.id.asc()).all()
+    existing_rows = query.order_by(Inventory.current_qty.desc(), Inventory.id.asc()).all()
+
+    present_product_ids = {inv.product_id for inv in existing_rows}
+    all_products = (
+        db.query(Product)
+        .filter(Product.company_id == company_id)
+        .order_by(Product.id.desc())
+        .all()
+    )
+    missing_products = [p for p in all_products if p.id not in present_product_ids]
+    if not missing_products:
+        return existing_rows
+
+    target_wh_id = warehouse_id
+    if not target_wh_id:
+        central_wh = (
+            db.query(Warehouse)
+            .filter(
+                Warehouse.company_id == company_id,
+                Warehouse.status == "ACTIVE",
+                Warehouse.warehouse_type == WarehouseType.CENTRAL,
+            )
+            .order_by(Warehouse.id.asc())
+            .first()
+            or db.query(Warehouse)
+            .filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE")
+            .order_by(Warehouse.id.asc())
+            .first()
+        )
+        target_wh_id = central_wh.id if central_wh else 1
+
+    zero_rows = [
+        {
+            "product_id": p.id,
+            "company_id": company_id,
+            "warehouse_id": target_wh_id,
+            "product": p,
+            "current_qty": 0,
+            "reserved_qty": 0,
+            "available_qty": 0,
+            "last_updated": getattr(p, "created_at", None),
+        }
+        for p in missing_products
+    ]
+    return list(existing_rows) + zero_rows
 
 class GlobalMovementResponse(MovementResponse):
     display_metadata: List[dict]

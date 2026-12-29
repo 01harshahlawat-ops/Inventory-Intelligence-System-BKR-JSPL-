@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { FiEdit3, FiPlus, FiTrash2, FiDownload, FiX, FiInfo } from 'react-icons/fi';
 import { amazonService } from '../../services/amazonService';
 import { useNotificationStore } from '../../stores/notificationStore';
 import useCompanyStore from '../../stores/useCompanyStore';
 import { DataTable, TableHeader, TableRow } from '../../components/DataTable';
 import Button from '../../components/forms/Button';
 import { formatDate } from '../../utils/dateUtils';
+import { ROUTES } from '../../constants/routes';
 import styles from './Returns.module.css';
 
 const toISODateLocal = (d) => {
@@ -15,6 +17,8 @@ const toISODateLocal = (d) => {
     const dy = String(d.getDate()).padStart(2, '0');
     return `${yr}-${mo}-${dy}`;
 };
+
+const toDateInputVal = (iso) => (iso ? String(iso).slice(0, 10) : '');
 
 const getPresetDates = (preset) => {
     const today = new Date();
@@ -68,6 +72,7 @@ const STATUS_BADGE_MAP = {
 };
 
 const AmazonOrders = () => {
+    const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const initialSearch = searchParams.get('search') || '';
     const initialPreset = initialSearch ? 'all' : '3d';
@@ -80,6 +85,30 @@ const AmazonOrders = () => {
     const [networkFilter, setNetworkFilter] = useState('');
     const [warehouseFilter, setWarehouseFilter] = useState('');
     const [search, setSearch] = useState(initialSearch);
+
+    const [editorMode, setEditorMode] = useState(null); // null | 'create' | 'edit'
+    const [editingOrder, setEditingOrder] = useState(null);
+    const [deletingOrder, setDeletingOrder] = useState(null);
+    const [formData, setFormData] = useState({
+        order_id: '',
+        invoice_number: '',
+        sku: '',
+        status: 'Shipped',
+        network: 'AFN',
+        warehouse_id: '',
+        qty: '1',
+        order_date: toISODateLocal(new Date()),
+        invoice_date: toISODateLocal(new Date()),
+        shipment_date: toISODateLocal(new Date()),
+        net_amount: '',
+        gross_amount: '',
+        tax_amount: '',
+        party_name: '',
+        state_name: '',
+        hsn_code: '',
+        customer_gstin: '',
+        closed: true,
+    });
 
     const { companyId } = useCompanyStore();
     const queryClient = useQueryClient();
@@ -112,6 +141,21 @@ const AmazonOrders = () => {
 
     const orders = data?.orders || [];
     const warehouses = data?.warehouses || [];
+    const products = data?.products || [];
+
+    const productBySku = useMemo(() => {
+        const m = new Map();
+        for (const p of products) {
+            if (p.sku) m.set(p.sku.trim().toUpperCase(), p);
+        }
+        return m;
+    }, [products]);
+
+    const invalidateAfterChange = () => {
+        queryClient.invalidateQueries({ queryKey: ['amazonOrders'] });
+        queryClient.invalidateQueries({ queryKey: ['reports'] });
+        queryClient.invalidateQueries({ queryKey: ['amazonReturns'] });
+    };
 
     const syncMutation = useMutation({
         mutationFn: () => amazonService.syncOrdersFromHalte(),
@@ -119,12 +163,151 @@ const AmazonOrders = () => {
             const imp = res?.imported_orders ?? res?.imported ?? 0;
             const upd = res?.updated_statuses ?? res?.updated ?? 0;
             addNotification(`Amazon orders synced (${imp} imported, ${upd} updated)`, 'success');
-            queryClient.invalidateQueries({ queryKey: ['amazonOrders'] });
+            invalidateAfterChange();
         },
         onError: (err) => {
             addNotification(err?.response?.data?.detail || 'Failed to sync Amazon orders', 'error');
         },
     });
+
+    const saveMutation = useMutation({
+        mutationFn: async () => {
+            const payload = {
+                order_id: formData.order_id.trim(),
+                sku: formData.sku.trim().toUpperCase(),
+                warehouse_id: formData.warehouse_id ? Number(formData.warehouse_id) : null,
+                network: formData.network || 'AFN',
+                status: formData.status || 'Shipped',
+                qty: parseInt(formData.qty || '1', 10) || 1,
+                invoice_number: formData.invoice_number.trim() || null,
+                order_date: formData.order_date || null,
+                invoice_date: formData.invoice_date || null,
+                shipment_date: formData.shipment_date || null,
+                net_amount: formData.net_amount !== '' ? Number(formData.net_amount) : null,
+                gross_amount: formData.gross_amount !== '' ? Number(formData.gross_amount) : null,
+                tax_amount: formData.tax_amount !== '' ? Number(formData.tax_amount) : null,
+                party_name: formData.party_name.trim() || null,
+                state_name: formData.state_name.trim() || null,
+                hsn_code: formData.hsn_code.trim() || null,
+                customer_gstin: formData.customer_gstin.trim().toUpperCase() || null,
+                closed: Boolean(formData.closed),
+            };
+            if (editorMode === 'edit' && editingOrder) {
+                return await amazonService.updateOrder(editingOrder.id, payload);
+            }
+            return await amazonService.createOrder(payload);
+        },
+        onSuccess: () => {
+            addNotification(
+                editorMode === 'edit'
+                    ? 'Order updated — all Download Centre reports updated!'
+                    : 'Order added — included in Amazon Orders & all Download Centre reports!',
+                'success'
+            );
+            setEditorMode(null);
+            setEditingOrder(null);
+            invalidateAfterChange();
+        },
+        onError: (err) => {
+            addNotification(err?.response?.data?.detail || 'Failed to save Amazon order', 'error');
+        },
+    });
+
+    const deleteMutation = useMutation({
+        mutationFn: (allocId) => amazonService.deleteOrder(allocId),
+        onSuccess: () => {
+            addNotification('Order deleted from Amazon Orders & Download Centre reports', 'success');
+            setDeletingOrder(null);
+            invalidateAfterChange();
+        },
+        onError: (err) => {
+            addNotification(err?.response?.data?.detail || 'Failed to delete Amazon order', 'error');
+        },
+    });
+
+    const openCreateModal = () => {
+        const today = toISODateLocal(new Date());
+        const defaultWh = warehouses.find((w) => ['VSHB', 'BKR_CENTRAL', 'IN'].includes((w.code || '').toUpperCase())) || warehouses[0];
+        setEditingOrder(null);
+        setFormData({
+            order_id: '',
+            invoice_number: '',
+            sku: '',
+            status: 'Shipped',
+            network: 'AFN',
+            warehouse_id: defaultWh ? String(defaultWh.id) : '',
+            qty: '1',
+            order_date: today,
+            invoice_date: today,
+            shipment_date: today,
+            net_amount: '',
+            gross_amount: '',
+            tax_amount: '',
+            party_name: '',
+            state_name: '',
+            hsn_code: '',
+            customer_gstin: '',
+            closed: true,
+        });
+        setEditorMode('create');
+    };
+
+    const openEditModal = (ord) => {
+        setEditingOrder(ord);
+        setFormData({
+            order_id: ord.order_id || '',
+            invoice_number: ord.invoice_number || '',
+            sku: ord.sku || '',
+            status: ord.status || 'Shipped',
+            network: ord.network || 'AFN',
+            warehouse_id: ord.warehouse_id ? String(ord.warehouse_id) : '',
+            qty: String(ord.qty ?? 1),
+            order_date: toDateInputVal(ord.order_date),
+            invoice_date: toDateInputVal(ord.invoice_date),
+            shipment_date: toDateInputVal(ord.shipment_date),
+            net_amount: ord.net_amount !== null && ord.net_amount !== undefined ? String(Math.abs(ord.net_amount)) : '',
+            gross_amount: ord.gross_amount !== null && ord.gross_amount !== undefined ? String(Math.abs(ord.gross_amount)) : '',
+            tax_amount: ord.tax_amount !== null && ord.tax_amount !== undefined ? String(Math.abs(ord.tax_amount)) : '',
+            party_name: ord.party_name || '',
+            state_name: ord.state_name || '',
+            hsn_code: ord.hsn_code || '',
+            customer_gstin: ord.customer_gstin || '',
+            closed: ord.closed ?? true,
+        });
+        setEditorMode('edit');
+    };
+
+    const handleSkuChange = (nextSku) => {
+        const matched = productBySku.get(nextSku.trim().toUpperCase());
+        setFormData((prev) => ({
+            ...prev,
+            sku: nextSku,
+            hsn_code: matched?.hsn ? matched.hsn : prev.hsn_code,
+        }));
+    };
+
+    const handleNetChange = (nextNetStr) => {
+        const matched = productBySku.get((formData.sku || '').trim().toUpperCase());
+        const gstRate = matched?.gst_rate ?? 18.0;
+        const nVal = parseFloat(nextNetStr);
+        if (!Number.isNaN(nVal) && nextNetStr.trim() !== '') {
+            const gVal = gstRate > 0 ? +(nVal / (1 + gstRate / 100)).toFixed(2) : +nVal.toFixed(2);
+            const tVal = +(nVal - gVal).toFixed(2);
+            setFormData((prev) => ({
+                ...prev,
+                net_amount: nextNetStr,
+                gross_amount: String(gVal),
+                tax_amount: String(tVal),
+            }));
+        } else {
+            setFormData((prev) => ({
+                ...prev,
+                net_amount: nextNetStr,
+                gross_amount: '',
+                tax_amount: '',
+            }));
+        }
+    };
 
     const dailyGroups = useMemo(() => {
         const groups = new Map();
@@ -190,11 +373,24 @@ const AmazonOrders = () => {
         {
             key: 'warehouse_code',
             label: 'Channel / FC',
-            render: (val, ord) => (
-                <span>
-                    <strong>{ord.network || 'AFN'}</strong>{val ? ` · ${val}` : ''}
-                </span>
-            ),
+            render: (val, ord) => {
+                const net = ord.network || 'AFN';
+                const stLower = String(ord.status || '').toLowerCase();
+                const isPendingAfn = net === 'AFN' && (stLower === 'pending' || stLower === 'unshipped') && (!val || val === 'VSHB');
+                return (
+                    <div>
+                        <div>
+                            <strong>{net}</strong>
+                            {val ? ` · ${val === 'VSHB' ? 'VSHB (Seller Flex)' : val}` : ''}
+                        </div>
+                        {isPendingAfn && (
+                            <div style={{ fontSize: '11px', color: '#92400e' }}>
+                                Seller Flex / FC routed on ship
+                            </div>
+                        )}
+                    </div>
+                );
+            },
         },
         {
             key: 'state_name',
@@ -202,7 +398,9 @@ const AmazonOrders = () => {
             render: (val, ord) => (
                 <div>
                     {ord.party_name ? <div style={{ fontWeight: 500 }}>{ord.party_name}</div> : null}
-                    <div style={{ fontSize: '12px', color: '#64748b' }}>{val || '-'}</div>
+                    <div style={{ fontSize: '12px', color: '#64748b' }}>
+                        {val || '-'}{ord.customer_gstin ? ` · ${ord.customer_gstin}` : ''}
+                    </div>
                 </div>
             ),
         },
@@ -233,6 +431,30 @@ const AmazonOrders = () => {
                 );
             },
         },
+        {
+            key: 'actions',
+            label: 'Actions',
+            render: (_, ord) => (
+                <div className={styles.actionGroup}>
+                    <button
+                        type="button"
+                        onClick={() => openEditModal(ord)}
+                        title="Edit order / report fields"
+                        className={styles.editActionBtn}
+                    >
+                        <FiEdit3 /> Edit
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setDeletingOrder(ord)}
+                        title="Delete order from Orders & Reports"
+                        className={styles.deleteActionBtn}
+                    >
+                        <FiTrash2 />
+                    </button>
+                </div>
+            ),
+        },
     ];
 
     return (
@@ -241,13 +463,19 @@ const AmazonOrders = () => {
                 <div>
                     <h2>Amazon Daily Orders</h2>
                     <p className={styles.subtitle}>
-                        Track Amazon orders day-by-day (latest on top), filter by interval, and check invoice/shipment sync status.
+                        View Amazon orders day-by-day (latest on top), or Add / Edit / Delete order &amp; invoice fields — every change updates Sales, MTR &amp; Return reports automatically.
                     </p>
                 </div>
                 <div className={styles.actions}>
                     <div className={styles.syncStatus}>
                         <span>Latest Order: {data?.latest_order_date ? new Date(data.latest_order_date).toLocaleString('en-IN') : 'None'}</span>
                     </div>
+                    <Button variant="secondary" onClick={() => navigate(ROUTES.DOWNLOAD_CENTRE)}>
+                        <FiDownload style={{ marginRight: 5 }} /> Reports
+                    </Button>
+                    <Button variant="secondary" onClick={openCreateModal}>
+                        <FiPlus style={{ marginRight: 5 }} /> Add Order
+                    </Button>
                     <Button
                         variant="primary"
                         onClick={() => syncMutation.mutate()}
@@ -255,6 +483,14 @@ const AmazonOrders = () => {
                     >
                         Sync Latest Orders
                     </Button>
+                </div>
+            </div>
+
+            <div className={styles.infoNoteBanner}>
+                <FiInfo style={{ fontSize: '1.15rem', flexShrink: 0, marginTop: '2px', color: '#2563eb' }} />
+                <div>
+                    <strong>Order Source Note (For Cashiers):</strong> This page shows <strong>all Amazon.in orders — Seller Flex (VSHB) + National Amazon FCs (BOM5, BLR8, PNQ3, MAA4, etc.) + Easy Ship (MFN) combined</strong> — not Seller Flex alone.
+                    While an <strong>AFN</strong> order is still <strong>Pending</strong>, Amazon does not specify whether it is Seller Flex or a National FC until it ships, so pending AFN orders show <em>VSHB (Seller Flex) · routed on ship</em> temporarily.
                 </div>
             </div>
 
@@ -415,6 +651,283 @@ const AmazonOrders = () => {
                             </DataTable>
                         </div>
                     ))}
+                </div>
+            )}
+
+            {editorMode && (
+                <div className={styles.modalOverlay} onClick={(e) => { if (e.target === e.currentTarget) setEditorMode(null); }}>
+                    <div className={styles.orderModal}>
+                        <div className={styles.orderModalHeader}>
+                            <h3>{editorMode === 'edit' ? `Edit Amazon Order · ${editingOrder?.order_id}` : 'Add New Amazon Order'}</h3>
+                            <button type="button" className={styles.orderModalCloseBtn} onClick={() => setEditorMode(null)} aria-label="Close modal">
+                                <FiX />
+                            </button>
+                        </div>
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                saveMutation.mutate();
+                            }}
+                            style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
+                        >
+                            <div className={styles.orderModalBody}>
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Order &amp; Product Details</p>
+                                    <div className={styles.orderGrid2}>
+                                        <div className={styles.orderField}>
+                                            <label>Amazon Order ID *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                placeholder="e.g. 402-1234567-8901234"
+                                                className={styles.orderInput}
+                                                value={formData.order_id}
+                                                onChange={(e) => setFormData({ ...formData, order_id: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Invoice No. (for GST Reports)</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. VSHB-1600 or IN-650"
+                                                className={styles.orderInput}
+                                                value={formData.invoice_number}
+                                                onChange={(e) => setFormData({ ...formData, invoice_number: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGridSku}>
+                                        <div className={styles.orderField}>
+                                            <label>SKU *</label>
+                                            <input
+                                                type="text"
+                                                required
+                                                list="amazon-order-skus"
+                                                placeholder="Type or pick SKU..."
+                                                className={styles.orderInput}
+                                                value={formData.sku}
+                                                onChange={(e) => handleSkuChange(e.target.value)}
+                                            />
+                                            <datalist id="amazon-order-skus">
+                                                {products.map((p) => (
+                                                    <option key={p.sku} value={p.sku}>{p.name}</option>
+                                                ))}
+                                            </datalist>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Qty *</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                required
+                                                className={styles.orderInput}
+                                                value={formData.qty}
+                                                onChange={(e) => setFormData({ ...formData, qty: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>HSN Code</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. 84248200"
+                                                className={styles.orderInput}
+                                                value={formData.hsn_code}
+                                                onChange={(e) => setFormData({ ...formData, hsn_code: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Status</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.status}
+                                                onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+                                            >
+                                                <option value="Shipped">Shipped</option>
+                                                <option value="Pending">Pending</option>
+                                                <option value="Unshipped">Unshipped</option>
+                                                <option value="Cancelled">Cancelled</option>
+                                                <option value="Returned">Returned</option>
+                                            </select>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Channel</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.network}
+                                                onChange={(e) => setFormData({ ...formData, network: e.target.value })}
+                                            >
+                                                <option value="AFN">AFN (Amazon FBA / Seller Flex)</option>
+                                                <option value="MFN">MFN (Self / Easy Ship)</option>
+                                            </select>
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Warehouse / FC</label>
+                                            <select
+                                                className={styles.orderInput}
+                                                value={formData.warehouse_id}
+                                                onChange={(e) => setFormData({ ...formData, warehouse_id: e.target.value })}
+                                            >
+                                                <option value="">Select Warehouse...</option>
+                                                {warehouses.map((w) => (
+                                                    <option key={w.id} value={w.id}>{w.code} — {w.name}</option>
+                                                ))}
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Dates &amp; Tax Amounts</p>
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Order Date</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.order_date}
+                                                onChange={(e) => setFormData({ ...formData, order_date: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Invoice Date</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.invoice_date}
+                                                onChange={(e) => setFormData({ ...formData, invoice_date: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Shipment Date (Report Date)</label>
+                                            <input
+                                                type="date"
+                                                className={styles.orderInput}
+                                                value={formData.shipment_date}
+                                                onChange={(e) => setFormData({ ...formData, shipment_date: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Net / Invoice Amt (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                placeholder="Auto-splits Gross & Tax"
+                                                className={styles.orderInput}
+                                                value={formData.net_amount}
+                                                onChange={(e) => handleNetChange(e.target.value)}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Taxable Gross (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                className={styles.orderInput}
+                                                value={formData.gross_amount}
+                                                onChange={(e) => setFormData({ ...formData, gross_amount: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Total Tax (₹)</label>
+                                            <input
+                                                type="number"
+                                                step="0.01"
+                                                className={styles.orderInput}
+                                                value={formData.tax_amount}
+                                                onChange={(e) => setFormData({ ...formData, tax_amount: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className={styles.orderSection}>
+                                    <p className={styles.orderSectionTitle}>Buyer / GST Details</p>
+                                    <div className={styles.orderGrid3}>
+                                        <div className={styles.orderField}>
+                                            <label>Buyer / Party Name</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Optional B2C / Party B2B"
+                                                className={styles.orderInput}
+                                                value={formData.party_name}
+                                                onChange={(e) => setFormData({ ...formData, party_name: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Ship-To State</label>
+                                            <input
+                                                type="text"
+                                                placeholder="e.g. Maharashtra"
+                                                className={styles.orderInput}
+                                                value={formData.state_name}
+                                                onChange={(e) => setFormData({ ...formData, state_name: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className={styles.orderField}>
+                                            <label>Buyer GSTIN (B2B)</label>
+                                            <input
+                                                type="text"
+                                                placeholder="Optional 15-char GSTIN"
+                                                className={styles.orderInput}
+                                                value={formData.customer_gstin}
+                                                onChange={(e) => setFormData({ ...formData, customer_gstin: e.target.value })}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <label className={styles.orderLockToggle}>
+                                    <input
+                                        type="checkbox"
+                                        checked={formData.closed}
+                                        onChange={(e) => setFormData({ ...formData, closed: e.target.checked })}
+                                    />
+                                    Lock from live sync overwrites (recommended for manual edits &amp; invoiced rows)
+                                </label>
+                            </div>
+
+                            <div className={styles.orderModalFooter}>
+                                <Button type="button" variant="secondary" onClick={() => setEditorMode(null)}>
+                                    Cancel
+                                </Button>
+                                <Button type="submit" variant="primary" isLoading={saveMutation.isPending}>
+                                    {editorMode === 'edit' ? 'Save Changes to Reports' : 'Add Order to Reports'}
+                                </Button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {deletingOrder && (
+                <div className={styles.modalOverlay}>
+                    <div className={styles.modal} style={{ maxWidth: '440px', width: '95%' }}>
+                        <h3>Delete Amazon Order Row?</h3>
+                        <p style={{ fontSize: '13.5px', color: '#475569' }}>
+                            This will permanently delete <strong>{deletingOrder.order_id}</strong> ({deletingOrder.sku}
+                            {deletingOrder.invoice_number ? ` · ${deletingOrder.invoice_number}` : ''}) from Amazon Orders and all future generated reports (Sales, 86-Col MTR, Returns).
+                        </p>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' }}>
+                            <Button type="button" variant="secondary" onClick={() => setDeletingOrder(null)}>
+                                Cancel
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="danger"
+                                isLoading={deleteMutation.isPending}
+                                onClick={() => deleteMutation.mutate(deletingOrder.id)}
+                            >
+                                Delete Order
+                            </Button>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>
