@@ -761,3 +761,79 @@
     border-top: 1px solid #e2e8f0;
     background: #f8fafc;
 }
+
+.viewTabBar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+}
+
+.viewTab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.viewTab:hover {
+    border-color: #3b82f6;
+    color: #1d4ed8;
+}
+
+.viewTabActive {
+    background: #0f172a;
+    border-color: #0f172a;
+    color: #ffffff;
+}
+
+.viewTabActive:hover {
+    color: #ffffff;
+}
+
+.viewTabCount {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    background: rgba(148, 163, 184, 0.22);
+}
+
+.viewTabActive .viewTabCount {
+    background: rgba(255, 255, 255, 0.2);
+    color: #ffffff;
+}
+
+.hintPill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.hintSellerFlex {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+}
+
+.hintNationalFc {
+    background: #f3e8ff;
+    color: #6b21a8;
+    border: 1px solid #d8b4fe;
+}
+
+.hintUncertain {
+    background: #fef3c7;
+    color: #92400e;
+    border: 1px solid #fde68a;
+}

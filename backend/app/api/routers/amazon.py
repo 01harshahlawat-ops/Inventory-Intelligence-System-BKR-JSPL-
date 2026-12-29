@@ -448,6 +448,125 @@ def check_amazon_spapi_permissions(
     }
 
 
+_HALTE_FC_STOCK_CACHE: Dict[str, Any] = {"ts": 0.0, "data": {}}
+
+_REGIONAL_FC_BY_STATE: Dict[str, set] = {
+    "MAHARASHTRA": {"BOM5", "BOM7", "PNQ3", "ISK3"},
+    "KARNATAKA": {"BLR4", "BLR7", "BLR8", "BLX1"},
+    "KERALA": {"BLR4", "BLR7", "BLR8", "CJB1", "MAA4"},
+    "TAMIL NADU": {"MAA4", "CJB1"},
+    "GUJARAT": {"AMD2"},
+    "WEST BENGAL": {"CCX1", "CCX2", "CCU1"},
+    "BIHAR": {"CCX1", "CCX2", "LKO1"},
+    "JHARKHAND": {"CCX1", "CCX2", "CCU1"},
+    "ODISHA": {"CCX1", "CCX2", "CCU1"},
+    "TELANGANA": {"HYD3", "HYD8"},
+    "ANDHRA PRADESH": {"HYD3", "HYD8", "MAA4"},
+    "UTTAR PRADESH": {"LKO1"},
+    "MADHYA PRADESH": {"IDX2"},
+    "ASSAM": {"CCX1", "CCX2"},
+}
+
+
+def _get_halte_fc_stock_map() -> Dict[str, Dict[str, int]]:
+    """5-minute cached map of UPPER(sku) -> {FC_CODE: sellable_qty} from HalteDB."""
+    now_ts = pytime.time()
+    if _HALTE_FC_STOCK_CACHE["data"] and (now_ts - _HALTE_FC_STOCK_CACHE["ts"]) < 300:
+        return _HALTE_FC_STOCK_CACHE["data"]
+
+    import os
+    h_url = (os.getenv("HALTE_DB_URL") or os.getenv("HALTE_SUPABASE_URL") or "").strip()
+    if not h_url:
+        return {}
+    if h_url.startswith("postgres://"):
+        h_url = "postgresql://" + h_url[len("postgres://"):]
+
+    try:
+        import psycopg2
+        conn = psycopg2.connect(h_url, connect_timeout=3)
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT UPPER(sku), UPPER(fulfillment_center_id), SUM(fulfillable_quantity)
+            FROM inventory
+            WHERE condition = 'SELLABLE' AND fulfillable_quantity > 0
+              AND sku IS NOT NULL AND fulfillment_center_id IS NOT NULL
+            GROUP BY UPPER(sku), UPPER(fulfillment_center_id)
+            """
+        )
+        stock_map: Dict[str, Dict[str, int]] = {}
+        for sku_u, fc_u, qty_v in cur.fetchall():
+            if sku_u and fc_u:
+                stock_map.setdefault(sku_u, {})[fc_u] = int(qty_v or 0)
+        cur.close()
+        conn.close()
+        _HALTE_FC_STOCK_CACHE["data"] = stock_map
+        _HALTE_FC_STOCK_CACHE["ts"] = now_ts
+        return stock_map
+    except Exception as e:
+        logger.warning(f"Optional HalteDB FC stock lookup skipped: {e}")
+        return _HALTE_FC_STOCK_CACHE["data"] or {}
+
+
+def _build_pending_afn_hint(
+    sku: str,
+    state_name: Optional[str],
+    fc_stock_map: Dict[str, Dict[str, int]],
+) -> Optional[Dict[str, Any]]:
+    """
+    Classify a Pending/Unshipped AFN order using live Seller Central stock across VSHB vs National FCs
+    so cashiers immediately know why an order appears here even when Seller Flex shows fewer orders.
+    """
+    fc_dict = fc_stock_map.get((sku or "").strip().upper())
+    if not fc_dict:
+        return None
+    vshb_qty = int(fc_dict.get("VSHB", 0))
+    other_fcs = {fc: q for fc, q in fc_dict.items() if fc != "VSHB" and q > 0}
+    fc_qty = sum(other_fcs.values())
+
+    if vshb_qty == 0 and fc_qty > 0:
+        sample_fcs = ", ".join(sorted(other_fcs.keys())[:4])
+        more = f" +{len(other_fcs) - 4}" if len(other_fcs) > 4 else ""
+        return {
+            "code": "NATIONAL_FC_ONLY",
+            "label": "National FBA FC Only (Not in Seller Flex)",
+            "detail": f"0 in VSHB · {fc_qty} in FCs ({sample_fcs}{more})",
+            "vshb_qty": vshb_qty,
+            "fc_qty": fc_qty,
+        }
+
+    if vshb_qty > 0 and fc_qty == 0:
+        return {
+            "code": "SELLER_FLEX_ONLY",
+            "label": "Likely Seller Flex (VSHB Only)",
+            "detail": f"{vshb_qty} in VSHB · 0 in National FCs",
+            "vshb_qty": vshb_qty,
+            "fc_qty": fc_qty,
+        }
+
+    if vshb_qty > 0 and fc_qty > 0:
+        st_u = (state_name or "").strip().upper()
+        zone_fcs = _REGIONAL_FC_BY_STATE.get(st_u, set())
+        local_matches = sorted(fc for fc in other_fcs if fc in zone_fcs)
+        if local_matches:
+            local_summary = ", ".join(f"{fc}:{other_fcs[fc]}" for fc in local_matches[:2])
+            return {
+                "code": "LIKELY_NATIONAL_FC",
+                "label": "Likely National FC (Pending)",
+                "detail": f"Local FC stock ({local_summary}) · VSHB: {vshb_qty}",
+                "vshb_qty": vshb_qty,
+                "fc_qty": fc_qty,
+            }
+        return {
+            "code": "BOTH_POSSIBLE",
+            "label": "Seller Flex or National FC",
+            "detail": f"VSHB: {vshb_qty} · National FCs: {fc_qty}",
+            "vshb_qty": vshb_qty,
+            "fc_qty": fc_qty,
+        }
+    return None
+
+
 @router.get("/orders")
 def get_amazon_orders(
     date_from: Optional[str] = Query(None, description="YYYY-MM-DD"),
@@ -530,8 +649,10 @@ def get_amazon_orders(
 
     whs = db.query(Warehouse).filter(Warehouse.company_id == company_id).order_by(Warehouse.code.asc()).all()
     wh_map = {w.id: w for w in whs}
+    has_vshb = any((w.code or "").upper() == "VSHB" for w in whs)
     prod_rows = db.query(Product.sku, Product.name, Product.hsn, Product.default_gst_rate).filter(Product.company_id == company_id).order_by(Product.sku.asc()).all()
     prod_map = {p.sku.strip().upper(): p.name for p in prod_rows if p.sku}
+    fc_stock_map = _get_halte_fc_stock_map() if has_vshb else {}
 
     latest_sync = (
         db.query(AmazonSyncLog)
@@ -546,6 +667,7 @@ def get_amazon_orders(
     orders_out = []
     for a in rows:
         wh = wh_map.get(a.warehouse_id)
+        wh_code = wh.code if wh else None
         eff = a.order_date or a.shipment_date or a.invoice_date or a.created_at
         st_val = a.status.value if hasattr(a.status, "value") else str(a.status or "")
         net_val = (
@@ -553,6 +675,17 @@ def get_amazon_orders(
             if hasattr(a.amazon_network_at_allocation, "value")
             else str(a.amazon_network_at_allocation or "")
         )
+        inv_u = (a.invoice_number or "").strip().upper()
+        hint = None
+        if (
+            has_vshb
+            and (net_val or "AFN") == "AFN"
+            and st_val.lower() in ("pending", "unshipped")
+            and not inv_u.startswith("VSHB-")
+            and (not wh_code or wh_code.upper() == "VSHB")
+        ):
+            hint = _build_pending_afn_hint(a.sku, a.state_name, fc_stock_map)
+
         orders_out.append({
             "id": a.id,
             "order_id": a.order_id,
@@ -560,7 +693,7 @@ def get_amazon_orders(
             "sku": a.sku,
             "product_name": prod_map.get((a.sku or "").strip().upper()) or a.sku,
             "warehouse_id": a.warehouse_id,
-            "warehouse_code": wh.code if wh else None,
+            "warehouse_code": wh_code,
             "warehouse_name": wh.name if wh else None,
             "network": net_val or "AFN",
             "qty": int(a.allocated_qty if a.allocated_qty is not None else (a.reconciled_qty or 0)),
@@ -578,6 +711,7 @@ def get_amazon_orders(
             "state_name": a.state_name,
             "hsn_code": a.hsn_code,
             "customer_gstin": a.customer_gstin,
+            "fulfillment_hint": hint,
         })
 
     return {

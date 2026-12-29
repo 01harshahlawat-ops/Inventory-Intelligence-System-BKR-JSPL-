@@ -84,6 +84,7 @@ const AmazonOrders = () => {
     const [statusFilter, setStatusFilter] = useState('');
     const [networkFilter, setNetworkFilter] = useState('');
     const [warehouseFilter, setWarehouseFilter] = useState('');
+    const [cashierBucket, setCashierBucket] = useState('ALL'); // ALL | SELLER_FLEX_CANDIDATES | NATIONAL_FC | MFN
     const [search, setSearch] = useState(initialSearch);
 
     const [editorMode, setEditorMode] = useState(null); // null | 'create' | 'edit'
@@ -309,9 +310,39 @@ const AmazonOrders = () => {
         }
     };
 
+    const getOrderBucket = (ord) => {
+        const net = ord.network || 'AFN';
+        if (net === 'MFN') return 'MFN';
+        const stLower = String(ord.status || '').toLowerCase();
+        const wh = (ord.warehouse_code || '').toUpperCase();
+        const inv = (ord.invoice_number || '').toUpperCase();
+        const isPendingAfn = (stLower === 'pending' || stLower === 'unshipped') && !inv.startsWith('VSHB-') && (!wh || wh === 'VSHB');
+        if (isPendingAfn) {
+            const code = ord.fulfillment_hint?.code;
+            if (code === 'NATIONAL_FC_ONLY' || code === 'LIKELY_NATIONAL_FC') return 'NATIONAL_FC';
+            return 'SELLER_FLEX_CANDIDATES';
+        }
+        if (wh === 'VSHB' || inv.startsWith('VSHB-')) return 'SELLER_FLEX_CANDIDATES';
+        return 'NATIONAL_FC';
+    };
+
+    const bucketCounts = useMemo(() => {
+        const c = { ALL: orders.length, SELLER_FLEX_CANDIDATES: 0, NATIONAL_FC: 0, MFN: 0 };
+        for (const ord of orders) {
+            const b = getOrderBucket(ord);
+            c[b] = (c[b] || 0) + 1;
+        }
+        return c;
+    }, [orders]);
+
+    const visibleOrders = useMemo(() => {
+        if (cashierBucket === 'ALL') return orders;
+        return orders.filter((ord) => getOrderBucket(ord) === cashierBucket);
+    }, [orders, cashierBucket]);
+
     const dailyGroups = useMemo(() => {
         const groups = new Map();
-        for (const ord of orders) {
+        for (const ord of visibleOrders) {
             const rawDt = ord.effective_date || ord.order_date || ord.shipment_date || ord.invoice_date;
             const dayKey = rawDt ? String(rawDt).slice(0, 10) : 'Unknown';
             if (!groups.has(dayKey)) groups.set(dayKey, []);
@@ -334,16 +365,16 @@ const AmazonOrders = () => {
                 const cancelledCount = items.filter((r) => String(r.status).toLowerCase() === 'cancelled').length;
                 return { dayKey, items, totalQty, totalAmt, shippedCount, pendingCount, cancelledCount };
             });
-    }, [orders]);
+    }, [visibleOrders]);
 
     const summaryStats = useMemo(() => {
-        const qty = orders.reduce((s, r) => s + (Number(r.qty) || 0), 0);
-        const amt = orders.reduce(
+        const qty = visibleOrders.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+        const amt = visibleOrders.reduce(
             (s, r) => s + (String(r.status).toLowerCase() === 'cancelled' ? 0 : (Number(r.net_amount) || 0)),
             0
         );
         return { qty, amt };
-    }, [orders]);
+    }, [visibleOrders]);
 
     const columns = [
         {
@@ -379,13 +410,21 @@ const AmazonOrders = () => {
                 const hasVshbInv = String(ord.invoice_number || '').toUpperCase().startsWith('VSHB-');
                 const isPendingAfn = net === 'AFN' && (stLower === 'pending' || stLower === 'unshipped') && !hasVshbInv && (!val || val === 'VSHB');
                 if (isPendingAfn) {
+                    const hint = ord.fulfillment_hint;
+                    const pillClass = hint?.code === 'SELLER_FLEX_ONLY'
+                        ? styles.hintSellerFlex
+                        : (hint?.code === 'NATIONAL_FC_ONLY' || hint?.code === 'LIKELY_NATIONAL_FC')
+                            ? styles.hintNationalFc
+                            : styles.hintUncertain;
                     return (
                         <div>
-                            <div>
-                                <strong>{net}</strong> · <span style={{ color: '#b45309', fontWeight: 600 }}>FC Pending</span>
+                            <div style={{ marginBottom: '3px' }}>
+                                <span className={`${styles.hintPill} ${pillClass}`}>
+                                    {hint?.label || 'AFN · FC Pending'}
+                                </span>
                             </div>
                             <div style={{ fontSize: '11px', color: '#64748b' }}>
-                                Seller Flex or National FBA FC (updated on ship)
+                                {hint?.detail || 'Seller Flex or National FBA FC (updated on ship)'}
                             </div>
                         </div>
                     );
@@ -551,10 +590,29 @@ const AmazonOrders = () => {
                 )}
 
                 <div className={styles.intervalSummary}>
-                    <strong>{orders.length}</strong> orders · <strong>{summaryStats.qty}</strong> qty ·{' '}
+                    <strong>{visibleOrders.length}</strong> orders · <strong>{summaryStats.qty}</strong> qty ·{' '}
                     <strong>₹{summaryStats.amt.toLocaleString('en-IN', { maximumFractionDigits: 0 })}</strong> ·{' '}
                     <strong>{dailyGroups.length}</strong> day(s)
                 </div>
+            </div>
+
+            <div className={styles.viewTabBar}>
+                {[
+                    { id: 'ALL', label: 'All Amazon Orders' },
+                    { id: 'SELLER_FLEX_CANDIDATES', label: 'Seller Flex (VSHB / Possible)' },
+                    { id: 'NATIONAL_FC', label: 'National FBA FCs (Not in Seller Flex)' },
+                    { id: 'MFN', label: 'Easy Ship / MFN' },
+                ].map((tab) => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setCashierBucket(tab.id)}
+                        className={`${styles.viewTab} ${cashierBucket === tab.id ? styles.viewTabActive : ''}`}
+                    >
+                        <span>{tab.label}</span>
+                        <span className={styles.viewTabCount}>{bucketCounts[tab.id] ?? 0}</span>
+                    </button>
+                ))}
             </div>
 
             <div className={styles.filters}>
