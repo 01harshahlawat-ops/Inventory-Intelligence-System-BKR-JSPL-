@@ -225,6 +225,7 @@ const POSPage = ({ serviceMode = false }) => {
   const [syncing, setSyncing] = useState(false);
 
   const idempotencyKeyRef = useRef(window.crypto.randomUUID());
+  const isSubmittingRef = useRef(false);
 
   const queryClient = useQueryClient();
     const { data: activeWarehouses = [] } = useQuery({
@@ -565,6 +566,7 @@ const POSPage = ({ serviceMode = false }) => {
   const checkoutMutation = useMutation({
     mutationFn: posService.checkout,
     onSuccess: (data) => {
+      isSubmittingRef.current = false;
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       queryClient.invalidateQueries({ queryKey: ['sales'] });
       queryClient.invalidateQueries({ queryKey: ['reports'] });
@@ -599,6 +601,7 @@ const POSPage = ({ serviceMode = false }) => {
       }
     },
     onError: (err) => {
+      isSubmittingRef.current = false;
       handleApiError(err, "Checkout failed");
     }
   });
@@ -696,7 +699,7 @@ const POSPage = ({ serviceMode = false }) => {
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0 || checkoutMutation.isPending) return;
+    if (isSubmittingRef.current || cart.length === 0 || checkoutMutation.isPending) return;
     if (!isServiceSeries && cart.some(i => i.sku === 'SERVICE CHARGE' || i.hsn_sac === '9987')) {
       setError("Service Charge can only be charged on Service series bills (SERVICE- or SERV-). Please change Bill Series or remove Service Charge.");
       return;
@@ -808,6 +811,7 @@ const POSPage = ({ serviceMode = false }) => {
       })),
     };
 
+    isSubmittingRef.current = true;
     checkoutMutation.mutate(payload);
   };
 

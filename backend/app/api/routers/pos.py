@@ -1654,9 +1654,13 @@ def update_sale(
     try:
         from app.services.inventory_event_engine import InventoryEventEngine
 
-        sale = db.query(Sale).filter(Sale.id == sale_id).first()
+        sale = db.query(Sale).filter(Sale.id == sale_id).with_for_update().first()
         if not sale:
             raise HTTPException(status_code=404, detail="Sale not found")
+
+        if payload.idempotency_key and getattr(sale, "execution_idempotency_key", None) == payload.idempotency_key:
+            logger.info(f"Duplicate update_sale idempotency_key {payload.idempotency_key} ignored for sale {sale.id}")
+            return {"message": "Invoice updated successfully"}
 
         if user.role.upper() not in ["ADMIN", "SUPER_ADMIN"]:
             from app.models.schema import CompanyUser
@@ -1819,6 +1823,20 @@ def update_sale(
             and not both_bkr_central
         )
 
+        # 2.5 Resolve linked transfer BEFORE warehouse reversal so destination FC stock is also reversed cleanly
+        from app.models.schema import StockTransfer
+        linked_transfer = db.query(StockTransfer).filter(StockTransfer.invoice_id == sale.id).first()
+        dest_warehouse_id = None
+        dest_company_id = None
+        if linked_transfer:
+            dest_company_id = linked_transfer.to_company_id
+            if linked_transfer.destination_warehouse_id:
+                dw = db.query(Warehouse).filter(Warehouse.id == linked_transfer.destination_warehouse_id).first()
+            else:
+                dw = _resolve_default_warehouse(db, linked_transfer.to_company_id)
+            if dw:
+                dest_warehouse_id = dw.id
+
         # If warehouse changed, reverse previous inventory deductions from the old warehouse
         if warehouse_changed and not payload.skip_inventory_update:
             for old_it in sale.items:
@@ -1862,6 +1880,26 @@ def update_sale(
                     },
                     allow_negative_stock=True
                 )
+                if linked_transfer and dest_warehouse_id:
+                    _ensure_destination_product(db, dest_company_id, product=product)
+                    InventoryEventEngine.process_event(
+                        db=db,
+                        company_id=dest_company_id,
+                        product_sku=product.sku,
+                        warehouse_id=dest_warehouse_id,
+                        quantity=old_it.quantity,
+                        event_type="TRANSFER_OUT",
+                        source="INVOICE_EDIT_WH_REVERSAL",
+                        reference_id=sale.bill_number,
+                        metadata_payload={
+                            "operation_id": f"REVERSAL_WH_TRF_{sale.id}_{product.sku}_{uuid4().hex[:8]}",
+                            "sale_id": sale.id,
+                            "reverted_from_wh": dest_warehouse_id,
+                            "reverted_qty": old_it.quantity,
+                            "linked_transfer": linked_transfer.id,
+                        },
+                        allow_negative_stock=True
+                    )
 
         # Update seller snapshot if warehouse is specified
         if default_warehouse:
@@ -1881,20 +1919,6 @@ def update_sale(
                     sale.company_phone_snapshot = wh.phone_number
                 if wh.email:
                     sale.company_email_snapshot = wh.email
-
-        # 2.5 Resolve linked transfer (for inter-company edits)
-        from app.models.schema import StockTransfer
-        linked_transfer = db.query(StockTransfer).filter(StockTransfer.invoice_id == sale.id).first()
-        dest_warehouse_id = None
-        dest_company_id = None
-        if linked_transfer:
-            dest_company_id = linked_transfer.to_company_id
-            if linked_transfer.destination_warehouse_id:
-                dw = db.query(Warehouse).filter(Warehouse.id == linked_transfer.destination_warehouse_id).first()
-            else:
-                dw = _resolve_default_warehouse(db, linked_transfer.to_company_id)
-            if dw:
-                dest_warehouse_id = dw.id
 
         # 3. Item Delta Calculation
         invoice_pref = (payload.invoice_prefix or "").strip().upper()
@@ -2166,6 +2190,9 @@ def update_sale(
 
         if linked_transfer:
             linked_transfer.total_value = payload.grand_total or sale.grand_total
+
+        if payload.idempotency_key:
+            sale.execution_idempotency_key = payload.idempotency_key
 
         db.commit()
         return {"message": "Invoice updated successfully"}

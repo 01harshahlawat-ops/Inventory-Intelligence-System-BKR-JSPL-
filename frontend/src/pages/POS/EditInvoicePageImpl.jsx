@@ -179,6 +179,7 @@ const EditInvoicePage = () => {
   const [syncing, setSyncing] = useState(false);
 
   const idempotencyKeyRef = useRef(window.crypto.randomUUID());
+  const isSubmittingRef = useRef(false);
 
   const queryClient = useQueryClient();
   const { data: activeWarehouses = [] } = useQuery({
@@ -507,6 +508,8 @@ const EditInvoicePage = () => {
       return res.data;
     },
     onSuccess: (data) => {
+      isSubmittingRef.current = false;
+      idempotencyKeyRef.current = window.crypto.randomUUID();
       queryClient.invalidateQueries({ queryKey: ['inventory'] });
       queryClient.invalidateQueries({ queryKey: ['sales'] });
       queryClient.invalidateQueries({ queryKey: ['sale', id] });
@@ -515,6 +518,7 @@ const EditInvoicePage = () => {
       navigate(`/sales/${id}/invoice`);
     },
     onError: (err) => {
+      isSubmittingRef.current = false;
       handleApiError(err, "Update failed");
     }
   });
@@ -610,7 +614,7 @@ const EditInvoicePage = () => {
   };
 
   const handleCheckout = () => {
-    if (cart.length === 0 || checkoutMutation.isPending) return;
+    if (isSubmittingRef.current || cart.length === 0 || checkoutMutation.isPending) return;
     if (hasUnconfirmedGst) {
       setError("Please confirm the 0% GST rate for highlighted items.");
       return;
@@ -708,6 +712,7 @@ const EditInvoicePage = () => {
       })),
     };
 
+    isSubmittingRef.current = true;
     checkoutMutation.mutate(payload);
   };
 
