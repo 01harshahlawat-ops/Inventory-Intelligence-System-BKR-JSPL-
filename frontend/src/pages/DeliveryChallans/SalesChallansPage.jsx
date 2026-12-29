@@ -7,6 +7,7 @@ import useCompanyStore from '../../stores/useCompanyStore';
 import { posService } from '../../services/pos';
 import { warehouseService } from '../../services/warehouse';
 import { deliveryChallanService } from '../../services/deliveryChallanService';
+import { reportsService } from '../../services/reports';
 import { downloadInvoicePdf } from '../../services/invoicePdfService';
 import api from '../../services/api';
 import { formatDate } from '../../utils/dateUtils';
@@ -44,6 +45,7 @@ export default function SalesChallansPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [editingChallan, setEditingChallan] = useState(null);
+  const [exportingFormat, setExportingFormat] = useState(null);
   const challanPrintRef = useRef(null);
 
   // Creator State
@@ -486,6 +488,42 @@ export default function SalesChallansPage() {
       toast.error(err.response?.data?.detail || err.message || 'Conversion failed');
     } finally {
       setConverting(false);
+    }
+  };
+
+  const handleExportRegister = async (format) => {
+    setExportingFormat(format);
+    try {
+      const response = await reportsService.downloadSeriesReport({
+        reportType: 'sales_challans',
+        series: 'SCH',
+        dateFrom: dateFrom || undefined,
+        dateTo: dateTo || undefined,
+        format,
+      });
+      const contentDisposition = response.headers['content-disposition'] || '';
+      let filename = `Sales_Challan_Register.${format === 'excel' ? 'xlsx' : 'csv'}`;
+      const match = contentDisposition.match(/filename="?([^"]+)"?/);
+      if (match && match[1]) filename = match[1];
+      const blob = new Blob([response.data], {
+        type:
+          format === 'excel'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv;charset=utf-8;',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.parentNode.removeChild(link);
+      window.URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${filename}`);
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || 'Failed to export Sales Challan Register');
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -1052,6 +1090,24 @@ export default function SalesChallansPage() {
                   Clear
                 </button>
               )}
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={Boolean(exportingFormat)}
+                onClick={() => handleExportRegister('csv')}
+                title="Download Sales Challan Register as CSV"
+              >
+                <FiDownload /> {exportingFormat === 'csv' ? 'Exporting...' : 'CSV'}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryBtn}
+                disabled={Boolean(exportingFormat)}
+                onClick={() => handleExportRegister('excel')}
+                title="Download Sales Challan Register as Excel (.xlsx)"
+              >
+                <FiDownload /> {exportingFormat === 'excel' ? 'Exporting...' : 'Excel'}
+              </button>
               <button
                 type="button"
                 className={styles.primaryBtn}

@@ -16,7 +16,8 @@ from app.models.schema import (
     AmazonLiveAllocation, AmazonNetworkType, AllocationStatus, ReportHistory,
     Purchase, PurchaseItem, Vendor,
     SalesReturn, SalesReturnItem, AmazonReturn,
-    FCReturn, FCReturnItem, InventoryMovement, StateHub
+    FCReturn, FCReturnItem, InventoryMovement, StateHub,
+    DeliveryChallan, DeliveryChallanItem
 )
 from app.utils.date_utils import parse_date_param
 
@@ -5012,6 +5013,290 @@ class SeriesReportService:
         return content_bytes, filename, media_type, len(data_rows)
 
     @staticmethod
+    def generate_sales_challan_register(
+        db: Session,
+        company_id: Optional[int] = None,
+        date_from: Optional[Union[date, str]] = None,
+        date_to: Optional[Union[date, str]] = None,
+        file_format: str = "csv",
+        warehouse_ids: Optional[Union[str, List[int]]] = None,
+    ) -> Tuple[Union[str, bytes], str, str, int]:
+        """
+        Generates the 45-column Sales Challan Register (SCH / CH series) in Accountant format
+        with bill-wise subtotals, conversion bill references, and grand totals.
+        """
+        date_from = parse_date_param(date_from)
+        date_to = parse_date_param(date_to)
+        d_from_str = date_from.strftime("%d/%m/%Y") if date_from else "01/04/2026"
+        d_to_str = date_to.strftime("%d/%m/%Y") if date_to else datetime.utcnow().strftime("%d/%m/%Y")
+        title_str = f"SALES CHALLAN REGISTER From {d_from_str} to {d_to_str}"
+
+        is_wh_subset, selected_wh_ids, _ = SeriesReportService._parse_warehouse_filter(
+            db, company_id, warehouse_ids
+        )
+
+        q = (
+            db.query(DeliveryChallan)
+            .options(selectinload(DeliveryChallan.items))
+        )
+        if company_id:
+            q = q.filter(DeliveryChallan.company_id == company_id)
+
+        date_col = func.coalesce(DeliveryChallan.challan_date, DeliveryChallan.created_at)
+        if date_from:
+            q = q.filter(date_col >= datetime.combine(date_from, datetime.min.time()))
+        if date_to:
+            q = q.filter(date_col <= datetime.combine(date_to, datetime.max.time()))
+
+        all_challans = q.order_by(date_col.asc(), DeliveryChallan.id.asc()).all()
+        challans = [
+            c for c in all_challans
+            if (
+                (isinstance(c.shipping_snapshot, dict) and c.shipping_snapshot.get("challan_type") == "SALES_CHALLAN")
+                or (c.challan_number or "").upper().startswith(("SCH-", "CH-"))
+            )
+            and (c.status or "").strip().lower() != "cancelled"
+        ]
+
+        if is_wh_subset:
+            wh_id_set = set(selected_wh_ids)
+            challans = [
+                c for c in challans
+                if isinstance(c.shipping_snapshot, dict) and c.shipping_snapshot.get("warehouse_id") in wh_id_set
+            ]
+
+        sale_ids = [c.sale_id for c in challans if c.sale_id]
+        conv_inv_map: Dict[int, str] = {}
+        if sale_ids:
+            for sid, ino, bno in db.query(Sale.id, Sale.invoice_number, Sale.bill_number).filter(Sale.id.in_(sale_ids)).all():
+                conv_inv_map[sid] = ino or bno or ""
+
+        comp = db.query(Company).filter(Company.id == company_id).first() if company_id else None
+        origin_state = "Chandigarh"
+        origin_city = "Chandigarh"
+        if comp and getattr(comp, "state", None) and str(comp.state).strip():
+            origin_state = str(comp.state).strip().title()
+        elif company_id:
+            central_hub = db.query(StateHub).filter(StateHub.company_id == company_id, StateHub.state.isnot(None)).first()
+            if central_hub and (central_hub.state or "").strip():
+                origin_state = central_hub.state.strip().title()
+                if (central_hub.city or "").strip():
+                    origin_city = central_hub.city.strip().title()
+
+        prod_q = db.query(Product)
+        if company_id:
+            prod_q = prod_q.filter(Product.company_id == company_id)
+        prods = prod_q.all()
+        prod_by_id = {p.id: p for p in prods}
+        prod_by_sku = {p.sku.strip().upper(): p for p in prods if p.sku}
+
+        data_rows: List[List[Any]] = []
+        sno = 0
+        grand_qty = 0
+        grand_gross = 0.0
+        grand_sgst = 0.0
+        grand_cgst = 0.0
+        grand_igst = 0.0
+        grand_net = 0.0
+        grand_disc = 0.0
+        grand_cash = 0.0
+
+        for ch in challans:
+            ship = ch.shipping_snapshot if isinstance(ch.shipping_snapshot, dict) else {}
+            buyer = ch.buyer_snapshot if isinstance(ch.buyer_snapshot, dict) else {}
+            extras_list = ship.get("item_extras") if isinstance(ship.get("item_extras"), list) else []
+            extras_by_idx = {int(ex.get("index", i)): ex for i, ex in enumerate(extras_list) if isinstance(ex, dict)}
+
+            ch_dt = ch.challan_date or ch.created_at or datetime.utcnow()
+            ch_dt_str = ch_dt.strftime("%d/%m/%Y")
+            bill_no = ch.challan_number or f"CH-{ch.id}"
+            conv_inv = conv_inv_map.get(ch.sale_id, "") if ch.sale_id else ""
+            is_converted = bool(ch.sale_id) or (ch.status or "").strip().lower() == "converted"
+            status_note = f"Converted ({conv_inv})" if is_converted and conv_inv else ("Converted" if is_converted else "Active")
+
+            party_name = (buyer.get("name") or "Cash Customer").strip()
+            cust_gstin = (buyer.get("gstin") or "").strip()
+            dest_state = (buyer.get("state") or buyer.get("place_of_supply") or origin_state).strip()
+            is_inter_state = bool(ship.get("is_inter_state")) or (dest_state.lower() != origin_state.lower())
+            payment_terms = (buyer.get("payment_terms") or "CREDIT").strip().upper()
+            godown_name = (ship.get("warehouse_name") or ship.get("warehouse_code") or "Chandigarh").strip()
+
+            b_qty = 0
+            b_gross = 0.0
+            b_sgst = 0.0
+            b_cgst = 0.0
+            b_igst = 0.0
+            b_net = 0.0
+            b_disc = 0.0
+
+            for idx_item, it in enumerate(ch.items):
+                sno += 1
+                ex = extras_by_idx.get(idx_item, {})
+                sku_u = (it.sku_snapshot or "").strip().upper()
+                prod = prod_by_id.get(it.product_id) or prod_by_sku.get(sku_u)
+
+                item_code = it.sku_snapshot or (prod.sku if prod else "")
+                item_name = it.product_name_snapshot or (prod.name if prod else item_code)
+                hsn_code = (it.hsn_snapshot or (prod.hsn if prod else "") or "").strip()
+                hsn_desc = (prod.category if prod and prod.category else "Other")
+                pack_size = (ex.get("pack_grade") or it.unit_snapshot or (prod.unit if prod else "") or "PCS").strip()
+
+                qty = int(it.quantity or 0)
+                unit_rate = round(float(it.unit_price or 0.0), 2)
+                gst_rate = float(it.tax_rate if it.tax_rate is not None else (prod.default_gst_rate if prod and prod.default_gst_rate is not None else 18.0))
+                cd_pct = float(ex.get("cd_percent") or 0.0)
+                disc_amt = round(float(ex.get("discount_amount") or 0.0), 2)
+
+                if ex.get("taxable_amount") is not None:
+                    gross_amt = round(float(ex["taxable_amount"]), 2)
+                else:
+                    raw_gross = unit_rate * qty
+                    if cd_pct > 0 and disc_amt == 0.0:
+                        disc_amt = round(raw_gross * (cd_pct / 100.0), 2)
+                    gross_amt = round(max(0.0, raw_gross - disc_amt), 2)
+
+                tax_amt = round(float(it.tax_amount or 0.0), 2)
+                net_amt = round(float(it.total_price or (gross_amt + tax_amt)), 2)
+
+                if abs(gst_rate) <= 0.005:
+                    group_tax = "GST TAXFREE"
+                    sgst = cgst = igst = 0.0
+                    tax_3 = "0.00"
+                    tax_region = "IGST" if is_inter_state else "CGST/SGST"
+                elif is_inter_state:
+                    sgst = cgst = 0.0
+                    igst = round(float(ex.get("igst") if ex.get("igst") is not None else tax_amt), 2)
+                    tax_3 = f"{gst_rate:.2f}"
+                    tax_region = "IGST"
+                    group_tax = f"GST {gst_rate:.2f}%"
+                else:
+                    sgst = round(float(ex.get("sgst") if ex.get("sgst") is not None else (tax_amt / 2.0)), 2)
+                    cgst = round(float(ex.get("cgst") if ex.get("cgst") is not None else (tax_amt - sgst)), 2)
+                    igst = 0.0
+                    tax_3 = f"{(gst_rate / 2.0):.2f}"
+                    tax_region = "CGST/SGST"
+                    group_tax = f"GST {gst_rate:.2f}%"
+
+                pur_rate = float(prod.item_rate) if (prod and prod.item_rate and float(prod.item_rate) > 0) else 0.0
+                pur_rate_str = f"{round(pur_rate, 2):g}" if pur_rate > 0 else ""
+                rate_1_str = f"{pur_rate:.4f}" if pur_rate > 0 else ""
+                sch_val = str(ex.get("sch_value") or "").strip()
+
+                row = [
+                    sno,
+                    bill_no,
+                    ch_dt_str,
+                    item_code,
+                    item_name,
+                    hsn_code,
+                    group_tax,
+                    cust_gstin,
+                    dest_state,
+                    party_name,
+                    pack_size,
+                    qty,
+                    unit_rate,
+                    gross_amt,
+                    sgst if sgst > 0 else "",
+                    cgst if cgst > 0 else "",
+                    igst if igst > 0 else "",
+                    "",
+                    round(cd_pct, 2) if cd_pct > 0 else "",
+                    "",
+                    tax_3,
+                    net_amt,
+                    disc_amt if disc_amt > 0 else "",
+                    net_amt if payment_terms == "CASH" else "",
+                    tax_region,
+                    sch_val,
+                    status_note,
+                    (ch.remarks or "").strip(),
+                    (ch.eway_bill or "").strip(),
+                    (buyer.get("mobile") or buyer.get("phone") or "").strip(),
+                    (buyer.get("email") or "").strip(),
+                    "",
+                    "",
+                    conv_inv,
+                    godown_name,
+                    pur_rate_str,
+                    rate_1_str,
+                    "",
+                    (ch.transport_mode or "BY HAND").strip(),
+                    (buyer.get("place_of_supply") or dest_state),
+                    (buyer.get("address") or "").strip(),
+                    origin_city,
+                    origin_state,
+                    hsn_code,
+                    hsn_desc,
+                ]
+                data_rows.append(row)
+
+                b_qty += qty
+                b_gross += gross_amt
+                b_sgst += sgst
+                b_cgst += cgst
+                b_igst += igst
+                b_net += net_amt
+                b_disc += disc_amt
+
+            if ch.items:
+                bill_net_final = float(ship.get("net_amount")) if ship.get("net_amount") is not None else b_net
+                cash_val = bill_net_final if payment_terms == "CASH" else 0.0
+                subtotal_row = [
+                    "", "BILL NO. WISE TOTALS",
+                    "", "", "", "", "", "", "", "", "",
+                    b_qty, "", round(b_gross, 2),
+                    round(b_sgst, 2) if b_sgst > 0 else "",
+                    round(b_cgst, 2) if b_cgst > 0 else "",
+                    round(b_igst, 2) if b_igst > 0 else "",
+                    "", "", "", "", round(bill_net_final, 2),
+                    round(b_disc, 2) if b_disc > 0 else "",
+                    round(cash_val, 2) if cash_val > 0 else "",
+                    "", "", "", "", "", "", "", "", "", "", "",
+                    "", "", "", "", "", "", "", "", "", ""
+                ]
+                data_rows.append(subtotal_row)
+
+                grand_qty += b_qty
+                grand_gross += b_gross
+                grand_sgst += b_sgst
+                grand_cgst += b_cgst
+                grand_igst += b_igst
+                grand_net += _round_whole(bill_net_final)
+                grand_disc += b_disc
+                if payment_terms == "CASH":
+                    grand_cash += _round_whole(bill_net_final)
+
+        if sno > 0:
+            grand_total_row = [
+                "", "GRAND TOTALS",
+                "", "", "", "", "", "", "", "", "",
+                grand_qty, "", round(grand_gross, 2),
+                round(grand_sgst, 2) if grand_sgst > 0 else "",
+                round(grand_cgst, 2) if grand_cgst > 0 else "",
+                round(grand_igst, 2) if grand_igst > 0 else "",
+                "", "", "", "", round(grand_net, 2),
+                round(grand_disc, 2) if grand_disc > 0 else "",
+                round(grand_cash, 2) if grand_cash > 0 else "",
+                "", "", "", "", "", "", "", "", "", "", "",
+                "", "", "", "", "", "", "", "", "", ""
+            ]
+            data_rows.append(grand_total_row)
+
+        timestamp_str = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        filename_base = f"Sales_Challan_Register_{timestamp_str}"
+        return SeriesReportService._export_dataset(
+            db=db,
+            company_id=company_id,
+            data_rows=data_rows,
+            title_str=title_str,
+            filename_base=filename_base,
+            sheet_title="Challan_Reg",
+            report_type_label="Sales Challan Register",
+            file_format=file_format,
+        )
+
+    @staticmethod
     def generate_accountant_report(
         db: Session,
         report_type: str = "sales",
@@ -5074,6 +5359,15 @@ class SeriesReportService:
                 db=db,
                 company_id=company_id,
                 series=series,
+                date_from=date_from,
+                date_to=date_to,
+                file_format=file_format,
+                warehouse_ids=warehouse_ids,
+            )
+        elif rt in ("sales_challans", "sales-challans", "sales_challan", "challans", "challan_register"):
+            return SeriesReportService.generate_sales_challan_register(
+                db=db,
+                company_id=company_id,
                 date_from=date_from,
                 date_to=date_to,
                 file_format=file_format,
