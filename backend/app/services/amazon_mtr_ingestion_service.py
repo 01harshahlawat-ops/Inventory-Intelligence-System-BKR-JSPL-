@@ -2,7 +2,7 @@ import os
 import io
 import re
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 import psycopg2
 from psycopg2.extras import execute_values
@@ -40,20 +40,26 @@ def clean_float(val):
         return None
 
 
+def _to_naive_ist(dt_val: datetime) -> datetime:
+    if dt_val.tzinfo is not None:
+        dt_val = dt_val.astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+    return dt_val.replace(microsecond=0)
+
+
 def clean_dt(val):
     if pd.isna(val) or val is None:
         return None
     if isinstance(val, pd.Timestamp):
-        return val.to_pydatetime().replace(microsecond=0)
+        return _to_naive_ist(val.to_pydatetime())
     if isinstance(val, datetime):
-        return val.replace(microsecond=0)
+        return _to_naive_ist(val)
     try:
         s = str(val).strip()
         is_iso = bool(re.match(r"^\d{4}-\d{2}-\d{2}", s))
         dt = pd.to_datetime(s, dayfirst=not is_iso)
         if pd.isna(dt):
             return None
-        return dt.to_pydatetime().replace(microsecond=0)
+        return _to_naive_ist(dt.to_pydatetime())
     except Exception:
         return None
 
@@ -90,7 +96,12 @@ def deduce_warehouse_id(
         wcode = str(mtr_wh_code).strip().upper()
         if wcode in wh_code_to_id:
             return wh_code_to_id[wcode]
-    if f_channel and str(f_channel).strip().upper() == "MFN":
+        if company_id == 2:
+            if wcode.startswith("BLR") and "KARNATAKA" in wh_code_to_id:
+                return wh_code_to_id["KARNATAKA"]
+            if wcode in ("VSHB", "IN") and "BKR_CENTRAL" in wh_code_to_id:
+                return wh_code_to_id["BKR_CENTRAL"]
+    if f_channel and str(f_channel).strip().upper() in ("MFN", "MERCHANT"):
         if company_id == 3 and "IN" in wh_code_to_id:
             return wh_code_to_id["IN"]
         if company_id == 2 and "BKR_CENTRAL" in wh_code_to_id:
@@ -102,12 +113,22 @@ def map_transaction_status(tx_type):
     if not tx_type:
         return "SHIPPED"
     t = str(tx_type).strip().lower()
-    if t == "shipment":
+    if t in ("shipment", "shipped", "delivered", "completed"):
         return "SHIPPED"
-    elif t in ("refund", "return"):
+    elif t in ("refund", "return", "returned", "refunded"):
         return "RETURNED"
-    elif t in ("cancel", "cancelled", "freereplacement"):
+    elif t in ("cancel", "cancelled", "canceled", "freereplacement"):
         return "CANCELLED"
+    elif "unshipped" in t:
+        return "UNSHIPPED"
+    elif "pending" in t:
+        return "PENDING"
+    elif "cancel" in t:
+        return "CANCELLED"
+    elif "return" in t or "refund" in t:
+        return "RETURNED"
+    elif "shipped" in t or "delivered" in t:
+        return "SHIPPED"
     return "SHIPPED"
 
 
@@ -119,16 +140,22 @@ def _load_mtr_dataframe(
         try:
             return pd.read_excel(io.BytesIO(file_bytes))
         except Exception:
-            try:
-                df = pd.read_csv(io.BytesIO(file_bytes))
-                if len(df.columns) <= 1:
-                    df = pd.read_csv(io.BytesIO(file_bytes), sep="\t")
-                return df
-            except Exception:
-                return pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python")
+            for enc in ("utf-8-sig", "utf-8", "latin1"):
+                try:
+                    df = pd.read_csv(io.BytesIO(file_bytes), sep="\t", encoding=enc)
+                    if len(df.columns) > 1:
+                        return df
+                    df = pd.read_csv(io.BytesIO(file_bytes), encoding=enc)
+                    if len(df.columns) > 1:
+                        return df
+                except Exception:
+                    continue
+            return pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python")
     elif file_path and os.path.exists(file_path):
         if file_path.endswith(".csv"):
             return pd.read_csv(file_path)
+        if file_path.endswith((".tsv", ".txt")):
+            return pd.read_csv(file_path, sep="\t")
         return pd.read_excel(file_path)
     else:
         raise ValueError("Either file_bytes or a valid file_path must be provided.")
@@ -190,6 +217,10 @@ def _parse_mtr_context(
                 return row_obj.get(orig_col)
         return None
 
+    is_mtr_file = any(
+        k in col_lookup for k in ("transactiontype", "invoicenumber", "creditnoteno", "taxexclusivegross")
+    )
+
     overrides_clean: Dict[str, str] = {}
     if sku_overrides:
         for k, v in sku_overrides.items():
@@ -210,17 +241,19 @@ def _parse_mtr_context(
             wh_meta_by_id[wid] = {"id": wid, "code": wcode or f"WH{wid}", "name": wname or wcode or f"Warehouse {wid}", "company_id": wcomp}
 
         # Load catalog per company (strict SKU variant matching)
-        cur.execute("SELECT id, company_id, sku, name, brand, barcode FROM products;")
+        cur.execute("SELECT id, company_id, sku, name, brand, barcode, default_gst_rate, hsn FROM products;")
         known_skus_by_comp: Dict[int, Dict[str, str]] = {}
         name_to_sku_by_comp: Dict[int, Dict[str, str]] = {}
         prod_id_by_comp_sku: Dict[Tuple[int, str], int] = {}
+        prod_meta_by_comp_sku: Dict[Tuple[int, str], Tuple[float, Optional[str]]] = {}
         catalog_by_comp: Dict[int, List[Dict[str, Any]]] = {}
-        for pid, pcomp, psku, pname, pbrand, pbarcode in cur.fetchall():
+        for pid, pcomp, psku, pname, pbrand, pbarcode, pgst, phsn in cur.fetchall():
             if not psku:
                 continue
             sk_u = " ".join(psku.strip().upper().split())
             known_skus_by_comp.setdefault(pcomp, {})[sk_u] = psku.strip()
             prod_id_by_comp_sku[(pcomp, sk_u)] = pid
+            prod_meta_by_comp_sku[(pcomp, sk_u)] = (float(pgst) if pgst is not None else 18.0, clean_hsn(phsn))
             if pname:
                 name_to_sku_by_comp.setdefault(pcomp, {})[pname.strip().upper()] = psku.strip()
             catalog_by_comp.setdefault(pcomp, []).append({
@@ -233,19 +266,22 @@ def _parse_mtr_context(
 
         # Preload existing allocations scoped by company_id
         cur.execute("""
-            SELECT id, company_id, order_id, sku, amazon_line_item_id, warehouse_id, status
+            SELECT id, company_id, order_id, sku, amazon_line_item_id, warehouse_id, status, closed, invoice_number
             FROM amazon_live_allocations;
         """)
         existing_records = cur.fetchall()
 
         db_by_order_sku_status = {}
         db_by_line_item_id = {}
+        locked_db_ids = set()
         for row in existing_records:
-            rec_id, rec_comp_id, o_id, sku_db, line_id, wid, stat = row
+            rec_id, rec_comp_id, o_id, sku_db, line_id, wid, stat, is_cl, inv_db = row
             o_clean = (o_id or "").strip()
             s_clean = " ".join((sku_db or "").strip().upper().split())
             l_clean = (line_id or "").strip()
             stat_clean = (stat or "").strip().upper()
+            if is_cl or (inv_db and str(inv_db).strip()):
+                locked_db_ids.add(rec_id)
             if o_clean and s_clean and stat_clean:
                 if (rec_comp_id, o_clean, s_clean, stat_clean) not in db_by_order_sku_status:
                     db_by_order_sku_status[(rec_comp_id, o_clean, s_clean, stat_clean)] = rec_id
@@ -272,8 +308,13 @@ def _parse_mtr_context(
             raw_sku_upper = " ".join(raw_sku.upper().split())
             item_desc = clean_str(_get(row, "Item Description", "item-description", "Product Name", "product-name")) or ""
 
-            seller_gstin = clean_str(_get(row, "Seller Gstin", "seller-gstin")) or ""
-            company_id = 2 if seller_gstin.startswith("04AEFPS") else (target_company_id or 3)
+            seller_gstin = (clean_str(_get(row, "Seller Gstin", "seller-gstin")) or "").upper()
+            if "AEFPS" in seller_gstin:
+                company_id = 2
+            elif "AAFCJ" in seller_gstin:
+                company_id = 3
+            else:
+                company_id = target_company_id or 3
             detected_company_ids.add(company_id)
 
             known_skus = known_skus_by_comp.get(company_id, {})
@@ -289,8 +330,9 @@ def _parse_mtr_context(
 
             sku_upper = " ".join((canonical_sku or raw_sku_upper).strip().upper().split())
             mapped_prod_id = prod_id_by_comp_sku.get((company_id, sku_upper))
+            prod_gst_pct, prod_hsn = prod_meta_by_comp_sku.get((company_id, sku_upper), (18.0, None))
 
-            raw_line_id = clean_str(_get(row, "Shipment Item Id", "shipment-item-id", "Order Item Id"))
+            raw_line_id = clean_str(_get(row, "Shipment Item Id", "shipment-item-id", "Order Item Id", "order-item-id"))
             if raw_line_id and "." in raw_line_id:
                 try:
                     raw_line_id = str(int(float(raw_line_id)))
@@ -298,35 +340,47 @@ def _parse_mtr_context(
                     pass
             inv_num = clean_str(_get(row, "Invoice Number", "invoice-number"))
             if not raw_line_id:
-                raw_line_id = f"MTR_{order_id}_{sku_upper}_{inv_num or 'NOINV'}"
+                prefix_tag = "MTR" if is_mtr_file else "ORD"
+                raw_line_id = f"{prefix_tag}_{order_id}_{sku_upper}_{inv_num or 'NOINV'}"
 
             tx_type = clean_str(_get(row, "Transaction Type", "transaction-type"))
+            if not tx_type and not is_mtr_file:
+                tx_type = clean_str(_get(row, "Order Status", "order-status", "Item Status", "item-status", "Status", "status"))
             status = map_transaction_status(tx_type)
             tx_lower = (tx_type or "").lower()
 
-            if tx_lower == "refund":
+            if status == "RETURNED":
                 cnt = ref_counts.get((order_id, raw_line_id), 0) + 1
                 ref_counts[(order_id, raw_line_id)] = cnt
                 line_item_id = f"{raw_line_id}_REF_{cnt}" if cnt > 1 else f"{raw_line_id}_REF"
-            elif tx_lower in ("cancel", "cancelled", "canceled"):
-                cnt = cancel_counts.get((order_id, raw_line_id), 0) + 1
-                cancel_counts[(order_id, raw_line_id)] = cnt
-                line_item_id = f"{raw_line_id}_CANCEL_{cnt}" if cnt > 1 else f"{raw_line_id}_CANCEL"
             elif tx_lower == "freereplacement":
                 cnt = repl_counts.get((order_id, raw_line_id), 0) + 1
                 repl_counts[(order_id, raw_line_id)] = cnt
                 line_item_id = f"{raw_line_id}_REPL_{cnt}" if cnt > 1 else f"{raw_line_id}_REPL"
+            elif status == "CANCELLED":
+                cnt = cancel_counts.get((order_id, raw_line_id), 0) + 1
+                cancel_counts[(order_id, raw_line_id)] = cnt
+                line_item_id = f"{raw_line_id}_CANCEL_{cnt}" if cnt > 1 else f"{raw_line_id}_CANCEL"
             else:
                 line_item_id = raw_line_id
+
+            order_date = clean_dt(_get(row, "Order Date", "order-date", "Purchase Date", "purchase-date"))
             inv_date = clean_dt(_get(row, "Invoice Date", "invoice-date"))
             ship_date = clean_dt(_get(row, "Shipment Date", "shipment-date"))
-            if tx_lower == "refund":
+            if not is_mtr_file:
+                last_upd = clean_dt(_get(row, "Last Updated Date", "last-updated-date", "Dispatch Date", "dispatch-date"))
+                if not ship_date and status in ("SHIPPED", "RETURNED"):
+                    ship_date = last_upd or order_date
+                if not inv_date:
+                    inv_date = ship_date or order_date
+            if not order_date:
+                order_date = inv_date or ship_date
+            if status == "RETURNED":
                 cn_date = clean_dt(_get(row, "Credit Note Date", "credit-note-date"))
                 if cn_date:
                     ship_date = cn_date
-            if ship_date and tx_lower in ("shipment", "refund"):
+            if ship_date and status in ("SHIPPED", "RETURNED"):
                 ship_month_counts[(ship_date.year, ship_date.month)] = ship_month_counts.get((ship_date.year, ship_date.month), 0) + 1
-            order_date = clean_dt(_get(row, "Order Date", "order-date")) or inv_date
 
             for dt_cand in (ship_date, inv_date, order_date):
                 if dt_cand:
@@ -340,10 +394,12 @@ def _parse_mtr_context(
                 wh_code_to_id.setdefault("IN", 38)
                 wh_code_to_id.setdefault("VSHB", 14)
                 default_wh_id = 14
+            elif company_id == 2:
+                default_wh_id = wh_code_to_id.get("BKR_CENTRAL") or next(iter(wh_code_to_id.values()), 39)
             else:
                 default_wh_id = next(iter(wh_code_to_id.values()), 14)
 
-            mtr_wh_code = clean_str(_get(row, "Warehouse Id", "warehouse-id", "Fulfillment Center Id"))
+            mtr_wh_code = clean_str(_get(row, "Warehouse Id", "warehouse-id", "Fulfillment Center Id", "fc"))
             f_channel = clean_str(_get(row, "Fulfillment Channel", "fulfillment-channel")) or ""
             warehouse_id = deduce_warehouse_id(
                 inv_num,
@@ -356,12 +412,16 @@ def _parse_mtr_context(
 
             is_mfn = (
                 (company_id == 3 and warehouse_id == 38) or
+                (company_id == 2 and warehouse_id == wh_code_to_id.get("BKR_CENTRAL") and f_channel.upper() != "AMAZON") or
                 (inv_num and inv_num.startswith("IN-")) or
-                f_channel.upper() == "MFN"
+                f_channel.upper() in ("MFN", "MERCHANT")
             )
             amazon_network = "MFN" if is_mfn else "AFN"
 
-            qty = clean_int(_get(row, "Quantity", "quantity"), 1)
+            qty = clean_int(
+                _get(row, "Quantity", "quantity", "Quantity Purchased", "quantity-purchased", "Shipped Quantity", "quantity-shipped", "Qty"),
+                1,
+            )
             if status == "CANCELLED":
                 gross_amt = 0.0
                 tax_amt = 0.0
@@ -371,15 +431,30 @@ def _parse_mtr_context(
                 tax_amt = clean_float(_get(row, "Total Tax Amount", "total-tax-amount"))
                 net_amt = clean_float(_get(row, "Invoice Amount", "invoice-amount"))
 
+                if net_amt is None and gross_amt is None and not is_mtr_file:
+                    item_price = clean_float(_get(row, "Item Price", "item-price", "Selling Price", "Amount", "Total", "Total Amount", "Grand Total"))
+                    ship_price = clean_float(_get(row, "Shipping Price", "shipping-price")) or 0.0
+                    item_tax = clean_float(_get(row, "Item Tax", "item-tax", "Tax Amount", "Tax"))
+                    ship_tax = clean_float(_get(row, "Shipping Tax", "shipping-tax")) or 0.0
+                    if item_price is not None:
+                        if item_tax is not None and item_tax > 0:
+                            gross_amt = round(item_price + ship_price, 2)
+                            tax_amt = round(item_tax + ship_tax, 2)
+                            net_amt = round(gross_amt + tax_amt, 2)
+                        else:
+                            net_amt = round(item_price + ship_price, 2)
+                            gross_amt = round(net_amt / (1.0 + (prod_gst_pct / 100.0)), 2) if prod_gst_pct > 0 else net_amt
+                            tax_amt = round(net_amt - gross_amt, 2)
+
                 if net_amt is not None and gross_amt is None:
-                    gst_pct = 18.0
+                    gst_pct = prod_gst_pct
                     gst_val = _get(row, "gst_rate", "Gst Rate")
                     if gst_val is not None and pd.notna(gst_val):
-                        gst_pct = clean_float(gst_val) or 18.0
+                        gst_pct = clean_float(gst_val) or prod_gst_pct
                     gross_amt = round(net_amt / (1.0 + (gst_pct / 100.0)), 2)
                     tax_amt = round(net_amt - gross_amt, 2)
 
-            if not mapped_prod_id and status != "CANCELLED":
+            if not mapped_prod_id and status == "SHIPPED":
                 u_entry = unmapped_map.setdefault(raw_sku_upper, {
                     "raw_sku": raw_sku_upper,
                     "rows_count": 0,
@@ -390,11 +465,12 @@ def _parse_mtr_context(
                 u_entry["rows_count"] += 1
                 u_entry["total_qty"] += abs(qty)
 
-            buyer_name = clean_str(_get(row, "Buyer Name", "buyer-name", "Ship To Name"))
-            state_name = clean_str(_get(row, "Ship To State", "ship-to-state", "Customer Ship To State"))
-            hsn_code = clean_hsn(_get(row, "Hsn/sac", "hsn-sac", "Hsn"))
+            buyer_name = clean_str(_get(row, "Buyer Name", "buyer-name", "Ship To Name", "Recipient Name"))
+            state_name = clean_str(_get(row, "Ship To State", "ship-to-state", "Ship State", "ship-state", "Customer Ship To State"))
+            hsn_code = clean_hsn(_get(row, "Hsn/sac", "hsn-sac", "Hsn")) or prod_hsn
             cust_gstin = clean_str(_get(row, "Customer Bill To Gstid", "Customer Ship To Gstid", "Buyer Gstin", "customer-bill-to-gstid"))
 
+            is_closed_rec = bool(is_mtr_file or inv_num)
             item_key = (company_id, order_id, line_item_id)
             unified_records[item_key] = {
                 "company_id": company_id,
@@ -405,10 +481,11 @@ def _parse_mtr_context(
                 "raw_sku_upper": raw_sku_upper,
                 "product_id": mapped_prod_id,
                 "warehouse_id": warehouse_id,
-                "warehouse_code": (wh_meta_by_id.get(warehouse_id) or {}).get("code") or mtr_wh_code or "VSHB",
+                "warehouse_code": (wh_meta_by_id.get(warehouse_id) or {}).get("code") or mtr_wh_code or ("BKR_CENTRAL" if company_id == 2 else "VSHB"),
                 "amazon_network": amazon_network,
                 "qty": qty,
                 "status": status,
+                "closed": is_closed_rec,
                 "order_date": order_date,
                 "inv_num": inv_num,
                 "inv_date": inv_date,
@@ -439,9 +516,12 @@ def _parse_mtr_context(
 
     return {
         "row_count": row_count,
+        "is_mtr_file": is_mtr_file,
+        "file_mode": "mtr" if is_mtr_file else "orders_report",
         "unified_records": unified_records,
         "db_by_order_sku_status": db_by_order_sku_status,
         "db_by_line_item_id": db_by_line_item_id,
+        "locked_db_ids": locked_db_ids,
         "wh_meta_by_id": wh_meta_by_id,
         "existing_deducted_keys": existing_deducted_keys,
         "unmapped_skus": sorted(unmapped_map.values(), key=lambda x: (-x["rows_count"], x["raw_sku"])),
@@ -534,6 +614,7 @@ def preview_amazon_mtr(
 
     return {
         "filename": filename,
+        "file_mode": ctx.get("file_mode", "mtr"),
         "total_rows_parsed": ctx["row_count"],
         "date_from": ctx["date_from"],
         "date_to": ctx["date_to"],
@@ -602,9 +683,11 @@ def ingest_amazon_mtr(
         }
 
     ctx = _parse_mtr_context(df, target_company_id=target_company_id, sku_overrides=sku_overrides)
+    is_mtr_file = ctx["is_mtr_file"]
     unified_records = ctx["unified_records"]
     db_by_order_sku_status = ctx["db_by_order_sku_status"]
     db_by_line_item_id = ctx["db_by_line_item_id"]
+    locked_db_ids = ctx["locked_db_ids"]
     existing_deducted_keys = ctx["existing_deducted_keys"]
     row_count = ctx["row_count"]
 
@@ -644,7 +727,18 @@ def ingest_amazon_mtr(
                         matched_id = cand_id
                         break
 
+        elif not is_mtr_file and item_status in ("CANCELLED", "RETURNED"):
+            for cand_st in ("PENDING", "UNSHIPPED", "SHIPPED"):
+                if (item["company_id"], order_id, sku_upper, cand_st) in db_by_order_sku_status:
+                    cand_id = db_by_order_sku_status[(item["company_id"], order_id, sku_upper, cand_st)]
+                    if cand_id not in matched_db_ids:
+                        matched_id = cand_id
+                        break
+
         if matched_id:
+            if not is_mtr_file and not item["inv_num"] and matched_id in locked_db_ids:
+                matched_db_ids.add(matched_id)
+                continue
             matched_db_ids.add(matched_id)
             to_update.append((
                 matched_id,
@@ -655,7 +749,7 @@ def ingest_amazon_mtr(
                 item["qty"],
                 item["qty"],
                 item["status"],
-                True,
+                item["closed"],
                 item["order_date"],
                 item["inv_num"],
                 item["inv_date"],
@@ -679,7 +773,7 @@ def ingest_amazon_mtr(
                 item["qty"],
                 item["qty"],
                 item["status"],
-                True,
+                item["closed"],
                 item["order_date"],
                 item["inv_num"],
                 item["inv_date"],
@@ -778,60 +872,61 @@ def ingest_amazon_mtr(
             execute_values(cur, insert_query, chunk, page_size=1000)
             conn.commit()
 
-    # Bot cleanup: close un-invoiced SP-API/Halte stubs superseded by MTR rows or un-invoiced S02-* in MTR period
-    covered_order_skus = list({(v["company_id"], v["order_id"], v["sku_upper"]) for v in unified_records.values()})
-    if covered_order_skus:
-        execute_values(
-            cur,
-            """
-            UPDATE amazon_live_allocations AS a
-            SET status = 'CANCELLED'::"allocationstatus",
-                closed = TRUE,
-                allocated_qty = 0,
-                updated_at = NOW()
-            FROM (VALUES %s) AS v(company_id, order_id, sku)
-            WHERE a.company_id = v.company_id
-              AND a.order_id = v.order_id
-              AND UPPER(TRIM(a.sku)) = v.sku
-              AND (a.invoice_number IS NULL OR TRIM(a.invoice_number) = '')
-              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REF%%'
-              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_CANCEL%%'
-              AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REPL%%'
-              AND a.status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED');
-            """,
-            covered_order_skus,
-            page_size=1000,
-        )
-        conn.commit()
+    # Bot cleanup: close un-invoiced SP-API/Halte stubs superseded by official MTR rows
+    if is_mtr_file:
+        covered_order_skus = list({(v["company_id"], v["order_id"], v["sku_upper"]) for v in unified_records.values()})
+        if covered_order_skus:
+            execute_values(
+                cur,
+                """
+                UPDATE amazon_live_allocations AS a
+                SET status = 'CANCELLED'::"allocationstatus",
+                    closed = TRUE,
+                    allocated_qty = 0,
+                    updated_at = NOW()
+                FROM (VALUES %s) AS v(company_id, order_id, sku)
+                WHERE a.company_id = v.company_id
+                  AND a.order_id = v.order_id
+                  AND UPPER(TRIM(a.sku)) = v.sku
+                  AND (a.invoice_number IS NULL OR TRIM(a.invoice_number) = '')
+                  AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REF%%'
+                  AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_CANCEL%%'
+                  AND COALESCE(a.amazon_line_item_id, '') NOT ILIKE '%%_REPL%%'
+                  AND a.status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED');
+                """,
+                covered_order_skus,
+                page_size=1000,
+            )
+            conn.commit()
 
-    b2c_shipment_cnt = sum(
-        1 for v in unified_records.values()
-        if v["status"] == "SHIPPED" and not (v.get("cust_gstin") or "").strip()
-    )
-    dominant_ym = ctx.get("dominant_ym")
-    if b2c_shipment_cnt >= 5 and dominant_ym:
-        import calendar
-        last_day = calendar.monthrange(dominant_ym[0], dominant_ym[1])[1]
-        ym_start = f"{dominant_ym[0]:04d}-{dominant_ym[1]:02d}-01"
-        ym_end = f"{dominant_ym[0]:04d}-{dominant_ym[1]:02d}-{last_day:02d}"
-        comp_list = list({v["company_id"] for v in unified_records.values()})
-        cur.execute(
-            """
-            UPDATE amazon_live_allocations
-            SET status = 'CANCELLED'::"allocationstatus",
-                closed = TRUE,
-                allocated_qty = 0,
-                updated_at = NOW()
-            WHERE company_id = ANY(%s)
-              AND order_id ILIKE 'S02-%%'
-              AND (invoice_number IS NULL OR TRIM(invoice_number) = '')
-              AND status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED')
-              AND COALESCE(shipment_date, invoice_date, order_date) >= %s::timestamp
-              AND COALESCE(shipment_date, invoice_date, order_date) <= (%s::date + INTERVAL '1 day' - INTERVAL '1 second');
-            """,
-            (comp_list, ym_start, ym_end),
+        b2c_shipment_cnt = sum(
+            1 for v in unified_records.values()
+            if v["status"] == "SHIPPED" and not (v.get("cust_gstin") or "").strip()
         )
-        conn.commit()
+        dominant_ym = ctx.get("dominant_ym")
+        if b2c_shipment_cnt >= 5 and dominant_ym:
+            import calendar
+            last_day = calendar.monthrange(dominant_ym[0], dominant_ym[1])[1]
+            ym_start = f"{dominant_ym[0]:04d}-{dominant_ym[1]:02d}-01"
+            ym_end = f"{dominant_ym[0]:04d}-{dominant_ym[1]:02d}-{last_day:02d}"
+            comp_list = list({v["company_id"] for v in unified_records.values()})
+            cur.execute(
+                """
+                UPDATE amazon_live_allocations
+                SET status = 'CANCELLED'::"allocationstatus",
+                    closed = TRUE,
+                    allocated_qty = 0,
+                    updated_at = NOW()
+                WHERE company_id = ANY(%s)
+                  AND order_id ILIKE 'S02-%%'
+                  AND (invoice_number IS NULL OR TRIM(invoice_number) = '')
+                  AND status::text IN ('PENDING', 'UNSHIPPED', 'SHIPPED')
+                  AND COALESCE(shipment_date, invoice_date, order_date) >= %s::timestamp
+                  AND COALESCE(shipment_date, invoice_date, order_date) <= (%s::date + INTERVAL '1 day' - INTERVAL '1 second');
+                """,
+                (comp_list, ym_start, ym_end),
+            )
+            conn.commit()
 
     # Calculate summary
     shipment_items = [v for v in unified_records.values() if v["status"] == "SHIPPED"]

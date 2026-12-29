@@ -59,9 +59,9 @@ const InventoryBotPage = () => {
       <div ref={mtrSectionRef} id="upload-mtr-bot-section" style={{ marginTop: '1.5rem' }}>
         <Card>
           <div style={{ marginBottom: '1rem' }}>
-            <h3 style={{ margin: '0 0 0.35rem 0', fontSize: '1.05rem' }}>Upload Amazon MTR (End-of-Month / Anytime Inventory &amp; Reports Bot)</h3>
+            <h3 style={{ margin: '0 0 0.35rem 0', fontSize: '1.05rem' }}>Upload Amazon Orders Excel or MTR (Inventory &amp; Reports Bot)</h3>
             <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--color-neutral-600)' }}>
-              Cashiers can upload Amazon Seller Central GST MTR (B2C / B2B CSV or Excel) here at month-end or anytime. The Bot automatically reconciles Tax Invoice &amp; Credit Note numbers for Sales &amp; GGSR Return reports, deducts any un-reconciled warehouse/FC shipments without double-deducting, and queues returns for inspection.
+              Upload Seller Central GST MTR (B2C / B2B CSV/Excel) OR an Amazon All Orders / Order Report (Excel, CSV, TSV, TXT) anytime — ideal for BKR before SP-API is active or month-end reconciliation. The Bot marks Shipped/Cancelled orders, deducts warehouse/FC inventory without double-deducting, and updates Sales, 86-Col MTR, and Return reports.
             </p>
           </div>
           <MtrBotUploader inputId="page-inventory-bot-mtr-upload" />

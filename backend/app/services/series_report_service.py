@@ -3970,8 +3970,10 @@ class SeriesReportService:
                     if company_id in (None, 3):
                         return bool(ggsr_prefix_re.match(str(inv_no).strip()))
                     return True
-                # Only include un-invoiced (Pending MTR) Dec+ returns when warehouse/network confirms VSHB/IN/KWZ,
-                # keeping Oct/Nov historical GGSR sequences untouched.
+                # For BKR (company_id=2), allow any manual/Order-Excel/MTR return across dates;
+                # for JSPL (company_id=3), only include un-invoiced (Pending MTR) Dec+ returns for VSHB/IN/KWZ.
+                if company_id == 2:
+                    return True
                 if not r_dt or r_dt < datetime(2026, 12, 1):
                     return False
                 wh_c = wh_code_by_id.get(wh_id, "")
