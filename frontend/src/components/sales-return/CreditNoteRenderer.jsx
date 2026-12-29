@@ -40,7 +40,8 @@ const CreditNoteRenderer = forwardRef(({ returnData, onClose }, ref) => {
         )}
       </div>
 
-      <div className={styles.creditNoteContent}>
+      <div className="print-only">
+        <div className={styles.creditNoteContent}>
         {/* Header */}
         <div className={styles.headerContainer}>
           <div className={styles.companyInfo}>
@@ -283,6 +284,7 @@ const CreditNoteRenderer = forwardRef(({ returnData, onClose }, ref) => {
             <div className={styles.signatoryLabel}>For {company.name || 'JAGAN SHOPSMART PVT LTD'}</div>
             <div className={styles.signatoryLine}>Authorized Signatory</div>
           </div>
+        </div>
         </div>
       </div>
     </div>
