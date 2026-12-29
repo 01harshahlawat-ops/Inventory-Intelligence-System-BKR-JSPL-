@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { amazonReturnsService } from '../../services/amazonReturnsService';
 import { salesReturnsService } from '../../services/salesReturns';
@@ -10,11 +11,67 @@ import Button from '../../components/forms/Button';
 import { formatDate } from '../../utils/dateUtils';
 import styles from './Returns.module.css';
 
+const toISODateLocal = (d) => {
+    const yr = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const dy = String(d.getDate()).padStart(2, '0');
+    return `${yr}-${mo}-${dy}`;
+};
+
+const getPresetDates = (preset) => {
+    const today = new Date();
+    const to = toISODateLocal(today);
+    if (preset === '1d') return { from: to, to };
+    if (preset === '3d') {
+        const start = new Date(today);
+        start.setDate(start.getDate() - 2);
+        return { from: toISODateLocal(start), to };
+    }
+    if (preset === '7d') {
+        const start = new Date(today);
+        start.setDate(start.getDate() - 6);
+        return { from: toISODateLocal(start), to };
+    }
+    if (preset === '30d') {
+        const start = new Date(today);
+        start.setDate(start.getDate() - 29);
+        return { from: toISODateLocal(start), to };
+    }
+    return { from: '', to: '' };
+};
+
+const formatDayHeading = (dayKey) => {
+    if (!dayKey || dayKey === 'Unknown') return 'Date Unknown';
+    const todayKey = toISODateLocal(new Date());
+    const yest = new Date();
+    yest.setDate(yest.getDate() - 1);
+    const yestKey = toISODateLocal(yest);
+
+    const [y, m, d] = dayKey.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const pretty = dt.toLocaleDateString('en-IN', {
+        weekday: 'short',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+    });
+    if (dayKey === todayKey) return `Today · ${pretty}`;
+    if (dayKey === yestKey) return `Yesterday · ${pretty}`;
+    return pretty;
+};
+
 const AmazonReturns = () => {
+    const [searchParams] = useSearchParams();
+    const initialSearch = searchParams.get('search') || '';
+    const initialPreset = initialSearch ? 'all' : '3d';
+    const initialDates = getPresetDates(initialPreset);
+    const [datePreset, setDatePreset] = useState(initialPreset);
+    const [dateFrom, setDateFrom] = useState(initialDates.from);
+    const [dateTo, setDateTo] = useState(initialDates.to);
     const [statusFilter, setStatusFilter] = useState('');
     const [verificationFilter, setVerificationFilter] = useState('ALL');
     const [seriesFilter, setSeriesFilter] = useState('ALL');
-    const [search, setSearch] = useState('');
+    const [search, setSearch] = useState(initialSearch);
     const [inspectingReturn, setInspectingReturn] = useState(null);
     const [inspectionDecision, setInspectionDecision] = useState('RESTOCK');
     const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
@@ -26,6 +83,14 @@ const AmazonReturns = () => {
     const queryClient = useQueryClient();
     const addNotification = useNotificationStore(state => state.addNotification);
 
+    const applyPreset = (preset) => {
+        setDatePreset(preset);
+        if (preset === 'custom') return;
+        const { from, to } = getPresetDates(preset);
+        setDateFrom(from);
+        setDateTo(to);
+    };
+
     // Fetch active warehouses
     const { data: warehouses = [] } = useQuery({
         queryKey: ['warehouses', companyId],
@@ -36,7 +101,7 @@ const AmazonReturns = () => {
     });
 
     const { data: returns = [], isLoading } = useQuery({
-        queryKey: ['amazonReturns', companyId, statusFilter, verificationFilter, seriesFilter, search],
+        queryKey: ['amazonReturns', companyId, statusFilter, verificationFilter, seriesFilter, search, datePreset, dateFrom, dateTo],
         queryFn: async () => {
             const params = {};
             if (statusFilter) params.status = statusFilter;
@@ -47,10 +112,43 @@ const AmazonReturns = () => {
                 params.series_filter = seriesFilter;
             }
             if (search) params.search = search;
+            if (datePreset !== 'all') {
+                if (dateFrom) params.date_from = dateFrom;
+                if (dateTo) params.date_to = dateTo;
+            }
             const data = await amazonReturnsService.getReturns(params);
             return data;
         }
     });
+
+    const dailyGroups = useMemo(() => {
+        const groups = new Map();
+        for (const ret of returns) {
+            const rawDt = ret.effective_date || ret.received_at || ret.requested_at || ret.created_at;
+            const dayKey = rawDt ? String(rawDt).slice(0, 10) : 'Unknown';
+            if (!groups.has(dayKey)) {
+                groups.set(dayKey, []);
+            }
+            groups.get(dayKey).push(ret);
+        }
+        return Array.from(groups.entries())
+            .sort((a, b) => {
+                if (a[0] === 'Unknown') return 1;
+                if (b[0] === 'Unknown') return -1;
+                return b[0].localeCompare(a[0]);
+            })
+            .map(([dayKey, items]) => {
+                const totalQty = items.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0);
+                const pendingCount = items.filter((r) => !r.inspection_status).length;
+                const verifiedCount = items.length - pendingCount;
+                return { dayKey, items, totalQty, pendingCount, verifiedCount };
+            });
+    }, [returns]);
+
+    const totalQtySelected = useMemo(
+        () => returns.reduce((sum, r) => sum + (Number(r.quantity) || 0), 0),
+        [returns]
+    );
 
     const { data: syncStatus } = useQuery({
         queryKey: ['amazonReturnsSyncStatus', companyId],
@@ -188,9 +286,23 @@ const AmazonReturns = () => {
             }
         },
         { 
-            key: 'received_at', 
-            label: 'Received Date', 
-            render: (val) => formatDate(val) 
+            key: 'effective_date', 
+            label: 'Return Date', 
+            render: (val, ret) => {
+                const primary = ret.received_at || val || ret.requested_at || ret.created_at;
+                const req = ret.requested_at;
+                const showReq = req && ret.received_at && String(req).slice(0, 10) !== String(ret.received_at).slice(0, 10);
+                return (
+                    <div>
+                        <div style={{ fontWeight: 600 }}>{formatDate(primary)}</div>
+                        {showReq && (
+                            <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                Req: {formatDate(req)}
+                            </div>
+                        )}
+                    </div>
+                );
+            }
         },
         {
             key: 'actions',
@@ -257,6 +369,61 @@ const AmazonReturns = () => {
                 </div>
             </div>
 
+            <div className={styles.dateToolbar}>
+                <div className={styles.presetGroup}>
+                    {[
+                        { id: '1d', label: '1 Day (Today)' },
+                        { id: '3d', label: 'Last 3 Days' },
+                        { id: '7d', label: 'Last 7 Days' },
+                        { id: '30d', label: 'Last 30 Days' },
+                        { id: 'custom', label: 'Custom Interval' },
+                        { id: 'all', label: 'All Dates' },
+                    ].map((p) => (
+                        <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => applyPreset(p.id)}
+                            className={`${styles.presetBtn} ${datePreset === p.id ? styles.presetBtnActive : ''}`}
+                        >
+                            {p.label}
+                        </button>
+                    ))}
+                </div>
+
+                {datePreset !== 'all' && (
+                    <div className={styles.dateInputs}>
+                        <label>
+                            <span>From</span>
+                            <input
+                                type="date"
+                                value={dateFrom}
+                                onChange={(e) => {
+                                    setDatePreset('custom');
+                                    setDateFrom(e.target.value);
+                                }}
+                                className={styles.dateInput}
+                            />
+                        </label>
+                        <label>
+                            <span>To</span>
+                            <input
+                                type="date"
+                                value={dateTo}
+                                onChange={(e) => {
+                                    setDatePreset('custom');
+                                    setDateTo(e.target.value);
+                                }}
+                                className={styles.dateInput}
+                            />
+                        </label>
+                    </div>
+                )}
+
+                <div className={styles.intervalSummary}>
+                    <strong>{returns.length}</strong> returns · <strong>{totalQtySelected}</strong> units · <strong>{dailyGroups.length}</strong> day(s)
+                </div>
+            </div>
+
             <div className={styles.filters}>
                 <input 
                     type="text" 
@@ -297,20 +464,58 @@ const AmazonReturns = () => {
                 </select>
             </div>
 
-            <DataTable>
-                <TableHeader columns={columns} />
-                <tbody>
-                    {isLoading ? (
-                        <tr><td colSpan={columns.length} style={{textAlign: 'center', padding: '2rem'}}>Loading Amazon returns...</td></tr>
-                    ) : returns.length === 0 ? (
-                        <tr><td colSpan={columns.length} style={{textAlign: 'center', padding: '2rem'}}>No Amazon returns found. Click "Sync Amazon Returns" to pull latest returns from Amazon.</td></tr>
-                    ) : (
-                        returns.map(ret => (
-                            <TableRow key={ret.id} row={ret} columns={columns} />
-                        ))
-                    )}
-                </tbody>
-            </DataTable>
+            {isLoading ? (
+                <div className={styles.loading}>Loading Amazon returns...</div>
+            ) : dailyGroups.length === 0 ? (
+                <div className={styles.emptyBox}>
+                    <p style={{ margin: '0 0 12px 0' }}>
+                        No Amazon returns found{datePreset !== 'all' && dateFrom && dateTo ? ` between ${dateFrom} and ${dateTo}` : ''}.
+                    </p>
+                    <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                        {datePreset !== '7d' && (
+                            <Button variant="secondary" onClick={() => applyPreset('7d')}>Show Last 7 Days</Button>
+                        )}
+                        {datePreset !== '30d' && (
+                            <Button variant="secondary" onClick={() => applyPreset('30d')}>Show Last 30 Days</Button>
+                        )}
+                        {datePreset !== 'all' && (
+                            <Button variant="primary" onClick={() => applyPreset('all')}>Show All Dates</Button>
+                        )}
+                    </div>
+                </div>
+            ) : (
+                <div className={styles.dailyStack}>
+                    {dailyGroups.map((group) => (
+                        <div key={group.dayKey} className={styles.daySection}>
+                            <div className={styles.dayHeader}>
+                                <div className={styles.dayTitle}>{formatDayHeading(group.dayKey)}</div>
+                                <div className={styles.dayMeta}>
+                                    <span className={styles.dayChip}>{group.items.length} return{group.items.length === 1 ? '' : 's'}</span>
+                                    <span className={styles.dayChip}>{group.totalQty} qty</span>
+                                    {group.pendingCount > 0 && (
+                                        <span className={`${styles.dayChip} ${styles.dayChipWarn}`}>
+                                            {group.pendingCount} Awaiting Verification
+                                        </span>
+                                    )}
+                                    {group.verifiedCount > 0 && (
+                                        <span className={`${styles.dayChip} ${styles.dayChipOk}`}>
+                                            {group.verifiedCount} Verified
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <DataTable>
+                                <TableHeader columns={columns} />
+                                <tbody>
+                                    {group.items.map(ret => (
+                                        <TableRow key={ret.id} row={ret} columns={columns} />
+                                    ))}
+                                </tbody>
+                            </DataTable>
+                        </div>
+                    ))}
+                </div>
+            )}
 
             {inspectingReturn && (
                 <div className={styles.modalOverlay}>

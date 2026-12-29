@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
 from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import List, Optional
 from pydantic import BaseModel, ConfigDict
-from datetime import datetime
+from datetime import datetime, time
 
 from app.models.db import get_db
 from app.models.schema import AmazonReturn, AmazonReturnSyncLog, DefectiveInventory, AuditLog, Product, Warehouse, AmazonLiveAllocation, SalesReturn, SalesReturnItem, DocumentTypeEnum
@@ -57,6 +57,7 @@ class AmazonReturnResponse(AmazonReturnBase):
     invoice_number: Optional[str] = None
     return_series: Optional[str] = None
     return_number: Optional[str] = None
+    effective_date: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
 
 class SyncStatusResponse(BaseModel):
@@ -77,10 +78,30 @@ def get_returns(
     inspection_status: Optional[str] = None,
     sku: Optional[str] = None,
     search: Optional[str] = None,
-    series_filter: Optional[str] = None
+    series_filter: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
 ):
     query = db.query(AmazonReturn).filter(AmazonReturn.company_id == company_id)
-    
+    effective_dt_col = func.coalesce(
+        AmazonReturn.received_at,
+        AmazonReturn.requested_at,
+        AmazonReturn.created_at,
+    )
+
+    if date_from:
+        try:
+            df = datetime.strptime(date_from.strip(), "%Y-%m-%d").date()
+            query = query.filter(effective_dt_col >= datetime.combine(df, time.min))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_from format; expected YYYY-MM-DD")
+    if date_to:
+        try:
+            dt = datetime.strptime(date_to.strip(), "%Y-%m-%d").date()
+            query = query.filter(effective_dt_col <= datetime.combine(dt, time.max))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_to format; expected YYYY-MM-DD")
+
     if status:
         query = query.filter(AmazonReturn.return_status == status)
     if inspection_status:
@@ -119,7 +140,7 @@ def get_returns(
         from sqlalchemy import or_
         query = query.filter(or_(*search_clauses))
         
-    results = query.order_by(AmazonReturn.requested_at.desc().nulls_last()).all()
+    results = query.order_by(effective_dt_col.desc().nulls_last(), AmazonReturn.id.desc()).all()
     order_ids = list({r.amazon_order_id for r in results if r.amazon_order_id})
     inv_map_pair = {}
     inv_map_order = {}
@@ -174,6 +195,7 @@ def get_returns(
         is_ggsr = bool(inv_no and ggsr_prefix_re.match(inv_no.strip()))
         resp.return_series = "GGSR" if is_ggsr else None
         resp.return_number = confirmed_ret_map.get(f"AMZ_RET_{r.id}")
+        resp.effective_date = r.received_at or r.requested_at or r.created_at
         if sf_clean == "GGSR" and not is_ggsr:
             continue
         elif sf_clean == "OTHER" and is_ggsr:
