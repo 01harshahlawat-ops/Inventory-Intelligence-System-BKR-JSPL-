@@ -4197,12 +4197,22 @@ class SeriesReportService:
 
             all_consolidated = list(grouped_map.values())
 
-            # Assign permanent GGSR bill numbers chronologically from November 1, 2026 starting at GGSR-261
-            new_nov_onwards = sorted(
+            # Assign permanent GGSR bill numbers chronologically:
+            # - Nov 1..30, 2026 starts at GGSR-261 (GGSR-261..GGSR-299)
+            # - Dec 1, 2026 onwards starts at GGSR-309 (GGSR-309+)
+            nov_2026_only = sorted(
                 [
                     e for e in all_consolidated
                     if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
-                    and e["r_dt"] >= datetime(2026, 11, 1)
+                    and datetime(2026, 11, 1) <= e["r_dt"] < datetime(2026, 12, 1)
+                ],
+                key=lambda e: (e["r_dt"], e["sort_id"])
+            )
+            dec_2026_onwards = sorted(
+                [
+                    e for e in all_consolidated
+                    if e["invoice_number"].upper() not in HISTORICAL_GGSR_MAP
+                    and e["r_dt"] >= datetime(2026, 12, 1)
                 ],
                 key=lambda e: (e["r_dt"], e["sort_id"])
             )
@@ -4217,11 +4227,19 @@ class SeriesReportService:
 
             bill_no_by_inv: Dict[Tuple[str, date], int] = {}
             ggsr_counter = 260
-            for e in new_nov_onwards:
+            for e in nov_2026_only:
                 inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
                 if inv_day_key not in bill_no_by_inv:
                     ggsr_counter += 1
                     bill_no_by_inv[inv_day_key] = ggsr_counter
+                e["bill_num_int"] = bill_no_by_inv[inv_day_key]
+
+            dec_counter = 308
+            for e in dec_2026_onwards:
+                inv_day_key = (e["invoice_number"].upper(), e["r_dt"].date())
+                if inv_day_key not in bill_no_by_inv:
+                    dec_counter += 1
+                    bill_no_by_inv[inv_day_key] = dec_counter
                 e["bill_num_int"] = bill_no_by_inv[inv_day_key]
 
             legacy_counter = 200
