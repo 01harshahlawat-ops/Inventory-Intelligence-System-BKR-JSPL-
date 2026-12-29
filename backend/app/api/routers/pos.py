@@ -602,7 +602,7 @@ def complete_sale(
         import re
         company = db.query(Company).filter(Company.id == company_id).first()
         company_code = company.code if company else "CO"
-        prefix = (payload.invoice_prefix or company_code).strip().upper()
+        prefix = (payload.invoice_prefix or "GST").strip().upper()
         
         if payload.custom_invoice_number and payload.custom_invoice_number.strip():
             raw_no = payload.custom_invoice_number.strip()

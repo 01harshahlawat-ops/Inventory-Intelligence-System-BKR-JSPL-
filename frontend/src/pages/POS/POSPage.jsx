@@ -146,8 +146,7 @@ const POSPage = ({ serviceMode = false }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [invoicePrefix, setInvoicePrefix] = useState(() => {
     if (serviceMode) return 'SERVICE';
-    const fallbackPrefix = isJspl ? 'GST' : (companyCode || 'GST');
-    const init = savedState.invoicePrefix || fallbackPrefix;
+    const init = savedState.invoicePrefix || 'GST';
     if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(init.toUpperCase())) return 'GST';
     if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init.toUpperCase())) return 'GST';
     return init;
