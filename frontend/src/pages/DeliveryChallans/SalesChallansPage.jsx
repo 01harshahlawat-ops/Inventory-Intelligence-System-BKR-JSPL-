@@ -190,6 +190,7 @@ export default function SalesChallansPage() {
           quantity: 1,
           free_qty: 0,
           selling_price: Number(p.default_price || p.item_rate || 0),
+          purchase_rate: p.purchase_rate ?? null,
           cd_percent: 0,
           sch_value: '',
           gst_rate: Number(p.default_gst_rate ?? 18),
@@ -660,6 +661,11 @@ export default function SalesChallansPage() {
                         </div>
                         <div style={{ color: '#475569', whiteSpace: 'nowrap' }}>
                           Stock: {p.available_stock ?? 0} | ₹{Number(p.default_price || 0).toFixed(2)}
+                          {p.purchase_rate != null && (
+                            <span style={{ marginLeft: '6px', color: '#64748b', fontSize: '11px' }} title="Cashier-only purchase rate (not on challan)">
+                              (Buy: ₹{Number(p.purchase_rate).toFixed(2)})
+                            </span>
+                          )}
                         </div>
                       </div>
                     ))}
@@ -698,7 +704,14 @@ export default function SalesChallansPage() {
                         return (
                           <tr key={row.product_id || idx}>
                             <td style={{ minWidth: '170px' }}>
-                              <div style={{ fontSize: '11px', fontWeight: 700, color: '#2563eb' }}>{row.sku}</div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '11px', fontWeight: 700, color: '#2563eb' }}>{row.sku}</span>
+                                {row.purchase_rate != null && (
+                                  <span style={{ fontSize: '10px', color: '#475569', background: '#f1f5f9', padding: '1px 5px', borderRadius: '4px' }} title="Cashier only — not printed on challan">
+                                    Buy: ₹{Number(row.purchase_rate).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
                               <input
                                 type="text"
                                 className={styles.input}
