@@ -125,6 +125,7 @@ export default function SalesChallansPage() {
     if (activeWarehouses.length > 0 && !warehouseId) {
       const def =
         activeWarehouses.find((w) => isBkr && (w.id === 39 || (w.code || '').toUpperCase().includes('CENTRAL'))) ||
+        activeWarehouses.find((w) => isJspl && ((w.code || '').toUpperCase() === 'CHD-24/9' || (w.code || '').toUpperCase().includes('24/9'))) ||
         activeWarehouses.find((w) => isJspl && (w.code || '').toUpperCase() === 'VSHB') ||
         activeWarehouses.find((w) => w.warehouse_type === 'CENTRAL') ||
         activeWarehouses[0];

@@ -61,12 +61,18 @@ def _resolve_default_warehouse(db: Session, company_id: int) -> Warehouse:
     if len(warehouses) == 1:
         return warehouses[0]
 
-    # JSPL-specific override: strictly use VSHB (FC VSHB Chandigarh)
+    # JSPL-specific override: default to Chandigarh 24/9 warehouse (CHD-24/9), fallback to VSHB
     if company_code == "JSPL":
+        wh_24_9 = next(
+            (w for w in warehouses if (w.code or "").strip().upper() == "CHD-24/9" or "24/9" in (w.code or "").strip().upper()),
+            None,
+        )
+        if wh_24_9:
+            return wh_24_9
         vshb = next((w for w in warehouses if (w.code or "").strip().upper() == "VSHB"), None)
         if vshb:
             return vshb
-        raise HTTPException(status_code=400, detail="JSPL POS requires the 'VSHB' warehouse, but it was not found or is inactive.")
+        raise HTTPException(status_code=400, detail="JSPL POS requires an active 'CHD-24/9' or 'VSHB' warehouse.")
 
     preferred_codes = {
         "DEFAULT", f"{company_code}-DEFAULT", f"{company_code}_DEFAULT",
@@ -99,6 +105,199 @@ def _generate_bill_number(company_code: str = "BKR") -> str:
     timestamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S%f")
     suffix = uuid4().hex[:6].upper()
     return f"{company_code}-{timestamp}-{suffix}"
+
+
+_CHD_WH_SORT = {"24/9": 0, "150": 1, "185": 2}
+
+
+def _short_chd_label(wh: Warehouse) -> str:
+    code_u = (wh.code or "").strip().upper()
+    name_u = (wh.name or "").strip().upper()
+    for token in ("24/9", "150", "185"):
+        if token in code_u or token in name_u:
+            return token
+    return wh.code or wh.name
+
+
+def _resolve_chd_pool_warehouses(db: Session, company_id: int) -> List[Warehouse]:
+    """Return active JSPL physical Chandigarh warehouses in [24/9, 150, 185] order."""
+    if company_id != 3:
+        comp = db.query(Company).filter(Company.id == company_id).first()
+        if not comp or (comp.code or "").strip().upper() != "JSPL":
+            return []
+    active = db.query(Warehouse).filter(
+        Warehouse.company_id == company_id,
+        Warehouse.status == "ACTIVE",
+    ).all()
+    pool = []
+    for w in active:
+        code_u = (w.code or "").strip().upper()
+        name_u = (w.name or "").strip().upper()
+        if any(tok in code_u or tok in name_u for tok in ("24/9", "150", "185")) and code_u != "VSHB":
+            pool.append(w)
+    pool.sort(key=lambda w: (_CHD_WH_SORT.get(_short_chd_label(w), 99), w.id))
+    return pool
+
+
+def _get_pool_ids_for_warehouse(db: Session, company_id: int, primary_wh_id: int) -> List[int]:
+    """Return ordered list of warehouse IDs eligible for split-stock POS billing."""
+    if company_id == 2 and primary_wh_id in (39, 2):
+        return [39, 2] if primary_wh_id == 39 else [2, 39]
+    chd_ids = [w.id for w in _resolve_chd_pool_warehouses(db, company_id)]
+    if primary_wh_id in chd_ids:
+        return [primary_wh_id] + [wid for wid in chd_ids if wid != primary_wh_id]
+    return [primary_wh_id]
+
+
+def _deduct_from_warehouse_pool(
+    db: Session,
+    company_id: int,
+    product: Product,
+    primary_wh_id: int,
+    pool_ids: List[int],
+    qty_needed: int,
+    reference_id: str,
+    sale_id: int,
+    is_edit: bool = False,
+):
+    """Deduct `qty_needed` starting from `primary_wh_id` and spilling over to in-stock pool warehouses."""
+    from app.services.inventory_event_engine import InventoryEventEngine
+
+    if qty_needed <= 0:
+        return
+
+    if len(pool_ids) <= 1:
+        op_id = f"EDIT_{sale_id}_{product.sku}_{uuid4().hex[:8]}" if is_edit else None
+        meta = {"sale_id": sale_id}
+        if op_id:
+            meta.update({"operation_id": op_id, "edit_delta": qty_needed})
+        InventoryEventEngine.process_event(
+            db=db,
+            company_id=company_id,
+            product_sku=product.sku,
+            warehouse_id=primary_wh_id,
+            quantity=qty_needed,
+            event_type="SALE",
+            source="OFFLINE_POS",
+            reference_id=reference_id,
+            metadata_payload=meta,
+            allow_negative_stock=True,
+        )
+        return
+
+    invs = db.query(Inventory).filter(
+        Inventory.product_id == product.id,
+        Inventory.warehouse_id.in_(pool_ids),
+        Inventory.company_id == company_id,
+    ).with_for_update().all()
+    avail_by_wh = {inv.warehouse_id: max(0, int(inv.available_qty or 0)) for inv in invs}
+
+    allocations = {}
+    remaining = int(qty_needed)
+    for wid in pool_ids:
+        if remaining <= 0:
+            break
+        avail = avail_by_wh.get(wid, 0)
+        if avail > 0:
+            take = min(avail, remaining)
+            allocations[wid] = allocations.get(wid, 0) + take
+            remaining -= take
+
+    if remaining > 0:
+        allocations[primary_wh_id] = allocations.get(primary_wh_id, 0) + remaining
+
+    for wid in pool_ids:
+        alloc_qty = allocations.get(wid, 0)
+        if alloc_qty <= 0:
+            continue
+        op_id = f"EDIT_WH{wid}_{sale_id}_{product.sku}_{uuid4().hex[:8]}" if is_edit else None
+        meta = {"sale_id": sale_id}
+        if op_id:
+            meta.update({"operation_id": op_id, "edit_delta": alloc_qty})
+        InventoryEventEngine.process_event(
+            db=db,
+            company_id=company_id,
+            product_sku=product.sku,
+            warehouse_id=wid,
+            quantity=alloc_qty,
+            event_type="SALE",
+            source="OFFLINE_POS",
+            reference_id=reference_id,
+            metadata_payload=meta,
+            allow_negative_stock=True,
+        )
+
+
+def _reverse_sale_sku_across_warehouses(
+    db: Session,
+    company_id: int,
+    sale: Sale,
+    product_id: int,
+    sku: str,
+    qty_to_restore: int,
+    fallback_wh_id: int,
+    op_prefix: str,
+    source: str = "INVOICE_EDIT",
+):
+    """Restore reduced/deleted sale item stock across the exact warehouses it was deducted from."""
+    from app.services.inventory_event_engine import InventoryEventEngine
+
+    if qty_to_restore <= 0:
+        return
+
+    movs = db.query(InventoryMovement).join(
+        Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+    ).filter(
+        InventoryMovement.company_id == company_id,
+        Warehouse.company_id == company_id,
+        InventoryMovement.product_id == product_id,
+        (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
+        InventoryMovement.source.in_(["OFFLINE_POS", "INVOICE_EDIT", "INVOICE_EDIT_WH_REVERSAL"]),
+    ).order_by(InventoryMovement.id.desc()).all()
+
+    net_deducted_by_wh = {}
+    wh_order = []
+    for m in movs:
+        net_deducted_by_wh[m.warehouse_id] = net_deducted_by_wh.get(m.warehouse_id, 0) - int(m.qty_changed or 0)
+        if m.warehouse_id not in wh_order:
+            wh_order.append(m.warehouse_id)
+
+    remaining = int(qty_to_restore)
+    restores = {}
+    for wid in wh_order:
+        if remaining <= 0:
+            break
+        deducted = max(0, net_deducted_by_wh.get(wid, 0))
+        if deducted > 0:
+            give = min(deducted, remaining)
+            restores[wid] = restores.get(wid, 0) + give
+            remaining -= give
+
+    if remaining > 0:
+        target_fb = 39 if (company_id == 2 and fallback_wh_id in (39, 2)) else fallback_wh_id
+        restores[target_fb] = restores.get(target_fb, 0) + remaining
+
+    for wid, rqty in restores.items():
+        if rqty <= 0:
+            continue
+        wh_target = 39 if (company_id == 2 and wid in (39, 2)) else wid
+        InventoryEventEngine.process_event(
+            db=db,
+            company_id=company_id,
+            product_sku=sku,
+            warehouse_id=wh_target,
+            quantity=rqty,
+            event_type="ADD",
+            source=source,
+            reference_id=sale.bill_number,
+            metadata_payload={
+                "operation_id": f"{op_prefix}_{sale.id}_{sku}_WH{wh_target}_{uuid4().hex[:6]}",
+                "sale_id": sale.id,
+                "reverted_from_wh": wid,
+                "reverted_qty": rqty,
+            },
+            allow_negative_stock=True,
+        )
 
 
 def _ensure_destination_product(
@@ -174,6 +373,7 @@ class PosCartItem(BaseModel):
     product_name: Optional[str] = None
     hsn_sac: Optional[str] = None
     unit: Optional[str] = None
+    warehouse_id: Optional[int] = None
     quantity: int = Field(..., gt=0)
     selling_price: float
     discount: float = 0.0
@@ -412,6 +612,23 @@ def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id:
         skus=[r.sku for r in results if r.sku],
     )
 
+    chd_pool = _resolve_chd_pool_warehouses(db, company_id)
+    chd_stock_map = {}
+    if chd_pool and results:
+        chd_wh_ids = [w.id for w in chd_pool]
+        prod_id_list = [r.id for r in results]
+        chd_rows = db.query(
+            Inventory.product_id,
+            Inventory.warehouse_id,
+            func.coalesce(Inventory.available_qty, 0),
+        ).filter(
+            Inventory.company_id == company_id,
+            Inventory.warehouse_id.in_(chd_wh_ids),
+            Inventory.product_id.in_(prod_id_list),
+        ).all()
+        for pid, wid, aqty in chd_rows:
+            chd_stock_map[(pid, wid)] = int(aqty or 0)
+
     response_items = []
     for r in results:
         fb = sku_fallback_map.get(r.sku)
@@ -419,13 +636,28 @@ def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id:
         price_val = r.default_price if (r.default_price and r.default_price > 0) else ((fb.item_rate if fb and fb.item_rate else 0.0) if fb else r.default_price)
         gst_val = r.default_gst_rate if r.default_gst_rate is not None else ((fb.default_gst_rate if fb else 18.0) if fb else r.default_gst_rate)
         cost_info = purchase_rates.get((r.sku or "").strip().upper(), {})
+        is_svc = r.category in ["SERV", "SERVICE"] or r.sku == "SERVICE CHARGE"
+
+        wh_stocks = []
+        combined_chd = 0
+        if chd_pool and not is_svc:
+            for cw in chd_pool:
+                qty_val = chd_stock_map.get((r.id, cw.id), 0)
+                if qty_val > 0:
+                    combined_chd += qty_val
+                wh_stocks.append({
+                    "warehouse_id": cw.id,
+                    "code": cw.code,
+                    "label": _short_chd_label(cw),
+                    "available_stock": qty_val,
+                })
 
         response_items.append({
             "id": r.id,
             "sku": r.sku,
             "name": r.name,
             "hsn_sac": hsn_val,
-            "unit": r.unit or ("SERV" if (r.category in ["SERV", "SERVICE"] or r.sku == "SERVICE CHARGE") else "PCS"),
+            "unit": r.unit or ("SERV" if is_svc else "PCS"),
             "brand": r.brand or (fb.brand if fb else None),
             "category": r.category or (fb.category if fb else None),
             "default_price": price_val,
@@ -433,7 +665,9 @@ def search_products(q: str = "", warehouse_id: Optional[int] = None, company_id:
             "purchase_rate": cost_info.get("purchase_rate"),
             "purchase_gst_pct": cost_info.get("purchase_gst_pct"),
             "purchase_rate_source": cost_info.get("purchase_rate_source"),
-            "available_stock": 999999 if (r.category in ["SERV", "SERVICE"] or r.sku == "SERVICE CHARGE") else r.available_stock
+            "available_stock": 999999 if is_svc else r.available_stock,
+            "warehouse_stocks": wh_stocks,
+            "combined_available_stock": 999999 if is_svc else (combined_chd if chd_pool else r.available_stock),
         })
     return response_items
 
@@ -812,82 +1046,34 @@ def complete_sale(
             if product and item.hsn_sac and (not product.hsn or product.hsn in ['0', 'N/A', '']):
                 product.hsn = item.hsn_sac
             
-            # 5. Inventory Deduction via Event Engine
-            # Use the verified DB product SKU, not the client-supplied SKU
-            # Deduct from Inventory using Event Engine (if not skipped and not a service item)
+            # 5. Inventory Deduction via Event Engine (supports multi-warehouse pool across CHD-24/9, 150, 185 & BKR 39/2)
             is_service_item = (
                 (product and (product.category in ['SERV', 'SERVICE'] or product.sku == 'SERVICE CHARGE' or product.hsn == '9987'))
                 or item.sku == 'SERVICE CHARGE'
                 or item.hsn_sac == '9987'
             )
             if not payload.skip_inventory_update and product and not is_service_item:
-                wh_ids = [39, 2] if default_warehouse.id in (39, 2) else [default_warehouse.id]
-                if len(wh_ids) > 1:
-                    qty_needed = item.quantity
-                    central_inv = db.query(Inventory).filter(
-                        Inventory.product_id == product.id,
-                        Inventory.warehouse_id == 39,
-                        Inventory.company_id == company_id
+                primary_wh_id = default_warehouse.id
+                if item.warehouse_id and item.warehouse_id != default_warehouse.id:
+                    item_wh = db.query(Warehouse).filter(
+                        Warehouse.id == item.warehouse_id,
+                        Warehouse.company_id == company_id,
+                        Warehouse.status == "ACTIVE",
                     ).first()
-                    central_avail = max(0, central_inv.available_qty if central_inv else 0)
-
-                    wh2_inv = db.query(Inventory).filter(
-                        Inventory.product_id == product.id,
-                        Inventory.warehouse_id == 2,
-                        Inventory.company_id == company_id
-                    ).first()
-                    wh2_avail = max(0, wh2_inv.available_qty if wh2_inv else 0)
-
-                    if central_avail >= qty_needed:
-                        qty_from_39 = qty_needed
-                        qty_from_2 = 0
-                    elif (central_avail + wh2_avail) >= qty_needed:
-                        qty_from_39 = central_avail
-                        qty_from_2 = qty_needed - qty_from_39
-                    else:
-                        # If both combined do not cover, allocate available to WH2 and rest to WH39
-                        qty_from_2 = wh2_avail
-                        qty_from_39 = qty_needed - qty_from_2
-
-                    if qty_from_39 > 0:
-                        InventoryEventEngine.process_event(
-                            db=db,
-                            company_id=company_id,
-                            product_sku=product.sku,
-                            warehouse_id=39,
-                            quantity=qty_from_39,
-                            event_type="SALE",
-                            source="OFFLINE_POS",
-                            reference_id=bill_number,
-                            metadata_payload={"sale_id": sale.id},
-                            allow_negative_stock=True
-                        )
-                    if qty_from_2 > 0:
-                        InventoryEventEngine.process_event(
-                            db=db,
-                            company_id=company_id,
-                            product_sku=product.sku,
-                            warehouse_id=2,
-                            quantity=qty_from_2,
-                            event_type="SALE",
-                            source="OFFLINE_POS",
-                            reference_id=bill_number,
-                            metadata_payload={"sale_id": sale.id},
-                            allow_negative_stock=True
-                        )
-                else:
-                    InventoryEventEngine.process_event(
-                        db=db,
-                        company_id=company_id,
-                        product_sku=product.sku,
-                        warehouse_id=default_warehouse.id,
-                        quantity=item.quantity,
-                        event_type="SALE",
-                        source="OFFLINE_POS",
-                        reference_id=bill_number,
-                        metadata_payload={"sale_id": sale.id},
-                        allow_negative_stock=True
-                    )
+                    if item_wh:
+                        primary_wh_id = item_wh.id
+                pool_ids = _get_pool_ids_for_warehouse(db, company_id, primary_wh_id)
+                _deduct_from_warehouse_pool(
+                    db=db,
+                    company_id=company_id,
+                    product=product,
+                    primary_wh_id=primary_wh_id,
+                    pool_ids=pool_ids,
+                    qty_needed=item.quantity,
+                    reference_id=bill_number,
+                    sale_id=sale.id,
+                    is_edit=False,
+                )
 
         if commit:
             db.commit()
@@ -1252,6 +1438,20 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
         ).order_by(InventoryMovement.id.desc()).first()
         origin_wh_id = sale_mov.warehouse_id if sale_mov else None
 
+        prod_wh_map = {}
+        item_movs = db.query(InventoryMovement.product_id, InventoryMovement.warehouse_id).join(
+            Warehouse, Warehouse.id == InventoryMovement.warehouse_id
+        ).filter(
+            InventoryMovement.company_id == sale.company_id,
+            Warehouse.company_id == sale.company_id,
+            (InventoryMovement.reference_id == sale.bill_number) | (InventoryMovement.reference_id == sale.invoice_number),
+            InventoryMovement.source == "OFFLINE_POS",
+            InventoryMovement.qty_changed < 0,
+        ).order_by(InventoryMovement.id.asc()).all()
+        for pid_m, wid_m in item_movs:
+            if pid_m and pid_m not in prod_wh_map:
+                prod_wh_map[pid_m] = wid_m
+
     dto_items = []
     for i in (sale.items or []):
         ret_qty = item_return_map.get(i.id, 0)
@@ -1270,6 +1470,7 @@ def _build_invoice_dto(sale: Sale, db: Session = None, is_new: bool = False) -> 
         dto_items.append({
             "id": i.id,
             "product_id": i.product_id,
+            "warehouse_id": (prod_wh_map.get(i.product_id) if (db and not is_new) else None) or origin_wh_id,
             "sku": i.sku,
             "product_name": i.product_name or (i.product.name if i.product else None),
             "pack_grade": pack_grade,
@@ -1934,11 +2135,19 @@ def update_sale(
             and default_warehouse is not None
             and default_warehouse.id in (39, 2)
         )
+        chd_pool_ids = {w.id for w in _resolve_chd_pool_warehouses(db, target_company_id)}
+        both_jspl_chd_pool = (
+            target_company_code == "JSPL"
+            and prior_wh_id in chd_pool_ids
+            and default_warehouse is not None
+            and default_warehouse.id in chd_pool_ids
+        )
         warehouse_changed = (
             prior_wh_id is not None
             and default_warehouse is not None
             and prior_wh_id != default_warehouse.id
             and not both_bkr_central
+            and not both_jspl_chd_pool
         )
 
         # 2.5 Resolve linked transfer BEFORE warehouse reversal so destination FC stock is also reversed cleanly
@@ -2122,69 +2331,40 @@ def update_sale(
                 or req_item.hsn_sac == '9987'
             )
             if delta_qty != 0 and not payload.skip_inventory_update and not is_service_item:
-                wh_ids = [39, 2] if default_warehouse.id in (39, 2) else [default_warehouse.id]
-                if len(wh_ids) > 1 and delta_qty > 0:
-                    central_inv = db.query(Inventory).filter(
-                        Inventory.product_id == product.id,
-                        Inventory.warehouse_id == 39,
-                        Inventory.company_id == target_company_id
+                primary_wh_id = default_warehouse.id
+                if req_item.warehouse_id and req_item.warehouse_id != default_warehouse.id:
+                    req_wh = db.query(Warehouse).filter(
+                        Warehouse.id == req_item.warehouse_id,
+                        Warehouse.company_id == target_company_id,
+                        Warehouse.status == "ACTIVE",
                     ).first()
-                    central_avail = max(0, central_inv.available_qty if central_inv else 0)
-                    qty_from_39 = min(delta_qty, central_avail)
-                    qty_from_2 = delta_qty - qty_from_39
-                    if qty_from_39 > 0:
-                        InventoryEventEngine.process_event(
-                            db=db,
-                            company_id=target_company_id,
-                            product_sku=product.sku,
-                            warehouse_id=39,
-                            quantity=qty_from_39,
-                            event_type="SALE",
-                            source="OFFLINE_POS",
-                            reference_id=sale.bill_number,
-                            metadata_payload={
-                                "operation_id": f"EDIT_{sale.id}_{product.sku}_{uuid4().hex[:8]}",
-                                "sale_id": sale.id, 
-                                "edit_delta": qty_from_39
-                            },
-                            allow_negative_stock=True
-                        )
-                    if qty_from_2 > 0:
-                        InventoryEventEngine.process_event(
-                            db=db,
-                            company_id=target_company_id,
-                            product_sku=product.sku,
-                            warehouse_id=2,
-                            quantity=qty_from_2,
-                            event_type="SALE",
-                            source="OFFLINE_POS",
-                            reference_id=sale.bill_number,
-                            metadata_payload={
-                                "operation_id": f"EDIT_WH2_{sale.id}_{product.sku}_{uuid4().hex[:8]}",
-                                "sale_id": sale.id, 
-                                "edit_delta": qty_from_2
-                            },
-                            allow_negative_stock=True
-                        )
-                else:
-                    event_type = "SALE" if delta_qty > 0 else "ADD"
-                    source = "OFFLINE_POS" if delta_qty > 0 else "INVOICE_EDIT"
-                    wh_target = 39 if default_warehouse.id in (39, 2) else default_warehouse.id
-                    InventoryEventEngine.process_event(
+                    if req_wh:
+                        primary_wh_id = req_wh.id
+
+                if delta_qty > 0:
+                    pool_ids = _get_pool_ids_for_warehouse(db, target_company_id, primary_wh_id)
+                    _deduct_from_warehouse_pool(
                         db=db,
                         company_id=target_company_id,
-                        product_sku=product.sku,
-                        warehouse_id=wh_target,
-                        quantity=abs(delta_qty),
-                        event_type=event_type,
-                        source=source,
+                        product=product,
+                        primary_wh_id=primary_wh_id,
+                        pool_ids=pool_ids,
+                        qty_needed=delta_qty,
                         reference_id=sale.bill_number,
-                        metadata_payload={
-                            "operation_id": f"EDIT_{sale.id}_{product.sku}_{uuid4().hex[:8]}",
-                            "sale_id": sale.id, 
-                            "edit_delta": delta_qty
-                        },
-                        allow_negative_stock=True
+                        sale_id=sale.id,
+                        is_edit=True,
+                    )
+                else:
+                    _reverse_sale_sku_across_warehouses(
+                        db=db,
+                        company_id=target_company_id,
+                        sale=sale,
+                        product_id=product.id,
+                        sku=product.sku,
+                        qty_to_restore=abs(delta_qty),
+                        fallback_wh_id=primary_wh_id,
+                        op_prefix="EDIT",
+                        source="INVOICE_EDIT",
                     )
 
                 if linked_transfer and dest_warehouse_id:
@@ -2239,21 +2419,16 @@ def update_sale(
                 or (oi.hsn_sac and oi.hsn_sac.strip() == "9987")
             )
             if not payload.skip_inventory_update and not is_oi_service and not warehouse_changed:
-                wh_target = 39 if default_warehouse.id in (39, 2) else default_warehouse.id
-                InventoryEventEngine.process_event(
+                _reverse_sale_sku_across_warehouses(
                     db=db,
                     company_id=target_company_id,
-                    product_sku=oi.sku,
-                    warehouse_id=wh_target,
-                    quantity=oi.quantity,
-                    event_type="ADD",
+                    sale=sale,
+                    product_id=oi.product_id,
+                    sku=oi.sku,
+                    qty_to_restore=oi.quantity,
+                    fallback_wh_id=default_warehouse.id,
+                    op_prefix="EDIT_DEL",
                     source="INVOICE_EDIT",
-                    reference_id=sale.bill_number,
-                    metadata_payload={
-                        "operation_id": f"EDIT_DEL_{sale.id}_{oi.sku}_{uuid4().hex[:8]}",
-                        "sale_id": sale.id, 
-                        "edit_delta": -oi.quantity
-                    },
                 )
 
                 if linked_transfer and dest_warehouse_id:

@@ -150,6 +150,7 @@ const EditInvoicePage = () => {
   const [paymentReference, setPaymentReference] = useState('');
   const [paymentRemarks, setPaymentRemarks] = useState('');
   const [error, setError] = useState('');
+  const [whNotice, setWhNotice] = useState('');
   const [completedReceipt, setCompletedReceipt] = useState(null);
   const [previewReceiptData, setPreviewReceiptData] = useState(null);
 
@@ -196,7 +197,16 @@ const EditInvoicePage = () => {
   const sortedWarehouses = useMemo(() => {
     const list = [...activeWarehouses];
     const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
+    const is24_9 = (w) => {
+      const code = (w.code || '').toUpperCase();
+      return code === 'CHD-24/9' || code.includes('24/9');
+    };
     return list.sort((a, b) => {
+      const aIs24_9 = isJspl && is24_9(a);
+      const bIs24_9 = isJspl && is24_9(b);
+      if (aIs24_9 && !bIs24_9) return -1;
+      if (!aIs24_9 && bIs24_9) return 1;
+
       const aIsVshb = isJspl && (a.code || '').toUpperCase() === 'VSHB';
       const bIsVshb = isJspl && (b.code || '').toUpperCase() === 'VSHB';
       if (aIsVshb && !bIsVshb) return -1;
@@ -211,12 +221,32 @@ const EditInvoicePage = () => {
     });
   }, [activeWarehouses, companyCode]);
 
+  const chdWarehouses = useMemo(() => {
+    if (!isJspl) return [];
+    const tokens = ['24/9', '150', '185'];
+    return sortedWarehouses
+      .filter(w => {
+        const c = (w.code || '').toUpperCase();
+        const n = (w.name || '').toUpperCase();
+        return c !== 'VSHB' && tokens.some(tok => c.includes(tok) || n.includes(tok));
+      })
+      .map(w => {
+        const c = (w.code || '').toUpperCase();
+        const shortLabel = c.includes('24/9') ? '24/9' : (c.includes('150') ? '150' : (c.includes('185') ? '185' : (w.code || w.name)));
+        return { ...w, shortLabel };
+      });
+  }, [sortedWarehouses, isJspl]);
+
   // Default warehouse selection logic
   useEffect(() => {
     if (activeWarehouses.length > 0 && !selectedWarehouseId) {
       const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
       const defaultWh = isJspl 
-        ? (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+        ? (activeWarehouses.find(w => {
+             const code = (w.code || '').toUpperCase();
+             return code === 'CHD-24/9' || code.includes('24/9');
+           }) ||
+           activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
            activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
            activeWarehouses[0])
         : (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
@@ -392,6 +422,26 @@ const EditInvoicePage = () => {
     }
 
     const isService = product.sku === 'SERVICE CHARGE' || (product.hsn_sac === '9987' && product.unit === 'SERV');
+    const whStocks = Array.isArray(product.warehouse_stocks) ? product.warehouse_stocks : [];
+    let chosenWhId = selectedWarehouseId ? Number(selectedWarehouseId) : '';
+    let chosenAvail = isService ? 999999 : product.available_stock;
+    if (!isService && whStocks.length > 0) {
+      const selEntry = whStocks.find(ws => String(ws.warehouse_id) === String(selectedWarehouseId));
+      const selStock = selEntry ? Number(selEntry.available_stock || 0) : Number(product.available_stock || 0);
+      if (selStock <= 0) {
+        const inStockWh = whStocks.find(ws => Number(ws.available_stock || 0) > 0);
+        if (inStockWh) {
+          chosenWhId = inStockWh.warehouse_id;
+          chosenAvail = Number(inStockWh.available_stock || 0);
+          const selLabel = selEntry?.label || 'selected warehouse';
+          setWhNotice(`${product.sku} is out of stock in ${selLabel}; auto-selected ${inStockWh.label} (${chosenAvail} pcs) in this bill.`);
+          setTimeout(() => setWhNotice(''), 5000);
+        }
+      } else {
+        chosenAvail = selStock;
+      }
+    }
+
     const initialGst = product.default_gst_rate !== null && product.default_gst_rate !== undefined ? product.default_gst_rate : 18;
     const initialPrice = parseFloat(Number(product.default_price || product.item_rate || 0).toFixed(2));
     const taxable = parseFloat((initialPrice * 1).toFixed(2));
@@ -403,6 +453,9 @@ const EditInvoicePage = () => {
       product_name: product.name,
       name: product.name,
       hsn_sac: product.hsn_sac || product.hsn || (isService ? '9987' : ''),
+      warehouse_id: isService ? null : (chosenWhId || null),
+      warehouse_stocks: whStocks,
+      combined_available_stock: isService ? 999999 : (product.combined_available_stock !== undefined ? product.combined_available_stock : chosenAvail),
       gst_rate: initialGst,
       quantity: 1,
       selling_price: initialPrice,
@@ -414,7 +467,7 @@ const EditInvoicePage = () => {
       sgst: isInterState ? 0 : parseFloat((gstAmount / 2).toFixed(2)),
       igst: isInterState ? gstAmount : 0,
       line_total: parseFloat((taxable + gstAmount).toFixed(2)),
-      available_stock: isService ? 999999 : product.available_stock,
+      available_stock: chosenAvail,
       unit: product.unit || (isService ? 'SERV' : 'PCS'),
       pack_grade: product.pack_grade || (isService ? 'SERV' : ''),
       gst_needs_confirmation: false,
@@ -433,11 +486,25 @@ const EditInvoicePage = () => {
     const newCart = [...cart];
     const item = { ...newCart[index] };
 
+    if (field === 'warehouse_id') {
+      const nextWhId = value ? parseInt(value, 10) : null;
+      item.warehouse_id = nextWhId;
+      const whEntry = (item.warehouse_stocks || []).find(ws => String(ws.warehouse_id) === String(nextWhId));
+      if (whEntry) {
+        item.available_stock = Number(whEntry.available_stock || 0);
+      }
+    }
     if (field === 'quantity') {
       item.quantity = value === '' ? '' : (parseInt(value, 10) || 0);
       if (item.sku !== 'SERVICE CHARGE' && item.available_stock !== undefined && Number(item.quantity) > item.available_stock) {
-        setError(`Notice: Billing quantity (${item.quantity}) exceeds recorded stock (${item.available_stock}) for ${item.sku}.`);
-        setTimeout(() => setError(''), 4000);
+        const comb = Number(item.combined_available_stock ?? item.available_stock);
+        if (isJspl && comb >= Number(item.quantity)) {
+          setWhNotice(`${item.sku}: ${item.available_stock} in chosen warehouse — remaining units will be pulled from in-stock Chandigarh warehouses (150/185/24/9).`);
+          setTimeout(() => setWhNotice(''), 5000);
+        } else {
+          setError(`Notice: Billing quantity (${item.quantity}) exceeds recorded stock (${comb}) for ${item.sku}.`);
+          setTimeout(() => setError(''), 4000);
+        }
       }
     }
     if (field === 'selling_price') item.selling_price = value === '' ? '' : (parseFloat(value) || 0);
@@ -740,6 +807,7 @@ const EditInvoicePage = () => {
         hsn_sac: item.hsn_sac || null,
         unit: item.unit || (item.sku === 'SERVICE CHARGE' ? 'SERV' : null),
         pack_grade: item.pack_grade || (item.sku === 'SERVICE CHARGE' ? 'SERV' : null),
+        warehouse_id: item.warehouse_id ? parseInt(item.warehouse_id, 10) : null,
         quantity: Math.max(1, parseInt(item.quantity, 10) || 1),
         selling_price: Number(item.selling_price) || 0,
         discount: Number(item.discount) || 0,
@@ -833,6 +901,7 @@ const EditInvoicePage = () => {
 
           return {
             product_id: item.product_id,
+            warehouse_id: isService ? null : (item.warehouse_id || sale.origin_warehouse_id || null),
             sku: item.sku,
             product_name: item.product_name || item.name,
             name: item.product_name || item.name,
@@ -938,6 +1007,11 @@ const EditInvoicePage = () => {
       </div>
 
       {error && <div className={styles.errorMsg}>{error}</div>}
+      {whNotice && (
+        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1e40af', padding: '10px 14px', borderRadius: '8px', marginBottom: '14px', fontSize: '13px', fontWeight: 600 }}>
+          {whNotice}
+        </div>
+      )}
 
       <div className={styles.layout}>
         <div className={styles.mainPanel}>
@@ -1121,9 +1195,25 @@ const EditInvoicePage = () => {
                           Buy: ₹{Number(result.purchase_rate).toFixed(2)}
                         </span>
                       )}
-                      <span className={`${styles.searchStockBadge} ${result.available_stock < 5 ? styles.low : ''}`}>
-                        Stock: {result.available_stock}
+                      <span className={`${styles.searchStockBadge} ${(result.combined_available_stock ?? result.available_stock) < 5 ? styles.low : ''}`}>
+                        {result.available_stock > 0
+                          ? `Stock: ${result.available_stock}`
+                          : (result.combined_available_stock > 0
+                              ? `${result.combined_available_stock} in Sibling Wh`
+                              : 'Stock: 0')}
                       </span>
+                      {Array.isArray(result.warehouse_stocks) && result.warehouse_stocks.length > 0 && (
+                        <div className={styles.whPillRow}>
+                          {result.warehouse_stocks.map(ws => (
+                            <span
+                              key={ws.warehouse_id}
+                              className={`${styles.whPill} ${ws.available_stock > 0 ? styles.whPillInStock : ''}`}
+                            >
+                              {ws.label}: {ws.available_stock}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1161,10 +1251,32 @@ const EditInvoicePage = () => {
                   return (
                   <tr key={`${item.sku}-${index}`}>
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                         <span className={styles.itemName}>{item.sku}</span>
                         {item.sku === 'SERVICE CHARGE' && (
                           <span className={styles.serviceBadge}>SERVICE</span>
+                        )}
+                        {isJspl && chdWarehouses.length > 1 && item.sku !== 'SERVICE CHARGE' && (
+                          <select
+                            className={styles.whLineSelect}
+                            value={item.warehouse_id || selectedWarehouseId || ''}
+                            onChange={(e) => updateCartItem(index, 'warehouse_id', e.target.value)}
+                            title="Source warehouse for this line item (supports multi-warehouse billing across 24/9, 150, 185)"
+                          >
+                            {chdWarehouses.map(cw => {
+                              const wsEntry = (item.warehouse_stocks || []).find(ws => String(ws.warehouse_id) === String(cw.id));
+                              return (
+                                <option key={cw.id} value={cw.id}>
+                                  {cw.shortLabel}{wsEntry !== undefined ? ` (${wsEntry.available_stock})` : ''}
+                                </option>
+                              );
+                            })}
+                            {item.warehouse_id && !chdWarehouses.some(cw => String(cw.id) === String(item.warehouse_id)) && (
+                              <option value={item.warehouse_id}>
+                                {(activeWarehouses.find(w => String(w.id) === String(item.warehouse_id))?.code) || `WH #${item.warehouse_id}`}
+                              </option>
+                            )}
+                          </select>
                         )}
                       </div>
                       <textarea
