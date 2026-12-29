@@ -764,8 +764,9 @@ class SeriesReportService:
     @staticmethod
     def _get_mtr_reconciled_months(db: Session, company_id: Optional[int] = None) -> set:
         """
-        Return {(year, month)} tuples where official Amazon MTR data has been ingested
-        (identified by closed, MTR-invoiced SHIPPED allocations with positive net_amount).
+        Return {(year, month)} tuples where official Amazon B2C/combined MTR data has been ingested
+        (requires >= 5 closed MTR-invoiced B2C SHIPPED rows so a standalone B2B upload
+        never hides pending-MTR B2C live orders).
         """
         alloc_date_col = get_allocation_date_expr(db, False)
         q = db.query(alloc_date_col).filter(
@@ -774,14 +775,19 @@ class SeriesReportService:
             AmazonLiveAllocation.invoice_number.isnot(None),
             ~AmazonLiveAllocation.invoice_number.ilike("AMZ-%"),
             AmazonLiveAllocation.net_amount > 0,
+            or_(
+                AmazonLiveAllocation.customer_gstin.is_(None),
+                func.trim(AmazonLiveAllocation.customer_gstin) == "",
+            ),
         )
         if company_id:
             q = q.filter(AmazonLiveAllocation.company_id == company_id)
-        months = set()
+        month_counts: Dict[Tuple[int, int], int] = {}
         for (dt_val,) in q.all():
             if dt_val:
-                months.add((dt_val.year, dt_val.month))
-        return months
+                ym = (dt_val.year, dt_val.month)
+                month_counts[ym] = month_counts.get(ym, 0) + 1
+        return {ym for ym, cnt in month_counts.items() if cnt >= 5}
 
     @staticmethod
     def _get_mtr_covered_order_skus(
@@ -3964,8 +3970,10 @@ class SeriesReportService:
                     if company_id in (None, 3):
                         return bool(ggsr_prefix_re.match(str(inv_no).strip()))
                     return True
-                # Only include un-invoiced (Pending MTR) Dec+ returns when warehouse/network confirms VSHB/IN/KWZ,
-                # keeping Oct/Nov historical GGSR sequences untouched.
+                # For BKR (company_id=2), allow any manual/Order-Excel/MTR return across dates;
+                # for JSPL (company_id=3), only include un-invoiced (Pending MTR) Dec+ returns for VSHB/IN/KWZ.
+                if company_id == 2:
+                    return True
                 if not r_dt or r_dt < datetime(2026, 12, 1):
                     return False
                 wh_c = wh_code_by_id.get(wh_id, "")
@@ -4597,30 +4605,36 @@ class SeriesReportService:
         all_warehouses = db.query(Warehouse).all()
         wh_map = {w.id: w for w in all_warehouses}
         wh_code_map = {w.code.upper(): w for w in all_warehouses if w.code}
+        hub_map = {h.id: h for h in db.query(StateHub).all()}
 
         all_products = db.query(Product).all()
         prod_map_by_company = {(p.company_id, p.sku.upper()): p for p in all_products if p.sku}
         prod_map_sku = {p.sku.upper(): p for p in all_products if p.sku}
 
-        # Official GSTIN mapping for JSPL FC locations
+        # Official GSTIN mapping for JSPL FC locations (verified against Amazon Seller Central MTR)
         FC_GSTIN_MAP = {
             "AMD2": "24AAFCJ8215N1ZA",
-            "BLR4": "29AAFCJ8215N1ZT",
-            "BLR5": "29AAFCJ8215N1ZT",
-            "BLR7": "29AAFCJ8215N1ZT",
-            "BLR8": "29AAFCJ8215N1ZT",
+            "BLR4": "29AAFCJ8215N1Z0",
+            "BLR5": "29AAFCJ8215N1Z0",
+            "BLR7": "29AAFCJ8215N1Z0",
+            "BLR8": "29AAFCJ8215N1Z0",
             "BOM5": "27AAFCJ8215N1Z4",
             "BOM7": "27AAFCJ8215N1Z4",
+            "CCX1": "19AAFCJ8215N1Z1",
+            "CCX2": "19AAFCJ8215N1Z1",
+            "CJB1": "33AAFCJ8215N1ZB",
             "DEL2": "07AAFCJ8215N1ZU",
             "DEL4": "07AAFCJ8215N1ZU",
             "DEL5": "07AAFCJ8215N1ZU",
-            "HYD8": "36AAFCJ8215N1ZQ",
-            "IN": "04AAFCJ8215N1ZC",
-            "KWZ2": "19AAFCJ8215N1ZY",
-            "MAA4": "33AAFCJ8215N1Z2",
-            "MAA5": "33AAFCJ8215N1Z2",
+            "HYD8": "36AAFCJ8215N1Z5",
+            "IDX2": "23AAFCJ8215N1ZC",
+            "IN":   "04AAFCJ8215N1ZC",
+            "KWZ2": "04AAFCJ8215N1ZC",
+            "LKO1": "09AAFCJ8215N1Z2",
+            "MAA4": "33AAFCJ8215N1ZB",
+            "MAA5": "33AAFCJ8215N1ZB",
             "PNQ3": "27AAFCJ8215N1Z4",
-            "VSHB": "04AAFCJ8215N1ZC"
+            "VSHB": "04AAFCJ8215N1ZC",
         }
 
         data_rows: List[List[Any]] = []
@@ -4686,8 +4700,13 @@ class SeriesReportService:
             )
             sku = alloc.sku or ""
 
-            # FC GSTIN
-            seller_gstin = FC_GSTIN_MAP.get(wh_prefix.upper(), "04AAFCJ8215N1ZC")
+            # FC GSTIN (prefer exact invoice-prefix FC map, then StateHub GSTIN, then CHD default)
+            wh_hub = hub_map.get(wh.hub_id) if (wh and wh.hub_id) else None
+            seller_gstin = (
+                FC_GSTIN_MAP.get(wh_prefix.upper())
+                or (wh_hub.gstin.strip() if (wh_hub and wh_hub.gstin) else None)
+                or "04AAFCJ8215N1ZC"
+            )
 
             # Ship-to State & Customer details
             is_b2b = bool(alloc.customer_gstin and len(alloc.customer_gstin.strip()) >= 15)

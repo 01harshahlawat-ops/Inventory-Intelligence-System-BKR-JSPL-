@@ -296,24 +296,24 @@ export const MtrBotUploader = ({ inputId = 'mtr-bot-file-upload' }) => {
             <input
               type="file"
               id={inputId}
-              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              accept=".csv,.xlsx,.xls,.tsv,.txt,text/csv,text/tab-separated-values,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               onChange={handleFileChange}
               className={styles.hiddenInput}
             />
             <label htmlFor={inputId} className={styles.dropzone}>
               <FiUploadCloud className={styles.uploadIcon} />
               <span className={styles.uploadText}>
-                {file ? file.name : 'Drop or select Amazon GST MTR (B2C / B2B .csv or .xlsx)'}
+                {file ? file.name : 'Drop or select Amazon MTR or Order Report / Excel (.csv, .xlsx, .tsv, .txt)'}
               </span>
               <span className={styles.subtext}>
-                Upload at month-end or anytime: Bot updates official Tax Invoice &amp; Credit Note numbers, reconciles FC/Warehouse inventory without double-deduction, and refreshes all reports.
+                Works for both JSPL &amp; BKR (even before SP-API is connected): upload Amazon GST MTR or Seller Central All Orders / Order Report Excel. Bot completes Shipped/Cancelled orders, deducts warehouse/FC stock without double-deduction, and populates Sales, MTR &amp; Return reports.
               </span>
             </label>
           </div>
 
           <div className={styles.actions}>
             <Button variant="primary" onClick={() => runPreview()} disabled={!file} isLoading={scanning}>
-              {scanning ? 'Scanning MTR & Checking Inventory...' : 'Scan & Preview MTR Bot Plan'}
+              {scanning ? 'Scanning File & Checking Inventory...' : 'Scan & Preview Bot Plan'}
             </Button>
           </div>
         </>
@@ -321,6 +321,7 @@ export const MtrBotUploader = ({ inputId = 'mtr-bot-file-upload' }) => {
         <>
           <div className={styles.metaBanner}>
             <span><strong>File:</strong> {preview.filename}</span>
+            <span><strong>Detected Mode:</strong> {preview.file_mode === 'orders_report' ? 'Amazon Orders Excel / Report' : 'Amazon GST MTR'}</span>
             <span><strong>Total Rows:</strong> {preview.total_rows_parsed}</span>
             {dFrom && dTo && (
               <span><strong>Period:</strong> {dFrom} to {dTo}</span>
