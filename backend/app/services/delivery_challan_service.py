@@ -258,7 +258,13 @@ class DeliveryChallanService:
         if warehouse_id:
             wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id, Warehouse.company_id == company_id).first()
         if not wh:
-            wh = db.query(Warehouse).filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE").order_by(Warehouse.id.asc()).first()
+            active = db.query(Warehouse).filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE").order_by(Warehouse.id.asc()).all()
+            if company_id == 3:
+                wh = next((w for w in active if (w.code or "").strip().upper() == "CHD-24/9" or "24/9" in (w.code or "").upper()), None)
+            elif company_id == 2:
+                wh = next((w for w in active if (w.code or "").strip().upper() == "BKR_CENTRAL"), None)
+            if not wh and active:
+                wh = active[0]
         return wh
 
     @staticmethod

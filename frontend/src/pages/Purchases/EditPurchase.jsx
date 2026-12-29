@@ -131,10 +131,14 @@ export default function EditPurchase() {
     if (warehousesQuery.length > 0) {
       setWarehouses(warehousesQuery);
       if (!warehouseId) {
-        setWarehouseId(String(warehousesQuery[0].id));
+        const isJspl = effectiveCompanyId === 3;
+        const defaultWh = isJspl
+          ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'CHD-24/9' || (w.code || '').toUpperCase().includes('24/9')) || warehousesQuery[0])
+          : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') || warehousesQuery[0]);
+        setWarehouseId(String((defaultWh || warehousesQuery[0]).id));
       }
     }
-  }, [warehousesQuery]);
+  }, [warehousesQuery, effectiveCompanyId]);
 
   const handleVendorSelect = (value) => {
     setVendorName(value);

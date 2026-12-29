@@ -379,7 +379,11 @@ class PurchaseService:
     def get_default_warehouse(db: Session, company_id: int) -> Optional[int]:
         active = db.query(Warehouse).filter_by(company_id=company_id, status="ACTIVE").order_by(Warehouse.id.asc()).all()
         for w in active:
-            if (w.code or "").strip().upper() in ("BKR_CENTRAL", "VSHB"):
+            code_u = (w.code or "").strip().upper()
+            if code_u in ("BKR_CENTRAL", "CHD-24/9") or "24/9" in code_u:
+                return w.id
+        for w in active:
+            if (w.code or "").strip().upper() == "VSHB":
                 return w.id
         for w in active:
             code_u = (w.code or "").strip().upper()

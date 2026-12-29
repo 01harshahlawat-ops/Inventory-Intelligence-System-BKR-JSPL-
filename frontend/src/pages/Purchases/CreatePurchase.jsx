@@ -74,12 +74,20 @@ export default function CreatePurchase() {
   useEffect(() => {
     if (warehousesQuery.length > 0) {
       setWarehouses(warehousesQuery);
+      const isJspl = activeCompanyId === 3 || (currentCompany?.code || '').toUpperCase() === 'JSPL';
       if (!warehouseId || !warehousesQuery.some(w => String(w.id) === String(warehouseId))) {
-        const defaultWh = warehousesQuery.find(w => w.name.toLowerCase().includes('central') || w.name.toLowerCase().includes('bkr')) || warehousesQuery[0];
+        const defaultWh = isJspl
+          ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'CHD-24/9' || (w.code || '').toUpperCase().includes('24/9')) ||
+             warehousesQuery.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+             warehousesQuery.find(w => w.name.toLowerCase().includes('central')) ||
+             warehousesQuery[0])
+          : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
+             warehousesQuery.find(w => w.name.toLowerCase().includes('central') || w.name.toLowerCase().includes('bkr')) ||
+             warehousesQuery[0]);
         setWarehouseId(defaultWh ? String(defaultWh.id) : String(warehousesQuery[0].id));
       }
     }
-  }, [warehousesQuery, activeCompanyId]);
+  }, [warehousesQuery, activeCompanyId, currentCompany?.code]);
 
   const handleVendorSelect = (value) => {
     setVendorName(value);

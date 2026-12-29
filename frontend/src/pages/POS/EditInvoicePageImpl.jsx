@@ -196,7 +196,16 @@ const EditInvoicePage = () => {
   const sortedWarehouses = useMemo(() => {
     const list = [...activeWarehouses];
     const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
+    const is24_9 = (w) => {
+      const code = (w.code || '').toUpperCase();
+      return code === 'CHD-24/9' || code.includes('24/9');
+    };
     return list.sort((a, b) => {
+      const aIs24_9 = isJspl && is24_9(a);
+      const bIs24_9 = isJspl && is24_9(b);
+      if (aIs24_9 && !bIs24_9) return -1;
+      if (!aIs24_9 && bIs24_9) return 1;
+
       const aIsVshb = isJspl && (a.code || '').toUpperCase() === 'VSHB';
       const bIsVshb = isJspl && (b.code || '').toUpperCase() === 'VSHB';
       if (aIsVshb && !bIsVshb) return -1;
@@ -216,7 +225,11 @@ const EditInvoicePage = () => {
     if (activeWarehouses.length > 0 && !selectedWarehouseId) {
       const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
       const defaultWh = isJspl 
-        ? (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+        ? (activeWarehouses.find(w => {
+             const code = (w.code || '').toUpperCase();
+             return code === 'CHD-24/9' || code.includes('24/9');
+           }) ||
+           activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
            activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
            activeWarehouses[0])
         : (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||

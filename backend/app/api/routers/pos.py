@@ -61,12 +61,18 @@ def _resolve_default_warehouse(db: Session, company_id: int) -> Warehouse:
     if len(warehouses) == 1:
         return warehouses[0]
 
-    # JSPL-specific override: strictly use VSHB (FC VSHB Chandigarh)
+    # JSPL-specific override: default to Chandigarh 24/9 warehouse (CHD-24/9), fallback to VSHB
     if company_code == "JSPL":
+        wh_24_9 = next(
+            (w for w in warehouses if (w.code or "").strip().upper() == "CHD-24/9" or "24/9" in (w.code or "").strip().upper()),
+            None,
+        )
+        if wh_24_9:
+            return wh_24_9
         vshb = next((w for w in warehouses if (w.code or "").strip().upper() == "VSHB"), None)
         if vshb:
             return vshb
-        raise HTTPException(status_code=400, detail="JSPL POS requires the 'VSHB' warehouse, but it was not found or is inactive.")
+        raise HTTPException(status_code=400, detail="JSPL POS requires an active 'CHD-24/9' or 'VSHB' warehouse.")
 
     preferred_codes = {
         "DEFAULT", f"{company_code}-DEFAULT", f"{company_code}_DEFAULT",
