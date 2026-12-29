@@ -3,6 +3,16 @@ import { API_ROUTES } from '../constants/apiRoutes';
 import { normalizeResponse } from '../utils/normalizeResponse';
 
 export const amazonService = {
+  getOrders: async (params = {}) => {
+    const response = await api.get(`${API_ROUTES.AMAZON}/orders`, { params });
+    return normalizeResponse(response.data);
+  },
+
+  syncOrdersFromHalte: async () => {
+    const response = await api.post('/api/halte-reconciliation/import-amazon', {});
+    return normalizeResponse(response.data);
+  },
+
   getLiveInventory: async () => {
     const response = await api.get(`${API_ROUTES.AMAZON}/live-inventory`);
     return normalizeResponse(response.data);

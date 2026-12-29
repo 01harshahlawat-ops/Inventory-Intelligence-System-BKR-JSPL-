@@ -216,6 +216,17 @@ def _orchestrate_daily_halte_reconciliation():
     default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
     execute_job_with_logging("Daily HalteDB Reconciliation", run_daily_halte_reconciliation, company_id=default_co_id)
 
+
+def daily_halte_website_sync(db, company_id: int):
+    from app.api.routers.halte_orders import sync_halte_website_orders
+    res = sync_halte_website_orders(db=db, lookback_days=14, auto_deduct_paid=False)
+    logger.info(f"Halte website orders sync complete: {res.get('rows_upserted', 0)} upserted")
+
+
+def _orchestrate_periodic_halte_website_sync():
+    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+    execute_job_with_logging("Halte Website Orders Sync", daily_halte_website_sync, company_id=default_co_id)
+
 def daily_amazon_mtr_sync(db, company_id: int, days_back: int = 14):
     from datetime import datetime, timedelta
     from app.services.amazon_client import get_amazon_client, SPAPIAmazonClient
@@ -394,8 +405,16 @@ def start_scheduler() -> bool:
     )
     scheduler.add_job(
         _orchestrate_daily_halte_reconciliation,
-        IntervalTrigger(hours=4),
+        IntervalTrigger(minutes=30),
         id="periodic_halte_reconciliation",
+        coalesce=True,
+        replace_existing=True
+    )
+
+    scheduler.add_job(
+        _orchestrate_periodic_halte_website_sync,
+        IntervalTrigger(minutes=30),
+        id="periodic_halte_website_sync",
         coalesce=True,
         replace_existing=True
     )

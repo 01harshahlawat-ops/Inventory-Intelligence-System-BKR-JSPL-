@@ -211,41 +211,29 @@ def list_halte_orders(
     }
 
 
-@router.post("/sync")
-def sync_orders_from_halte(
-    req: SyncRequest = SyncRequest(),
-    db: Session = Depends(get_db),
-    current_user: Optional[Any] = Depends(get_current_user)
-):
-    """Fetch latest website orders from Halte.in and optionally auto-deduct paid ones from JSPL."""
+def sync_halte_website_orders(
+    db: Session,
+    lookback_days: int = 30,
+    sync_all: bool = False,
+    auto_deduct_paid: bool = False,
+    user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Fetch latest website orders from Halte.in and upsert into halte_website_orders."""
     url = f"{HALTE_API_URL}/api/haltedb/orders"
     headers = {"x-api-key": HALTE_API_KEY}
-    params = {
-        "format": "grouped"
-    }
-    if req.sync_all:
+    params = {"format": "grouped"}
+    if sync_all:
         params["sync_all"] = "true"
     else:
-        params["lookback_days"] = req.lookback_days
+        params["lookback_days"] = lookback_days
 
-    try:
-        res = requests.get(url, headers=headers, params=params, timeout=25)
-        res.raise_for_status()
-        data = res.json()
-    except Exception as e:
-        logger.error(f"Failed to fetch orders from Halte.in: {e}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Unable to connect to Halte.in API ({str(e)})"
-        )
+    res = requests.get(url, headers=headers, params=params, timeout=25)
+    res.raise_for_status()
+    data = res.json()
 
-    # Handle both wrapped {orders: [...]} and raw array response
     raw_orders = data.get("orders", data) if isinstance(data, dict) else data
     if not isinstance(raw_orders, list):
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Unexpected response format from Halte.in API"
-        )
+        raise ValueError("Unexpected response format from Halte.in API")
 
     from psycopg2.extras import execute_values, Json
 
@@ -254,7 +242,7 @@ def sync_orders_from_halte(
         order_id = ord_data.get("order_id")
         if not order_id:
             continue
-        
+
         order_time_raw = ord_data.get("order_time")
         parsed_order_time = None
         if order_time_raw:
@@ -278,7 +266,7 @@ def sync_orders_from_halte(
             Json(ord_data.get("billing_address") or {}),
             Json(ord_data.get("items") or []),
             "PENDING",
-            datetime.utcnow()
+            datetime.utcnow(),
         ))
 
     if rows:
@@ -320,16 +308,15 @@ def sync_orders_from_halte(
             execute_values(cur, query, rows)
         db.commit()
 
-    # Optional auto-deduction for paid orders
     auto_deducted_count = 0
-    if req.auto_deduct_paid:
+    if auto_deduct_paid:
         pending_orders = db.query(HalteWebsiteOrder).filter(
             HalteWebsiteOrder.inventory_status == "PENDING",
-            func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered"])
+            func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered"]),
         ).all()
         for ord_obj in pending_orders:
             try:
-                execute_order_deduction(db, ord_obj, user_id=getattr(current_user, "id", None))
+                execute_order_deduction(db, ord_obj, user_id=user_id)
                 auto_deducted_count += 1
             except Exception as e:
                 logger.error(f"Auto-deduction error on order #{ord_obj.order_id}: {e}")
@@ -338,8 +325,34 @@ def sync_orders_from_halte(
         "success": True,
         "message": f"Halte orders sync completed. Synced {len(rows)} orders into database.",
         "total_fetched": len(raw_orders),
-        "auto_deducted": auto_deducted_count
+        "rows_upserted": len(rows),
+        "auto_deducted": auto_deducted_count,
     }
+
+
+@router.post("/sync")
+def sync_orders_from_halte(
+    req: SyncRequest = SyncRequest(),
+    db: Session = Depends(get_db),
+    current_user: Optional[Any] = Depends(get_current_user)
+):
+    """Fetch latest website orders from Halte.in and optionally auto-deduct paid ones from JSPL."""
+    try:
+        return sync_halte_website_orders(
+            db=db,
+            lookback_days=req.lookback_days,
+            sync_all=req.sync_all,
+            auto_deduct_paid=req.auto_deduct_paid,
+            user_id=getattr(current_user, "id", None),
+        )
+    except requests.RequestException as e:
+        logger.error(f"Failed to fetch orders from Halte.in: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Unable to connect to Halte.in API ({str(e)})"
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(e))
 
 
 @router.post("/{order_id}/deduct", response_model=DeductResponse)
