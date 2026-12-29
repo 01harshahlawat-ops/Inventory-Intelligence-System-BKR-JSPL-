@@ -8,6 +8,21 @@ export const amazonService = {
     return normalizeResponse(response.data);
   },
 
+  createOrder: async (payload) => {
+    const response = await api.post(`${API_ROUTES.AMAZON}/orders`, payload);
+    return normalizeResponse(response.data);
+  },
+
+  updateOrder: async (allocId, payload) => {
+    const response = await api.put(`${API_ROUTES.AMAZON}/orders/${allocId}`, payload);
+    return normalizeResponse(response.data);
+  },
+
+  deleteOrder: async (allocId) => {
+    const response = await api.delete(`${API_ROUTES.AMAZON}/orders/${allocId}`);
+    return normalizeResponse(response.data);
+  },
+
   syncOrdersFromHalte: async () => {
     const response = await api.post('/api/halte-reconciliation/import-amazon', {});
     return normalizeResponse(response.data);

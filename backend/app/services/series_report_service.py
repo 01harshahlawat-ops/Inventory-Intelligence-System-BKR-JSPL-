@@ -1154,7 +1154,8 @@ class SeriesReportService:
                     if (oid_k, sku_k) in invoiced_order_skus:
                         continue
                     eff_dt = a.shipment_date or a.invoice_date or a.order_date
-                    if eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
+                    is_manual = (a.amazon_line_item_id or "").startswith("MANUAL_")
+                    if not is_manual and eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
                         continue
                 key = (oid_k, sku_k, inv_k)
                 if key not in seen_alloc_keys:
@@ -4581,7 +4582,7 @@ class SeriesReportService:
                 if (oid_k, sku_k) in mtr_covered_os:
                     continue
                 eff_dt = a.shipment_date or a.invoice_date or a.order_date
-                if eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
+                if not line_k.startswith("MANUAL_") and eff_dt and (eff_dt.year, eff_dt.month) in mtr_reconciled_months:
                     continue
 
             if tt == "Refund":
