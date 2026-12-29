@@ -128,7 +128,7 @@ const EditInvoicePage = () => {
   // Clean form state for editing
   const [searchTerm, setSearchTerm] = useState('');
   const [invoicePrefix, setInvoicePrefix] = useState(() => {
-    const init = isJspl ? 'GST' : (companyCode || 'GST');
+    const init = 'GST';
     if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(init.toUpperCase())) return 'GST';
     if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init.toUpperCase())) return 'GST';
     return init;
