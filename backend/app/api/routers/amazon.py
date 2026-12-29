@@ -2,7 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, U
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, time
+from sqlalchemy import func, or_
 import json
 import logging
 
@@ -441,4 +442,144 @@ def check_amazon_spapi_permissions(
         "connection": conn,
         "permissions": perms,
         "mtr_ready": mtr_ready,
+    }
+
+
+@router.get("/orders")
+def get_amazon_orders(
+    date_from: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    date_to: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    status: Optional[str] = Query(None, description="Shipped, Pending, Unshipped, Cancelled, Returned"),
+    network: Optional[str] = Query(None, description="AFN or MFN"),
+    warehouse_id: Optional[int] = Query(None),
+    search: Optional[str] = Query(None),
+    company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+):
+    """
+    Daily view endpoint for Amazon orders (latest on top) filtered by date interval,
+    fulfillment channel, warehouse/FC, status, or search term.
+    """
+    effective_dt = func.coalesce(
+        AmazonLiveAllocation.order_date,
+        AmazonLiveAllocation.shipment_date,
+        AmazonLiveAllocation.invoice_date,
+        AmazonLiveAllocation.created_at,
+    )
+
+    q = db.query(AmazonLiveAllocation).filter(
+        AmazonLiveAllocation.company_id == company_id,
+    )
+
+    if date_from:
+        try:
+            df = datetime.strptime(date_from.strip(), "%Y-%m-%d").date()
+            q = q.filter(effective_dt >= datetime.combine(df, time.min))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_from format; expected YYYY-MM-DD")
+    if date_to:
+        try:
+            dt = datetime.strptime(date_to.strip(), "%Y-%m-%d").date()
+            q = q.filter(effective_dt <= datetime.combine(dt, time.max))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date_to format; expected YYYY-MM-DD")
+
+    if status:
+        st_u = status.strip().upper()
+        if st_u == "SHIPPED":
+            q = q.filter(AmazonLiveAllocation.status == "Shipped")
+        elif st_u == "PENDING":
+            q = q.filter(AmazonLiveAllocation.status == "Pending")
+        elif st_u == "UNSHIPPED":
+            q = q.filter(AmazonLiveAllocation.status == "Unshipped")
+        elif st_u == "CANCELLED":
+            q = q.filter(AmazonLiveAllocation.status == "Cancelled")
+        elif st_u == "RETURNED":
+            q = q.filter(AmazonLiveAllocation.status.in_(["Returned", "Refunded"]))
+    else:
+        # Exclude child refund rows from the default Orders view (Returns has its own daily tab)
+        q = q.filter(
+            or_(
+                AmazonLiveAllocation.amazon_line_item_id.is_(None),
+                ~AmazonLiveAllocation.amazon_line_item_id.ilike("%_REF%"),
+            )
+        )
+
+    if network and network.strip().upper() in ("AFN", "MFN"):
+        q = q.filter(AmazonLiveAllocation.amazon_network_at_allocation == network.strip().upper())
+
+    if warehouse_id:
+        q = q.filter(AmazonLiveAllocation.warehouse_id == warehouse_id)
+
+    if search and search.strip():
+        s_term = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                AmazonLiveAllocation.order_id.ilike(s_term),
+                AmazonLiveAllocation.invoice_number.ilike(s_term),
+                AmazonLiveAllocation.sku.ilike(s_term),
+                AmazonLiveAllocation.party_name.ilike(s_term),
+                AmazonLiveAllocation.state_name.ilike(s_term),
+            )
+        )
+
+    rows = q.order_by(effective_dt.desc().nulls_last(), AmazonLiveAllocation.id.desc()).limit(2500).all()
+
+    whs = db.query(Warehouse).filter(Warehouse.company_id == company_id).order_by(Warehouse.code.asc()).all()
+    wh_map = {w.id: w for w in whs}
+    prod_rows = db.query(Product.sku, Product.name).filter(Product.company_id == company_id).all()
+    prod_map = {p.sku.strip().upper(): p.name for p in prod_rows if p.sku}
+
+    latest_sync = (
+        db.query(AmazonSyncLog)
+        .filter(AmazonSyncLog.company_id == company_id)
+        .order_by(AmazonSyncLog.id.desc())
+        .first()
+    )
+    max_order_dt = db.query(func.max(AmazonLiveAllocation.order_date)).filter(
+        AmazonLiveAllocation.company_id == company_id
+    ).scalar()
+
+    orders_out = []
+    for a in rows:
+        wh = wh_map.get(a.warehouse_id)
+        eff = a.order_date or a.shipment_date or a.invoice_date or a.created_at
+        st_val = a.status.value if hasattr(a.status, "value") else str(a.status or "")
+        net_val = (
+            a.amazon_network_at_allocation.value
+            if hasattr(a.amazon_network_at_allocation, "value")
+            else str(a.amazon_network_at_allocation or "")
+        )
+        orders_out.append({
+            "id": a.id,
+            "order_id": a.order_id,
+            "amazon_line_item_id": a.amazon_line_item_id,
+            "sku": a.sku,
+            "product_name": prod_map.get((a.sku or "").strip().upper()) or a.sku,
+            "warehouse_id": a.warehouse_id,
+            "warehouse_code": wh.code if wh else None,
+            "warehouse_name": wh.name if wh else None,
+            "network": net_val or "AFN",
+            "qty": int(a.allocated_qty if a.allocated_qty is not None else (a.reconciled_qty or 0)),
+            "status": st_val,
+            "closed": bool(a.closed),
+            "invoice_number": a.invoice_number,
+            "order_date": a.order_date.isoformat() if a.order_date else None,
+            "shipment_date": a.shipment_date.isoformat() if a.shipment_date else None,
+            "invoice_date": a.invoice_date.isoformat() if a.invoice_date else None,
+            "effective_date": eff.isoformat() if eff else None,
+            "gross_amount": float(a.gross_amount) if a.gross_amount is not None else None,
+            "tax_amount": float(a.tax_amount) if a.tax_amount is not None else None,
+            "net_amount": float(a.net_amount) if a.net_amount is not None else None,
+            "party_name": a.party_name,
+            "state_name": a.state_name,
+            "customer_gstin": a.customer_gstin,
+        })
+
+    return {
+        "orders": orders_out,
+        "count": len(orders_out),
+        "latest_order_date": max_order_dt.isoformat() if max_order_dt else None,
+        "last_spapi_sync": latest_sync.sync_start_time.isoformat() if latest_sync and latest_sync.sync_start_time else None,
+        "warehouses": [{"id": w.id, "code": w.code, "name": w.name} for w in whs],
     }

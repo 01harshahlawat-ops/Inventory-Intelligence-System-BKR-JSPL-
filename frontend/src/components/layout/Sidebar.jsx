@@ -102,6 +102,7 @@ const Sidebar = () => {
       label: 'Amazon',
       icon: FaAmazon,
       items: [
+        { path: ROUTES.AMAZON_ORDERS, label: 'Amazon Orders', icon: FiList },
         { path: ROUTES.AMAZON_RETURNS, label: 'Amazon Returns', icon: FiRefreshCw },
         { path: '/amazon/live-inventory', label: 'Live Inventory (SP-API)', icon: FiLayers },
         { path: ROUTES.HALTE_RECONCILIATION, label: 'Missing Sales Audit', icon: FiFileText },

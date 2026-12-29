@@ -1,6 +1,7 @@
 export const ROUTES = {
   LOGIN: '/login',
   OVERVIEW: '/',
+  AMAZON_ORDERS: '/amazon/orders',
   AMAZON_RETURNS: '/amazon/returns',
   DEFECTIVE_INVENTORY: '/inventory/defective',
   PRODUCTS: '/products',
