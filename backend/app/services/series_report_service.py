@@ -4575,6 +4575,9 @@ class SeriesReportService:
                 tt = "Cancel"
             elif a_st in ("RETURNED", "REFUNDED") or "-C-" in inv_k or inv_k.startswith("CN-") or "_REF" in line_k:
                 tt = "Refund"
+            elif a_st in ("PENDING", "UNSHIPPED") and not inv_k:
+                # Pending / unshipped orders have not been invoiced or dispatched yet
+                continue
             else:
                 tt = "Shipment"
 
