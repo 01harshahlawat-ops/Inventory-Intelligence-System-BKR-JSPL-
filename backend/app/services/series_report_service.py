@@ -4700,6 +4700,7 @@ class SeriesReportService:
             hsn = (
                 alloc.hsn_code
                 or (prod.hsn if prod and prod.hsn else "")
+                or (base_prod.hsn if base_prod and base_prod.hsn else "")
                 or ""
             )
             sku = alloc.sku or ""
