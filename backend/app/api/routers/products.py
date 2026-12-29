@@ -18,7 +18,7 @@ from app.models.schema import Product
 from app.api.dependencies import get_current_company_id, require_admin, get_current_user
 from app.api.routers.auth import verify_admin_action_password
 from app.services.audit_log_service import AuditLogService
-from app.models.schema import Inventory, InventoryMovement, SaleItem, SalesReturnItem, DeliveryChallanItem, StockTransferItem, ServiceRecordItem, User, DamageClaim, DefectiveInventory, FCDispatchItem, FCReturnItem
+from app.models.schema import Inventory, InventoryMovement, SaleItem, SalesReturnItem, DeliveryChallanItem, StockTransferItem, ServiceRecordItem, User, DamageClaim, DefectiveInventory, FCDispatchItem, FCReturnItem, Warehouse, WarehouseType
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,35 @@ def create_product(product: ProductCreate, company_id: int = Depends(get_current
         raise HTTPException(status_code=400, detail="Product with this SKU already exists")
     new_prod = Product(**product.model_dump(), company_id=company_id)
     db.add(new_prod)
+    db.flush()
+
+    # Initialize a 0-qty Inventory row in the company's primary/central warehouse
+    # so newly created products appear immediately when searched in Inventory.
+    default_wh = (
+        db.query(Warehouse)
+        .filter(
+            Warehouse.company_id == company_id,
+            Warehouse.status == "ACTIVE",
+            Warehouse.warehouse_type == WarehouseType.CENTRAL,
+        )
+        .order_by(Warehouse.id.asc())
+        .first()
+        or db.query(Warehouse)
+        .filter(Warehouse.company_id == company_id, Warehouse.status == "ACTIVE")
+        .order_by(Warehouse.id.asc())
+        .first()
+    )
+    if default_wh:
+        db.add(Inventory(
+            company_id=company_id,
+            product_id=new_prod.id,
+            warehouse_id=default_wh.id,
+            current_qty=0,
+            reserved_qty=0,
+            available_qty=0,
+            last_updated=datetime.utcnow(),
+        ))
+
     db.commit()
     db.refresh(new_prod)
     logger.info({

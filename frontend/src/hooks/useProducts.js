@@ -85,6 +85,8 @@ export const useCreateProduct = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products', companyId] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['warehouse-inventory'] });
       addNotification({ type: 'success', title: 'Product Created', message: 'The product was successfully added.' });
     },
     onError: (error) => {
