@@ -16,14 +16,18 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
   
   // Offline Return fields
   const [sales, setSales] = useState([]);
+  const [billSearch, setBillSearch] = useState('');
+  const [salesLoading, setSalesLoading] = useState(false);
   const [selectedSaleId, setSelectedSaleId] = useState('');
   const [saleDetails, setSaleDetails] = useState(null);
   const [returnItems, setReturnItems] = useState({});
 
   // Website Return (Halte India) fields
   const [halteOrders, setHalteOrders] = useState([]);
+  const [halteLoading, setHalteLoading] = useState(false);
   const [selectedHalteOrderId, setSelectedHalteOrderId] = useState(initialHalteOrderId ? String(initialHalteOrderId) : '');
-  const [halteSearch, setHalteSearch] = useState('');
+  const [halteSearch, setHalteSearch] = useState(initialHalteOrderId ? String(initialHalteOrderId) : '');
+  const [selectedHalteOrderCache, setSelectedHalteOrderCache] = useState(null);
   const [halteItemQuantities, setHalteItemQuantities] = useState({});
   const [halteManualMode, setHalteManualMode] = useState(false);
 
@@ -54,20 +58,66 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
       .catch(err => console.error('Failed to preview next return number', err));
   }, [returnType]);
 
-  // 2. Fetch recent sales for Offline return OR Halte orders for Website return
+  // 2a. Live server search for Offline POS bills
   useEffect(() => {
-    if (returnType === 'OFFLINE') {
-      api.get('/api/pos/history?limit=150')
-        .then(res => setSales(res.data?.items || []))
-        .catch(err => console.error(err));
-    } else if (returnType === 'WEBSITE') {
-      api.get('/api/halte-orders?limit=200')
-        .then(res => setHalteOrders(res.data?.orders || []))
-        .catch(err => console.error(err));
-    }
-  }, [returnType]);
+    if (returnType !== 'OFFLINE') return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setSalesLoading(true);
+      const q = billSearch.trim();
+      api.get('/api/pos/history', {
+        params: {
+          limit: 40,
+          status: 'Completed',
+          ...(q ? { search: q } : {}),
+        },
+      })
+        .then(res => {
+          if (!cancelled) setSales(res.data?.items || []);
+        })
+        .catch(err => console.error(err))
+        .finally(() => {
+          if (!cancelled) setSalesLoading(false);
+        });
+    }, billSearch.trim() ? 250 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [returnType, billSearch]);
 
-  const selectedHalteOrder = halteOrders.find(o => String(o.order_id) === String(selectedHalteOrderId)) || null;
+  // 2b. Live server search for Halte.in Website orders
+  useEffect(() => {
+    if (returnType !== 'WEBSITE') return undefined;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setHalteLoading(true);
+      const q = halteSearch.trim();
+      api.get('/api/halte-orders', {
+        params: {
+          limit: 50,
+          ...(q ? { search: q } : {}),
+        },
+      })
+        .then(res => {
+          if (!cancelled) setHalteOrders(res.data?.orders || []);
+        })
+        .catch(err => console.error(err))
+        .finally(() => {
+          if (!cancelled) setHalteLoading(false);
+        });
+    }, halteSearch.trim() ? 250 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [returnType, halteSearch]);
+
+  const selectedHalteOrder =
+    halteOrders.find(o => String(o.order_id) === String(selectedHalteOrderId)) ||
+    (selectedHalteOrderCache && String(selectedHalteOrderCache.order_id) === String(selectedHalteOrderId)
+      ? selectedHalteOrderCache
+      : null);
 
   useEffect(() => {
     if (selectedHalteOrder && returnType === 'WEBSITE') {
@@ -398,23 +448,135 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
 
         {returnType === 'OFFLINE' ? (
           <div>
-            <div style={{ marginBottom: '20px' }}>
-              <label style={{ display: 'block', marginBottom: '8px', fontWeight: '600', fontSize: '13px' }}>
-                Select Invoice to Return Against:
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', marginBottom: '6px', fontWeight: '600', fontSize: '13px' }}>
+                Find & Select Invoice to Return Against:
               </label>
-              <select 
-                value={selectedSaleId}
-                onChange={(e) => setSelectedSaleId(e.target.value)}
-                style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '13px' }}
-              >
-                <option value="">-- Select an Invoice / Bill --</option>
-                {sales.map(sale => (
-                  <option key={sale.id} value={sale.id}>
-                    {sale.invoice_number || sale.bill_number} - {sale.customer_name || 'Walk-in'} - ₹{Number(sale.grand_total || 0).toFixed(2)}
-                  </option>
-                ))}
-              </select>
+
+              {selectedSaleId && saleDetails ? (
+                <div style={{
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                  padding: '10px 14px', borderRadius: '6px', border: '1px solid #93c5fd',
+                  background: '#f0f9ff', gap: '12px', flexWrap: 'wrap'
+                }}>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a' }}>
+                      {saleDetails.invoice_number || saleDetails.bill_number} — {saleDetails.customer_name || 'Walk-in'}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#475569' }}>
+                      Date: {saleDetails.date ? new Date(saleDetails.date).toLocaleDateString('en-IN') : '—'} • Total: ₹{Number(saleDetails.totals?.grand_total ?? saleDetails.grand_total ?? 0).toFixed(2)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedSaleId(''); setSaleDetails(null); setReturnItems({}); }}
+                    style={{
+                      padding: '5px 12px', borderRadius: '5px', border: '1px solid #cbd5e1',
+                      background: '#fff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer'
+                    }}
+                  >
+                    Change Bill
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                    <input
+                      type="text"
+                      autoFocus
+                      placeholder="Type Bill / Invoice No. (e.g. GST-715), Customer Name, Mobile, or SKU..."
+                      value={billSearch}
+                      onChange={(e) => setBillSearch(e.target.value)}
+                      style={{
+                        flex: 1, padding: '9px 12px', borderRadius: '6px',
+                        border: '1px solid #93c5fd', fontSize: '13px', outline: 'none'
+                      }}
+                    />
+                    {billSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setBillSearch('')}
+                        style={{
+                          padding: '0 12px', borderRadius: '6px', border: '1px solid #d1d5db',
+                          background: '#f9fafb', fontSize: '12px', cursor: 'pointer'
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div style={{
+                    border: '1px solid #e5e7eb', borderRadius: '6px',
+                    maxHeight: '220px', overflowY: 'auto', background: '#fff'
+                  }}>
+                    {salesLoading ? (
+                      <div style={{ padding: '14px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
+                        Searching bills...
+                      </div>
+                    ) : sales.length === 0 ? (
+                      <div style={{ padding: '14px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
+                        {billSearch.trim()
+                          ? `No completed bills matched "${billSearch.trim()}".`
+                          : 'No completed bills found.'}
+                      </div>
+                    ) : (
+                      sales.map(sale => {
+                        const isFullyReturned = sale.return_status === 'Fully Returned';
+                        const isPartial = sale.return_status === 'Partially Returned';
+                        const dateStr = sale.sale_date ? new Date(sale.sale_date).toLocaleDateString('en-IN') : '';
+                        return (
+                          <button
+                            key={sale.id}
+                            type="button"
+                            disabled={isFullyReturned}
+                            onClick={() => setSelectedSaleId(String(sale.id))}
+                            style={{
+                              width: '100%', textAlign: 'left', padding: '9px 12px',
+                              border: 'none', borderBottom: '1px solid #f1f5f9',
+                              background: isFullyReturned ? '#f8fafc' : '#fff',
+                              opacity: isFullyReturned ? 0.6 : 1,
+                              cursor: isFullyReturned ? 'not-allowed' : 'pointer',
+                              display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px'
+                            }}
+                          >
+                            <div>
+                              <div style={{ fontWeight: 600, fontSize: '13px', color: '#0f172a' }}>
+                                {sale.invoice_number || sale.bill_number}
+                                <span style={{ fontWeight: 400, color: '#475569' }}> — {sale.customer_name || 'Walk-in'}</span>
+                              </div>
+                              <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                {dateStr}{sale.items_count ? ` • ${sale.items_count} item${sale.items_count > 1 ? 's' : ''}` : ''}
+                              </div>
+                            </div>
+                            <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ fontWeight: 700, fontSize: '13px', color: '#0f172a' }}>
+                                ₹{Number(sale.grand_total || 0).toFixed(2)}
+                              </div>
+                              {(isFullyReturned || isPartial) && (
+                                <span style={{
+                                  fontSize: '10px', fontWeight: 600, padding: '1px 6px', borderRadius: '999px',
+                                  background: isFullyReturned ? '#fee2e2' : '#fef3c7',
+                                  color: isFullyReturned ? '#991b1b' : '#92400e'
+                                }}>
+                                  {sale.return_status}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
+              )}
             </div>
+
+            {selectedSaleId && !saleDetails && (
+              <div style={{ padding: '12px', fontSize: '13px', color: '#64748b' }}>
+                Loading invoice items...
+              </div>
+            )}
 
             {saleDetails && (
               <div style={{ marginTop: '16px' }}>
@@ -429,20 +591,31 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
                     </tr>
                   </thead>
                   <tbody>
-                    {saleDetails.items.map(item => (
+                    {saleDetails.items.map(item => {
+                      const maxReturnable = returnItems[item.id]?.max_qty ?? Math.max(0, (item.quantity || 0) - (item.returned_quantity || 0));
+                      return (
                       <tr key={item.id}>
                         <td>
                           <div><strong>{item.product_name}</strong></div>
-                          <small style={{ color: '#6b7280' }}>SKU: {item.sku} | Price: ₹{Number(item.price || item.unit_price || 0).toFixed(2)}</small>
+                          <small style={{ color: '#6b7280' }}>
+                            SKU: {item.sku} | Price: ₹{Number(item.price || item.unit_price || 0).toFixed(2)}
+                            {item.returned_quantity > 0 ? ` | Already Returned: ${item.returned_quantity}` : ''}
+                          </small>
                         </td>
-                        <td style={{ textAlign: 'center' }}>{item.quantity}</td>
+                        <td style={{ textAlign: 'center' }}>
+                          {item.quantity}
+                          {item.returned_quantity > 0 && (
+                            <div style={{ fontSize: '11px', color: '#b45309' }}>Rem: {maxReturnable}</div>
+                          )}
+                        </td>
                         <td style={{ textAlign: 'center' }}>
                           <input 
                             type="number"
                             min="0"
-                            max={item.quantity}
+                            max={maxReturnable}
                             value={returnItems[item.id]?.returned_quantity || 0}
                             onChange={(e) => handleQtyChange(item.id, e.target.value)}
+                            disabled={maxReturnable <= 0}
                             style={{ width: '70px', padding: '6px', border: '1px solid #d1d5db', borderRadius: '4px', textAlign: 'center' }}
                           />
                         </td>
@@ -460,7 +633,8 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
                           </select>
                         </td>
                       </tr>
-                    ))}
+                    );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -470,7 +644,7 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
               <label style={{ fontWeight: '600', fontSize: '13px' }}>
-                Select Halte.in Website Order to Return (SR Series):
+                Find & Select Halte.in Website Order to Return (SR Series):
               </label>
               <button
                 type="button"
@@ -480,35 +654,86 @@ export default function CreateReturnModal({ onClose, onSuccess, initialHalteOrde
                 Enter SKU Manually Instead
               </button>
             </div>
-            <input
-              type="text"
-              placeholder="Filter Halte.in orders by Order ID, Customer Name, Phone..."
-              value={halteSearch}
-              onChange={(e) => setHalteSearch(e.target.value)}
-              style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '12px', marginBottom: '8px' }}
-            />
-            <select
-              value={selectedHalteOrderId}
-              onChange={(e) => setSelectedHalteOrderId(e.target.value)}
-              style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #d1d5db', fontSize: '13px' }}
-            >
-              <option value="">-- Select a Halte.in Website Order --</option>
-              {halteOrders
-                .filter(o => {
-                  const q = halteSearch.trim().toLowerCase();
-                  if (!q) return true;
-                  return (
-                    String(o.order_id).includes(q) ||
-                    (o.customer_name || '').toLowerCase().includes(q) ||
-                    (o.customer_phone || '').toLowerCase().includes(q)
-                  );
-                })
-                .map(o => (
-                  <option key={o.order_id} value={o.order_id}>
-                    #{o.order_id} ({o.order_state}) - {o.customer_name || 'Website Customer'} - ₹{Number(o.total_amount || 0).toFixed(0)}
-                  </option>
-                ))}
-            </select>
+            {selectedHalteOrder ? (
+              <div style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                padding: '10px 14px', borderRadius: '6px', border: '1px solid #86efac',
+                background: '#f0fdf4', gap: '12px', flexWrap: 'wrap', marginBottom: '8px'
+              }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a' }}>
+                    #{selectedHalteOrder.order_id} ({selectedHalteOrder.order_state}) — {selectedHalteOrder.customer_name || 'Website Customer'}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#475569' }}>
+                    Total: ₹{Number(selectedHalteOrder.total_amount || 0).toFixed(0)}
+                    {selectedHalteOrder.customer_phone ? ` • ${selectedHalteOrder.customer_phone}` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setSelectedHalteOrderId(''); setSelectedHalteOrderCache(null); }}
+                  style={{
+                    padding: '5px 12px', borderRadius: '5px', border: '1px solid #cbd5e1',
+                    background: '#fff', color: '#334155', fontSize: '12px', fontWeight: 600, cursor: 'pointer'
+                  }}
+                >
+                  Change Order
+                </button>
+              </div>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  placeholder="Type Order ID, Customer Name, Phone, or City..."
+                  value={halteSearch}
+                  onChange={(e) => setHalteSearch(e.target.value)}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '6px', border: '1px solid #86efac', fontSize: '13px', marginBottom: '8px' }}
+                />
+                <div style={{
+                  border: '1px solid #e5e7eb', borderRadius: '6px',
+                  maxHeight: '220px', overflowY: 'auto', background: '#fff'
+                }}>
+                  {halteLoading ? (
+                    <div style={{ padding: '14px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
+                      Searching Halte.in orders...
+                    </div>
+                  ) : halteOrders.length === 0 ? (
+                    <div style={{ padding: '14px', textAlign: 'center', fontSize: '13px', color: '#6b7280' }}>
+                      No Halte.in orders found.
+                    </div>
+                  ) : (
+                    halteOrders.map(o => (
+                      <button
+                        key={o.order_id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedHalteOrderId(String(o.order_id));
+                          setSelectedHalteOrderCache(o);
+                        }}
+                        style={{
+                          width: '100%', textAlign: 'left', padding: '9px 12px',
+                          border: 'none', borderBottom: '1px solid #f1f5f9',
+                          background: '#fff', cursor: 'pointer',
+                          display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px'
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '13px', color: '#0f172a' }}>
+                            #{o.order_id} <span style={{ fontWeight: 400, color: '#475569' }}>— {o.customer_name || 'Website Customer'}</span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#64748b' }}>
+                            {o.order_state}{o.customer_phone ? ` • ${o.customer_phone}` : ''}{o.ship_city ? ` • ${o.ship_city}` : ''}
+                          </div>
+                        </div>
+                        <div style={{ fontWeight: 700, fontSize: '13px', color: '#0f172a', whiteSpace: 'nowrap' }}>
+                          ₹{Number(o.total_amount || 0).toFixed(0)}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
 
             {selectedHalteOrder && (
               <div style={{ marginTop: '16px' }}>

@@ -1230,7 +1230,11 @@ def get_sales_history(
             (Sale.customer_name.ilike(search_term)) |
             (Sale.customer_mobile.ilike(search_term)) |
             (Sale.invoice_number.ilike(search_term)) |
-            (Sale.einvoice_irn.ilike(search_term))
+            (Sale.einvoice_irn.ilike(search_term)) |
+            (Sale.items.any(
+                (SaleItem.sku.ilike(search_term)) |
+                (SaleItem.product_name.ilike(search_term))
+            ))
         )
         
     if status:
