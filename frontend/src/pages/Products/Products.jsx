@@ -10,9 +10,7 @@ import { BulkProductImportModal } from './components/BulkProductImportModal';
 import { ConfirmationDialog } from '../../components/Modal/ConfirmationDialog';
 import { useProducts, useCreateProduct, useUpdateProduct, useBulkUpdateProducts, useProductFilters, useDeleteProduct } from '../../hooks/useProducts';
 import { productService } from '../../services/products';
-import { useAuthStore } from '../../stores/authStore';
 import { FiPlus, FiEdit2, FiRefreshCw, FiCheckSquare, FiXSquare, FiTrash2, FiUploadCloud, FiDownload } from 'react-icons/fi';
-import AdminPasswordModal from '../../components/common/AdminPasswordModal';
 import styles from './Products.module.css';
 
 const Products = () => {
@@ -26,10 +24,8 @@ const Products = () => {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
-  const [pendingFormData, setPendingFormData] = useState(null);
   
   const [confirmDialog, setConfirmDialog] = useState({ isOpen: false, type: null, sku: null });
-  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExportProducts = async (format = 'xlsx') => {
@@ -64,9 +60,6 @@ const Products = () => {
     }
   };
   
-  const { user: currentUser } = useAuthStore();
-  const isAdmin = currentUser?.role?.toLowerCase() === 'admin';
-
   const { data: products, totalPages, isPending, refetch, allProducts } = useProducts({
     search, category: categoryFilter, brand: brandFilter, status: statusFilter, page, limit: 15
   });
@@ -109,60 +102,33 @@ const Products = () => {
     setIsFormModalOpen(false);
   };
 
-  const handlePasswordSubmit = (adminPassword) => {
-    if (!pendingFormData) return;
-    
-    if (editingProduct) {
-      updateMutation.mutate({ sku: editingProduct.sku, data: pendingFormData, adminPassword }, {
-        onSuccess: () => { setPasswordModalOpen(false); setPendingFormData(null); },
-        onError: () => { setPasswordModalOpen(false); }
-      });
-    } else {
-      createMutation.mutate({ data: pendingFormData, adminPassword }, {
-        onSuccess: () => { setPasswordModalOpen(false); setPendingFormData(null); },
-        onError: () => { setPasswordModalOpen(false); }
-      });
-    }
-  };
-
   const handleBulkAction = (action) => {
     setConfirmDialog({ isOpen: true, type: `bulk_${action}` });
   };
 
   const executeConfirmAction = () => {
-    // Open password modal for all confirm actions
-    setPasswordModalOpen(true);
-  };
-
-  const executeActionWithPassword = (adminPassword) => {
     if (confirmDialog.type === 'bulk_activate') {
-      bulkMutation.mutate({ skus: Array.from(selectedSkus), data: { status: 'Active' }, products: allProducts, adminPassword }, {
-        onSuccess: () => { setSelectedSkus(new Set()); setConfirmDialog({ isOpen: false }); setPasswordModalOpen(false); }
+      bulkMutation.mutate({ skus: Array.from(selectedSkus), data: { status: 'Active' }, products: allProducts }, {
+        onSuccess: () => { setSelectedSkus(new Set()); setConfirmDialog({ isOpen: false, type: null, sku: null }); }
       });
     } else if (confirmDialog.type === 'bulk_deactivate') {
-      bulkMutation.mutate({ skus: Array.from(selectedSkus), data: { status: 'Inactive' }, products: allProducts, adminPassword }, {
-        onSuccess: () => { setSelectedSkus(new Set()); setConfirmDialog({ isOpen: false }); setPasswordModalOpen(false); }
+      bulkMutation.mutate({ skus: Array.from(selectedSkus), data: { status: 'Inactive' }, products: allProducts }, {
+        onSuccess: () => { setSelectedSkus(new Set()); setConfirmDialog({ isOpen: false, type: null, sku: null }); }
       });
     } else if (confirmDialog.type === 'status_toggle') {
       const prod = (allProducts || []).find(p => p.sku === confirmDialog.sku);
       if (prod) {
         const newStatus = prod.status === 'Active' ? 'Inactive' : 'Active';
         const updatedData = { ...prod, status: newStatus };
-        updateMutation.mutate({ sku: prod.sku, data: updatedData, adminPassword }, {
-          onSuccess: () => { setConfirmDialog({ isOpen: false }); setPasswordModalOpen(false); }
+        updateMutation.mutate({ sku: prod.sku, data: updatedData }, {
+          onSuccess: () => { setConfirmDialog({ isOpen: false, type: null, sku: null }); }
         });
       }
     } else if (confirmDialog.type === 'hard_delete') {
-      deleteMutation.mutate({ sku: confirmDialog.sku, adminPassword }, {
-        onSuccess: () => { setConfirmDialog({ isOpen: false }); setPasswordModalOpen(false); }
+      deleteMutation.mutate({ sku: confirmDialog.sku }, {
+        onSuccess: () => { setConfirmDialog({ isOpen: false, type: null, sku: null }); }
       });
     }
-  };
-
-  const executeDeleteWithPassword = (adminPassword) => {
-    deleteMutation.mutate({ sku: confirmDialog.sku, adminPassword }, {
-      onSuccess: () => { setConfirmDialog({ isOpen: false }); setPasswordModalOpen(false); }
-    });
   };
 
   const columns = [
@@ -329,19 +295,6 @@ const Products = () => {
         confirmText={confirmDialog.type === 'hard_delete' ? 'Delete Permanently' : 'Confirm'}
         isLoading={bulkMutation.isPending || updateMutation.isPending || deleteMutation.isPending}
         isDanger={confirmDialog.type === 'bulk_deactivate' || confirmDialog.type === 'hard_delete'}
-      />
-
-      <AdminPasswordModal 
-        isOpen={passwordModalOpen}
-        onClose={() => { setPasswordModalOpen(false); setPendingFormData(null); }}
-        onSubmit={(pwd) => {
-          if (confirmDialog.isOpen && confirmDialog.type) {
-            executeActionWithPassword(pwd);
-          } else {
-            handlePasswordSubmit(pwd);
-          }
-        }}
-        actionName={confirmDialog.type === 'hard_delete' ? "delete product" : (editingProduct ? "update product" : "add product")}
       />
     </PageContainer>
   );

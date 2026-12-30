@@ -137,9 +137,9 @@ export const useDeleteProduct = () => {
   const { addNotification } = useNotificationStore.getState();
 
   return useMutation({
-    mutationFn: async ({ sku, adminPassword }) => {
+    mutationFn: async ({ sku, adminPassword } = {}) => {
       const response = await api.delete(`/api/products/${encodeURIComponent(sku)}`, {
-        data: { admin_password: adminPassword }
+        data: adminPassword ? { admin_password: adminPassword } : {}
       });
       return response.data;
     },

@@ -76,7 +76,7 @@ def receive_purchase(
     purchase_id: int,
     request: PurchaseReceiveRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(require_admin_or_manager) # ENFORCED
+    user: User = Depends(get_current_user)
 ):
     try:
         res = PurchaseService.receive_purchase(db, purchase_id, request, user.id)
@@ -239,7 +239,7 @@ def record_payment(
     purchase_id: int,
     request: PurchasePaymentRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(require_admin_or_manager)
+    user: User = Depends(get_current_user)
 ):
     try:
         res = PurchaseService.record_payment(db, purchase_id, request, user.id)

@@ -328,10 +328,8 @@ def update_product(sku: str, product: ProductCreate, company_id: int = Depends(g
 class DeleteRequest(BaseModel):
     admin_password: Optional[str] = Field(default=None)
 
-@router.delete("/{sku}", dependencies=[Depends(require_admin)])
-def delete_product(sku: str, payload: DeleteRequest, company_id: int = Depends(get_current_company_id), current_user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    verify_admin_action_password(payload.admin_password, current_user)
-    
+@router.delete("/{sku}")
+def delete_product(sku: str, payload: Optional[DeleteRequest] = None, company_id: int = Depends(get_current_company_id), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     existing = db.query(Product).filter(Product.sku == sku, Product.company_id == company_id).first()
     if not existing:
         raise HTTPException(status_code=404, detail="Product not found")
