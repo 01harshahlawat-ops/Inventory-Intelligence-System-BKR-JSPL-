@@ -429,5 +429,47 @@ def sync_amazon_mtr_via_spapi(
     return {"data": res}
 
 
+@router.get("/amazon-mtr/email-status")
+def get_amazon_mtr_email_status(
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    """Return IMAP Email-to-ERP MTR watcher configuration status and recent ingested files."""
+    from app.services.email_mtr_sync_service import get_email_mtr_status
+    return {"data": get_email_mtr_status(db)}
+
+
+@router.post("/amazon-mtr/sync-email")
+def sync_amazon_mtr_from_email_endpoint(
+    include_seen: bool = Query(False, description="Also inspect already-read emails within the lookback window"),
+    force: bool = Query(False, description="Re-ingest matching attachments even if previously processed"),
+    lookback_days: int = Query(14, ge=1, le=90),
+    db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
+):
+    """
+    On-demand trigger for the Email-to-ERP MTR watcher.
+    Polls the configured IMAP inbox for Seller Central MTR / Order attachments and updates both JSPL & BKR.
+    """
+    from app.services.email_mtr_sync_service import sync_mtr_from_email
+    try:
+        res = sync_mtr_from_email(
+            db=db,
+            include_seen=include_seen,
+            force=force,
+            lookback_days=lookback_days,
+            user_id=current_user.id if current_user else None,
+        )
+        if not res.get("configured"):
+            raise HTTPException(status_code=400, detail=res.get("reason") or "Email MTR sync is not configured.")
+        return {"data": res}
+    except HTTPException:
+        raise
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error(f"Email MTR sync failed: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Email MTR sync failed: {str(e)}")
+
+
 
 

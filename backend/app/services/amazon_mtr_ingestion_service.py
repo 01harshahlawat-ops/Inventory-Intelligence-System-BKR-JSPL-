@@ -137,6 +137,26 @@ def _load_mtr_dataframe(
     file_path: Optional[str] = None,
 ) -> pd.DataFrame:
     if file_bytes:
+        if file_bytes[:2] == b"PK":
+            import zipfile
+            try:
+                with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                    names = zf.namelist()
+                    is_ooxml = any(n.startswith("xl/") or n == "[Content_Types].xml" for n in names)
+                    if not is_ooxml:
+                        dfs = []
+                        for member in names:
+                            ml = member.lower()
+                            if member.endswith("/") or "__MACOSX" in member or os.path.basename(member).startswith("."):
+                                continue
+                            if ml.endswith((".csv", ".tsv", ".txt", ".xlsx", ".xls")):
+                                sub_df = _load_mtr_dataframe(file_bytes=zf.read(member))
+                                if sub_df is not None and not sub_df.empty:
+                                    dfs.append(sub_df)
+                        if dfs:
+                            return pd.concat(dfs, ignore_index=True) if len(dfs) > 1 else dfs[0]
+            except zipfile.BadZipFile:
+                pass
         try:
             return pd.read_excel(io.BytesIO(file_bytes))
         except Exception:
@@ -152,6 +172,9 @@ def _load_mtr_dataframe(
                     continue
             return pd.read_csv(io.BytesIO(file_bytes), sep=None, engine="python")
     elif file_path and os.path.exists(file_path):
+        if file_path.lower().endswith(".zip"):
+            with open(file_path, "rb") as f:
+                return _load_mtr_dataframe(file_bytes=f.read())
         if file_path.endswith(".csv"):
             return pd.read_csv(file_path)
         if file_path.endswith((".tsv", ".txt")):
@@ -518,6 +541,7 @@ def _parse_mtr_context(
         "row_count": row_count,
         "is_mtr_file": is_mtr_file,
         "file_mode": "mtr" if is_mtr_file else "orders_report",
+        "detected_company_ids": sorted(detected_company_ids),
         "unified_records": unified_records,
         "db_by_order_sku_status": db_by_order_sku_status,
         "db_by_line_item_id": db_by_line_item_id,
@@ -1065,6 +1089,7 @@ def ingest_amazon_mtr(
         "total_rows_parsed": row_count,
         "records_updated": len(to_update),
         "records_inserted": len(to_insert),
+        "companies_detected": ctx.get("detected_company_ids") or ([target_company_id] if target_company_id else []),
         "date_from": ctx["date_from"],
         "date_to": ctx["date_to"],
         "unmapped_skus": ctx["unmapped_skus"],

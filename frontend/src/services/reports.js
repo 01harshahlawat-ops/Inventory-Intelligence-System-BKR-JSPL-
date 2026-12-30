@@ -146,6 +146,20 @@ export const reportsService = {
     const response = await api.post(`/api/reports/amazon-mtr/sync-spapi?days_back=${encodeURIComponent(daysBack)}`);
     return normalizeResponse(response.data);
   },
+  getAmazonMtrEmailStatus: async () => {
+    const response = await api.get('/api/reports/amazon-mtr/email-status');
+    return normalizeResponse(response.data);
+  },
+  syncAmazonMtrFromEmail: async ({ includeSeen = false, force = false, lookbackDays = 14 } = {}) => {
+    const response = await api.post('/api/reports/amazon-mtr/sync-email', null, {
+      params: {
+        include_seen: includeSeen,
+        force,
+        lookback_days: lookbackDays,
+      },
+    });
+    return normalizeResponse(response.data);
+  },
   downloadPurchasesReport: async ({ vendorId, dateFrom, dateTo, format = 'excel' }) => {
     const params = {
       ...(vendorId ? { vendor_id: vendorId } : {}),

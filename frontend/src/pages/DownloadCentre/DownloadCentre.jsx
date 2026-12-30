@@ -200,8 +200,42 @@ const DownloadCentre = () => {
   const [mtrWarehouses, setMtrWarehouses] = useState([]);
   const [isUploading, setIsUploading] = useState(false);
   const [isSyncingMtr, setIsSyncingMtr] = useState(false);
+  const [isSyncingEmailMtr, setIsSyncingEmailMtr] = useState(false);
+  const [emailMtrStatus, setEmailMtrStatus] = useState(null);
   const [uploadResult, setUploadResult] = useState(null);
   const [mtrSyncError, setMtrSyncError] = useState('');
+
+  const handleSyncMtrFromEmail = async () => {
+    setIsSyncingEmailMtr(true);
+    setMtrSyncError('');
+    setUploadResult(null);
+    try {
+      const res = await reportsService.syncAmazonMtrFromEmail({ includeSeen: false, lookbackDays: 14 });
+      const data = res?.data || res || {};
+      setUploadResult({
+        total_rows_parsed: data.total_rows_parsed || 0,
+        shipments: data.shipments || { count: 0, net_amount: 0 },
+        refunds: data.refunds || { count: 0, net_amount: 0 },
+        email_meta: {
+          emails_scanned: data.emails_scanned || 0,
+          files_processed: data.files_processed || 0,
+          files_skipped_duplicate: data.files_skipped_duplicate || 0,
+        },
+      });
+      reportsService.getAmazonMtrWarehouses().then(wRes => {
+        const list = wRes?.data || (Array.isArray(wRes) ? wRes : []);
+        setMtrWarehouses(list);
+      });
+      reportsService.getAmazonMtrEmailStatus().then(sRes => {
+        setEmailMtrStatus(sRes?.data || sRes || null);
+      }).catch(() => {});
+      loadHistory();
+    } catch (err) {
+      setMtrSyncError(err.response?.data?.detail || err.message || 'Email MTR sync failed');
+    } finally {
+      setIsSyncingEmailMtr(false);
+    }
+  };
 
   const handleSyncMtrFromSpapi = async () => {
     setIsSyncingMtr(true);
@@ -263,6 +297,9 @@ const DownloadCentre = () => {
       const list = res?.data || (Array.isArray(res) ? res : []);
       setMtrWarehouses(list);
     }).catch(err => console.error('Failed to load MTR warehouses:', err));
+    reportsService.getAmazonMtrEmailStatus().then(res => {
+      setEmailMtrStatus(res?.data || res || null);
+    }).catch(() => {});
   }, [companyId]);
 
   useEffect(() => {
@@ -667,17 +704,30 @@ const DownloadCentre = () => {
                     type="button"
                     className={styles.pillBtn}
                     style={{ background: '#eff6ff', border: '1px solid #93c5fd', color: '#1e40af', fontWeight: 600 }}
-                    disabled={isSyncingMtr || isUploading}
+                    disabled={isSyncingMtr || isUploading || isSyncingEmailMtr}
                     onClick={handleSyncMtrFromSpapi}
                     title="Pull last 30 days of GST MTR (B2C + B2B) directly from Amazon SP-API"
                   >
                     <FiRefreshCw style={{ marginRight: '6px', verticalAlign: 'middle' }} />
                     {isSyncingMtr ? 'Pulling SP-API MTR...' : 'Sync MTR via SP-API (30d)'}
                   </button>
+                  <button
+                    type="button"
+                    className={styles.pillBtn}
+                    style={{ background: '#f5f3ff', border: '1px solid #c4b5fd', color: '#5b21b6', fontWeight: 600 }}
+                    disabled={isSyncingEmailMtr || isSyncingMtr || isUploading}
+                    onClick={handleSyncMtrFromEmail}
+                    title={emailMtrStatus?.configured
+                      ? `Auto-polls ${emailMtrStatus.masked_email || 'inbox'} every ${emailMtrStatus.poll_interval_minutes || 15} min for JSPL & BKR MTR files`
+                      : 'Configure MTR_IMAP_EMAIL & MTR_IMAP_PASSWORD on Render to auto-ingest MTR emails every 15 min'}
+                  >
+                    <FiRefreshCw style={{ marginRight: '6px', verticalAlign: 'middle' }} />
+                    {isSyncingEmailMtr ? 'Checking Email Inbox...' : 'Sync MTR from Email'}
+                  </button>
                   <input
                     type="file"
                     id="mtr-upload-input"
-                    accept=".xlsx,.xls,.csv"
+                    accept=".xlsx,.xls,.csv,.zip"
                     style={{ display: 'none' }}
                     onChange={handleUploadMtr}
                   />
@@ -685,11 +735,11 @@ const DownloadCentre = () => {
                     type="button"
                     className={styles.pillBtn}
                     style={{ background: '#f8fafc', border: '1px solid #cbd5e1', color: '#0f172a', fontWeight: 500 }}
-                    disabled={isUploading || isSyncingMtr}
+                    disabled={isUploading || isSyncingMtr || isSyncingEmailMtr}
                     onClick={() => document.getElementById('mtr-upload-input')?.click()}
                   >
                     <FiUpload style={{ marginRight: '6px', verticalAlign: 'middle' }} />
-                    {isUploading ? 'Ingesting MTR Records...' : 'Upload Monthly Amazon MTR (.xlsx / .csv)'}
+                    {isUploading ? 'Ingesting MTR Records...' : 'Upload Monthly Amazon MTR (.xlsx / .csv / .zip)'}
                   </button>
                   <button
                     type="button"
@@ -713,9 +763,34 @@ const DownloadCentre = () => {
                 </div>
               )}
 
+              {emailMtrStatus && (
+                <div style={{
+                  background: emailMtrStatus.configured ? '#f5f3ff' : '#fffbeb',
+                  border: `1px solid ${emailMtrStatus.configured ? '#ddd6fe' : '#fde68a'}`,
+                  color: emailMtrStatus.configured ? '#4c1d95' : '#92400e',
+                  padding: '8px 12px', borderRadius: '6px', fontSize: '12.5px', marginBottom: '12px'
+                }}>
+                  {emailMtrStatus.configured ? (
+                    <>
+                      <strong>Email Auto-MTR Active:</strong> Polling <code>{emailMtrStatus.masked_email}</code> every {emailMtrStatus.poll_interval_minutes} min (auto-detects JSPL &amp; BKR by Seller GSTIN).
+                      {emailMtrStatus.recent_ingests?.[0]?.details?.filename && (
+                        <span> Latest file: <strong>{emailMtrStatus.recent_ingests[0].details.filename}</strong> ({emailMtrStatus.recent_ingests[0].details.total_rows_parsed || 0} rows).</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <strong>Email Auto-MTR Ready (Not Configured Yet):</strong> Set <code>MTR_IMAP_EMAIL</code> and <code>MTR_IMAP_PASSWORD</code> (Gmail App Password) on Render to automatically ingest JSPL &amp; BKR MTR attachments every {emailMtrStatus.poll_interval_minutes || 15} min.
+                    </>
+                  )}
+                </div>
+              )}
+
               {uploadResult && (
                 <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '10px 14px', borderRadius: '6px', fontSize: '13px', marginBottom: '12px' }}>
                   <strong>MTR Sync Success:</strong> Processed {uploadResult.total_rows_parsed} rows ({uploadResult.shipments?.count} shipments, Net Rs. {Number(uploadResult.shipments?.net_amount || 0).toLocaleString('en-IN')}; {uploadResult.refunds?.count} refunds, Net Rs. {Number(uploadResult.refunds?.net_amount || 0).toLocaleString('en-IN')}).
+                  {uploadResult.email_meta && (
+                    <span> ({uploadResult.email_meta.emails_scanned} emails checked, {uploadResult.email_meta.files_processed} new file(s), {uploadResult.email_meta.files_skipped_duplicate} already synced)</span>
+                  )}
                 </div>
               )}
             </div>
