@@ -37,7 +37,7 @@ const InventoryHistory = () => {
 
   const [selectedRecord, setSelectedRecord] = useState(null);
 
-  const { data, allFilteredData, totalPages, isPending, refetch } = useInventoryHistory({
+  const { data, allFilteredData, totalPages, isPending, error, refetch } = useInventoryHistory({
     search, dateRange, warehouseId, sourceFilter, skuFilter, page, limit: 15
   });
 
@@ -58,7 +58,7 @@ const InventoryHistory = () => {
     { 
       key: 'timestamp', 
       label: 'Date/Time', 
-      render: (val) => new Date(val).toLocaleString() 
+      render: (val) => (val ? new Date(val).toLocaleString() : '-') 
     },
     { key: 'product_sku', label: 'SKU' },
     { key: 'product_name', label: 'Product Name' },
@@ -156,6 +156,18 @@ const InventoryHistory = () => {
           <tbody>
             {isPending ? (
               <tr><td colSpan={columns.length} style={{ textAlign: 'center', padding: '2rem' }}>Loading history...</td></tr>
+            ) : error ? (
+              <tr>
+                <td colSpan={columns.length} style={{ textAlign: 'center', padding: '2rem', color: '#dc2626' }}>
+                  Failed to load inventory history: {error?.response?.data?.detail || error?.message || 'Network Error'}{' '}
+                  <button
+                    onClick={() => refetch()}
+                    style={{ marginLeft: '10px', padding: '4px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}
+                  >
+                    Retry
+                  </button>
+                </td>
+              </tr>
             ) : data?.length === 0 ? (
               <tr><td colSpan={columns.length} style={{ textAlign: 'center', padding: '2rem' }}>No history records found.</td></tr>
             ) : (

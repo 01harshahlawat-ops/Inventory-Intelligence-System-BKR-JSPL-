@@ -189,6 +189,7 @@ export const SmartInventoryUploader = ({
   const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
   const [uploadType, setUploadType] = useState('ADD');
   const [referenceId, setReferenceId] = useState('');
+  const [submissionKey, setSubmissionKey] = useState('');
   const [notes, setNotes] = useState('');
   const [mergeDuplicates, setMergeDuplicates] = useState(true);
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false);
@@ -330,6 +331,11 @@ export const SmartInventoryUploader = ({
             meta.detected_reference ||
               (data?.filename ? `BOT-${data.filename.replace(/\.[^/.]+$/, '').slice(0, 24)}` : '')
           );
+          setSubmissionKey(
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+          );
           setNotes(meta.summary_notes || userHint.trim() || '');
 
           const mappedRows = (data?.items || []).map((item) => ({
@@ -396,6 +402,7 @@ export const SmartInventoryUploader = ({
         warehouse_id: Number(selectedWarehouseId),
         upload_type: uploadType,
         reference_id: referenceId.trim() || undefined,
+        idempotency_key: submissionKey || undefined,
         notes: notes.trim() || undefined,
         filename: previewData?.filename || file?.name,
         merge_duplicates: mergeDuplicates,

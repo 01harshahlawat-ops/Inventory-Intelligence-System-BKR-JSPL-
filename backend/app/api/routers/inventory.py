@@ -48,7 +48,7 @@ class MovementResponse(BaseModel):
     id: int
     company_id: int
     product_id: int
-    timestamp: datetime
+    timestamp: Optional[datetime] = None
     product_sku: Optional[str] = None
     product_name: Optional[str] = None
     warehouse_id: int
@@ -126,12 +126,20 @@ def get_global_inventory_history(
     db: Session = Depends(get_db)
 ):
     """Inventory Timeline (History) for all products"""
-    movements = db.query(InventoryMovement).options(joinedload(InventoryMovement.product)).filter(InventoryMovement.company_id == company_id).order_by(InventoryMovement.timestamp.desc()).offset(skip).limit(min(limit, 2000)).all()
+    movements = (
+        db.query(InventoryMovement)
+        .options(joinedload(InventoryMovement.product))
+        .filter(InventoryMovement.company_id == company_id)
+        .order_by(InventoryMovement.timestamp.desc().nullslast(), InventoryMovement.id.desc())
+        .offset(skip)
+        .limit(min(limit, 2000))
+        .all()
+    )
     
     result = []
     for mov in movements:
         disp_meta = []
-        payload = mov.metadata_payload or {}
+        payload = mov.metadata_payload if isinstance(mov.metadata_payload, dict) else {}
         
         # Format known metadata fields nicely
         for k, v in payload.items():
@@ -164,14 +172,20 @@ def get_inventory_history(sku: str, company_id: int = Depends(get_current_compan
     product = db.query(Product).filter(Product.sku == sku, Product.company_id == company_id).first()
     if not product:
         return []
-    movements = db.query(InventoryMovement).options(joinedload(InventoryMovement.product)).filter(
-        InventoryMovement.company_id == company_id, 
-        InventoryMovement.product_id == product.id
-    ).order_by(InventoryMovement.timestamp.desc()).all()
+    movements = (
+        db.query(InventoryMovement)
+        .options(joinedload(InventoryMovement.product))
+        .filter(
+            InventoryMovement.company_id == company_id,
+            InventoryMovement.product_id == product.id,
+        )
+        .order_by(InventoryMovement.timestamp.desc().nullslast(), InventoryMovement.id.desc())
+        .all()
+    )
     
     result = []
     for mov in movements:
-        payload = mov.metadata_payload or {}
+        payload = mov.metadata_payload if isinstance(mov.metadata_payload, dict) else {}
         disp_meta = [{"label": k.replace("_", " ").title(), "value": str(v)} for k, v in payload.items()]
         result.append({
             "id": mov.id,
@@ -300,6 +314,7 @@ class OCRConfirmRequest(BaseModel):
     notes: Optional[str] = None
     filename: Optional[str] = None
     merge_duplicates: bool = True
+    idempotency_key: Optional[str] = None
     items: List[OCRConfirmItem]
 
 
@@ -380,6 +395,7 @@ def ocr_confirm_inventory(
         aggregated.append((canonical_sku, int(item.quantity), item.notes))
 
     ref_id = (payload.reference_id or "").strip() or f"BOT-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    sub_nonce = (payload.idempotency_key or "").strip() or datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
     try:
         for idx, (sku_val, qty_val, item_note) in enumerate(aggregated):
             combined_note = " | ".join(p for p in (item_note, payload.notes) if p and p.strip())
@@ -394,6 +410,7 @@ def ocr_confirm_inventory(
                 reference_id=ref_id,
                 user_id=current_user.id,
                 metadata_payload={
+                    "operation_id": f"{payload.upload_type}_{ref_id}_{sku_val}_{wh.id}_{idx}_{sub_nonce}",
                     "upload_channel": "Inventory Bot",
                     "filename": payload.filename or "inventory-bot-upload",
                     "notes": combined_note,
