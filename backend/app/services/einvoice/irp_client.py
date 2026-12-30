@@ -31,7 +31,9 @@ class IRPClient:
         if self.provider == "SANDBOX" or (self.env == "sandbox" and not self.auth_token):
             return self._simulate_irn_generation(payload)
 
-        if self.provider == "CLEARTAX":
+        if self.provider == "GSTZEN":
+            return self._call_gstzen_generate(payload)
+        elif self.provider == "CLEARTAX":
             return self._call_cleartax_generate(payload)
         elif self.provider == "MASTERS_INDIA":
             return self._call_masters_india_generate(payload)
@@ -55,7 +57,9 @@ class IRPClient:
                 "message": "IRN cancelled successfully in simulated sandbox."
             }
 
-        if self.provider == "CLEARTAX":
+        if self.provider == "GSTZEN":
+            return self._call_gstzen_cancel(irn, cancel_reason, remarks)
+        elif self.provider == "CLEARTAX":
             return self._call_cleartax_cancel(irn, cancel_reason, remarks)
         else:
             return {
@@ -108,6 +112,93 @@ class IRPClient:
             "status": "ACT",
             "info": "Generated via E-Invoice Simulated Sandbox"
         }
+
+    # -------------------------------------------------------------
+    # GSTZen Implementation (~₹0.50–₹0.70/bill Prepaid Packs)
+    # -------------------------------------------------------------
+    def _call_gstzen_generate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if not self.auth_token:
+            raise Exception("GSTZen API Token is required. Paste your Token from my.gstzen.in in Settings.")
+
+        endpoint = "https://my.gstzen.in/~gstzen/a/post-einvoice-data/einvoice-json/"
+        headers = {
+            "Content-Type": "application/json",
+            "Token": self.auth_token,
+        }
+
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                res = client.post(endpoint, json=payload, headers=headers)
+
+            try:
+                data = res.json()
+            except Exception:
+                data = None
+
+            if res.status_code != 200:
+                err_txt = (data.get("message") or str(data)) if isinstance(data, dict) else res.text
+                raise Exception(f"GSTZen API error ({res.status_code}): {err_txt}")
+
+            if not isinstance(data, dict):
+                raise Exception("Invalid JSON response received from GSTZen")
+
+            irn = data.get("Irn")
+            if data.get("status") == 0 or not irn:
+                info_dtls = data.get("InfoDtls")
+                extra = ""
+                if isinstance(info_dtls, list) and info_dtls:
+                    extra = " — " + "; ".join(str(x.get("Desc") or x) if isinstance(x, dict) else str(x) for x in info_dtls)
+                raise Exception(f"{data.get('message') or 'GSTZen rejected e-invoice'}{extra}")
+
+            return {
+                "success": True,
+                "irn": irn,
+                "ack_no": str(data.get("AckNoStr") or data.get("AckNo") or ""),
+                "ack_date": data.get("AckDt"),
+                "qr_code_data": data.get("SignedQRCode"),
+                "eway_bill_number": str(data["EwbNo"]) if data.get("EwbNo") else None,
+                "status": data.get("Status", "ACT"),
+            }
+        except Exception as e:
+            logger.error(f"GSTZen IRN generation failed: {str(e)}")
+            raise e
+
+    def _call_gstzen_cancel(self, irn: str, cancel_reason: str, remarks: str) -> Dict[str, Any]:
+        if not self.auth_token:
+            raise Exception("GSTZen API Token is required to cancel IRN.")
+
+        endpoint = "https://my.gstzen.in/~gstzen/a/post-einvoice-data/einvoice-json/cancel/"
+        headers = {
+            "Content-Type": "application/json",
+            "Token": self.auth_token,
+        }
+        body = {
+            "Irn": irn,
+            "CnlRsn": str(cancel_reason or "1"),
+            "CnlRem": (remarks or "Cancelled by billing user")[:100],
+        }
+
+        try:
+            with httpx.Client(timeout=30.0) as client:
+                res = client.post(endpoint, json=body, headers=headers)
+            try:
+                data = res.json()
+            except Exception:
+                data = None
+
+            if res.status_code != 200 or (isinstance(data, dict) and data.get("status") == 0):
+                err_txt = (data.get("message") or str(data)) if isinstance(data, dict) else res.text
+                raise Exception(f"GSTZen cancel error ({res.status_code}): {err_txt}")
+
+            return {
+                "success": True,
+                "irn": irn,
+                "cancel_date": datetime.utcnow().isoformat(),
+                "message": (data.get("message") if isinstance(data, dict) else None) or "IRN cancelled successfully on GSTZen",
+            }
+        except Exception as e:
+            logger.error(f"GSTZen cancel failed: {str(e)}")
+            raise e
 
     # -------------------------------------------------------------
     # ClearTax Implementation

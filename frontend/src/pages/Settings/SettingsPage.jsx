@@ -4,8 +4,10 @@ import { einvoiceService } from '../../services/einvoice';
 import styles from './SettingsPage.module.css';
 import { FiSave, FiAlertCircle, FiCheckCircle } from 'react-icons/fi';
 import { useQueryClient } from '@tanstack/react-query';
+import useCompanyStore from '../../stores/useCompanyStore';
 
 const SettingsPage = () => {
+  const companyId = useCompanyStore((state) => state.companyId);
   const [settings, setSettings] = useState({
     legal_name: '',
     gstin: '',
@@ -26,7 +28,7 @@ const SettingsPage = () => {
 
   const [einvoiceSettings, setEinvoiceSettings] = useState({
     einvoice_enabled: false,
-    einvoice_provider: 'CLEARTAX',
+    einvoice_provider: 'GSTZEN',
     environment: 'sandbox',
     gstin: '',
     auth_token: '',
@@ -42,7 +44,7 @@ const SettingsPage = () => {
 
   useEffect(() => {
     fetchSettings();
-  }, []);
+  }, [companyId]);
 
   const fetchSettings = async () => {
     try {
@@ -292,9 +294,10 @@ const SettingsPage = () => {
                   <label>E-Invoice Provider (GSP/ASP)</label>
                   <select
                     name="einvoice_provider"
-                    value={einvoiceSettings.einvoice_provider || 'CLEARTAX'}
+                    value={einvoiceSettings.einvoice_provider || 'GSTZEN'}
                     onChange={handleEinvoiceChange}
                   >
+                    <option value="GSTZEN">GSTZen API (~₹0.50–₹0.70/bill · Recommended)</option>
                     <option value="CLEARTAX">ClearTax API</option>
                     <option value="MASTERS_INDIA">Masters India</option>
                     <option value="SANDBOX">Simulated Sandbox (Testing Mode)</option>
@@ -372,6 +375,26 @@ const SettingsPage = () => {
                     </div>
                   </label>
                 </div>
+
+                {(einvoiceSettings.einvoice_provider || 'GSTZEN') === 'GSTZEN' && (
+                  <div style={{
+                    gridColumn: '1 / -1',
+                    background: '#eff6ff',
+                    border: '1px solid #bfdbfe',
+                    borderRadius: '8px',
+                    padding: '12px 14px',
+                    fontSize: '12.5px',
+                    color: '#1e3a8a',
+                    lineHeight: 1.5
+                  }}>
+                    <strong>GSTZen Setup (~₹3,500/yr for 5,000 calls ≈ ₹0.70/bill):</strong>
+                    <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                      <li>Create/sign in to your account on <strong>my.gstzen.in</strong> and add your GSTIN (BKR: <code>04AEFPS6301F1ZU</code> / JSPL: <code>04AAFCJ8215N1ZC</code>).</li>
+                      <li>On <strong>einvoice1.gst.gov.in</strong> → API Registration → Create API User, select <strong>GSTZen</strong> as GSP and enter those API credentials in GSTZen.</li>
+                      <li>Copy your <strong>Token</strong> from your GSTZen Profile page, paste it in <strong>Provider Auth Token / API Key</strong> above, set Environment to <strong>Production</strong>, and click <strong>Save Settings</strong>.</li>
+                    </ol>
+                  </div>
+                )}
               </>
             )}
           </div>

@@ -75,6 +75,8 @@ class EInvoiceService:
             sale.einvoice_ack_no = str(result["ack_no"])
             sale.einvoice_ack_date = ack_date
             sale.einvoice_qr_code_data = result["qr_code_data"]
+            if result.get("eway_bill_number"):
+                sale.eway_bill_number = str(result["eway_bill_number"])
             sale.einvoice_status = "GENERATED"
             sale.einvoice_error_message = None
 
