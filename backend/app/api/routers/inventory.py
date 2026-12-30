@@ -61,6 +61,7 @@ class MovementResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 @router.get("/", response_model=List[InventoryResponse])
+@router.get("", response_model=List[InventoryResponse], include_in_schema=False)
 def get_inventory(warehouse_id: Optional[int] = None, company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     query = db.query(Inventory).options(joinedload(Inventory.product)).filter(Inventory.company_id == company_id)
     if warehouse_id:
@@ -216,12 +217,18 @@ async def upload_inventory(
         shutil.copyfileobj(file.file, buffer)
         
     try:
-        # Parse using Adapter
-        parsed_records = InventoryAdapter.parse_inventory_file(temp_file)
-        
-        # Validate
-        is_valid, valid_records, errors = InventoryValidationService.validate_upload(db, parsed_records, warehouse_code, company_id)
-        
+        try:
+            # Parse using Adapter
+            parsed_records = InventoryAdapter.parse_inventory_file(temp_file)
+
+            # Validate
+            is_valid, valid_records, errors = InventoryValidationService.validate_upload(db, parsed_records, warehouse_code, company_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error("Inventory file parsing/validation failed: %s", str(e), exc_info=True)
+            raise HTTPException(status_code=400, detail=f"Failed to read inventory file: {str(e)}")
+
         if preview:
             return {
                 "status": "preview",

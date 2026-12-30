@@ -177,13 +177,49 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
     )
 app.add_middleware(SlowAPIMiddleware)
 
+import re
+
+origins = [
+    "http://localhost:5173",
+    "http://localhost:5174",
+    "http://localhost:5175",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:5174",
+    "http://127.0.0.1:5175",
+    "https://halte-data-transformation.vercel.app",
+    "https://inventory-intelligence-system-bkr-j.vercel.app",
+    "https://inventory-intelligence-system-bkr-jspl.vercel.app",
+]
+
+# Allow dynamic origins via environment variable (useful for Vercel preview URLs)
+env_origins = os.getenv("ALLOWED_ORIGINS", "")
+if env_origins:
+    origins.extend([o.strip() for o in env_origins.split(",") if o.strip()])
+
+_ORIGIN_REGEX = re.compile(r"^https://.*\.vercel\.app$")
+
+
+def _cors_headers_for_error(request: Request) -> dict:
+    """Attach CORS headers on 500 responses handled by ServerErrorMiddleware outside CORSMiddleware."""
+    origin = request.headers.get("origin")
+    if origin and (origin in origins or _ORIGIN_REGEX.match(origin)):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.exception("Unexpected error occurred")
     log_metric("api_failure", 1, {"route": request.url.path, "method": request.method})
     return JSONResponse(
         status_code=500,
-        content={"detail": f"System Error: {str(exc)}", "traceback": __import__("traceback").format_exc()}
+        content={"detail": f"System Error: {str(exc)}", "traceback": __import__("traceback").format_exc()},
+        headers=_cors_headers_for_error(request),
     )
 
 class LoggingContextMiddleware(BaseHTTPMiddleware):
@@ -200,26 +236,6 @@ class LoggingContextMiddleware(BaseHTTPMiddleware):
         return response
 
 app.add_middleware(LoggingContextMiddleware)
-
-import os
-
-origins = [
-    "http://localhost:5173", 
-    "http://localhost:5174",
-    "http://localhost:5175",
-    "http://localhost:3000",
-    "http://127.0.0.1:5173",
-    "http://127.0.0.1:5174",
-    "http://127.0.0.1:5175",
-    "https://halte-data-transformation.vercel.app",
-    "https://inventory-intelligence-system-bkr-j.vercel.app",
-    "https://inventory-intelligence-system-bkr-jspl.vercel.app",
-]
-
-# Allow dynamic origins via environment variable (useful for Vercel preview URLs)
-env_origins = os.getenv("ALLOWED_ORIGINS", "")
-if env_origins:
-    origins.extend([o.strip() for o in env_origins.split(",") if o.strip()])
 
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(

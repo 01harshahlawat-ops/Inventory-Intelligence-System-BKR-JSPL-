@@ -79,10 +79,12 @@ def get_product_filters(company_id: int = Depends(get_current_company_id), db: S
     return {"categories": categories, "brands": brands}
 
 @router.get("/", response_model=List[ProductResponse])
+@router.get("", response_model=List[ProductResponse], include_in_schema=False)
 def get_products(company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     return db.query(Product).filter(Product.company_id == company_id).all()
 
 @router.post("/", response_model=ProductResponse)
+@router.post("", response_model=ProductResponse, include_in_schema=False)
 def create_product(product: ProductCreate, company_id: int = Depends(get_current_company_id), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     existing = db.query(Product).filter(Product.sku == product.sku, Product.company_id == company_id).first()
     if existing:
@@ -108,15 +110,18 @@ def create_product(product: ProductCreate, company_id: int = Depends(get_current
         .first()
     )
     if default_wh:
-        db.add(Inventory(
+        init_inv = Inventory(
             company_id=company_id,
             product_id=new_prod.id,
             warehouse_id=default_wh.id,
-            current_qty=0,
-            reserved_qty=0,
-            available_qty=0,
             last_updated=datetime.utcnow(),
-        ))
+        )
+        init_inv._allow_mutation = True
+        init_inv.current_qty = 0
+        init_inv.reserved_qty = 0
+        init_inv.available_qty = 0
+        init_inv._allow_mutation = False
+        db.add(init_inv)
 
     db.commit()
     db.refresh(new_prod)
