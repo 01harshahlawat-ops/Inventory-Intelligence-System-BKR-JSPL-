@@ -79,7 +79,7 @@ const HalteOrdersSync = () => {
   // Selected Order for Details Modal
   const [selectedOrder, setSelectedOrder] = useState(null);
 
-  // Deduct / Freebies / POS Bill Modal State
+  // Deduct / 100% Discounted Items / POS Bill Modal State
   // modalMode: null | 'deduct' | 'bill_only' | 'batch'
   const [modalMode, setModalMode] = useState(null);
   const [modalOrder, setModalOrder] = useState(null);
@@ -283,7 +283,7 @@ const HalteOrdersSync = () => {
     refreshDeductContext(selectedWarehouseId, modalOrder);
   }, [modalMode, selectedWarehouseId, modalOrder, refreshDeductContext]);
 
-  // Debounced product search for adding freebies / extra items
+  // Debounced product search for adding 100% discounted / extra items
   useEffect(() => {
     if (!modalMode || modalMode === 'batch') return;
     const q = productQuery.trim();
@@ -300,7 +300,7 @@ const HalteOrdersSync = () => {
         });
         setProductResults(Array.isArray(res) ? res : []);
       } catch (err) {
-        console.error('Freebie search failed:', err);
+        console.error('Product search failed:', err);
       } finally {
         setSearchingProducts(false);
       }
@@ -323,7 +323,8 @@ const HalteOrdersSync = () => {
           sku: prod.sku,
           product_name: prod.name,
           quantity: 1,
-          selling_price: 0,
+          selling_price: Number(prod.item_rate || 0),
+          discount_percent: 100,
           gst_rate: prod.gst_rate ?? 18,
           hsn_sac: prod.hsn || '',
           unit: prod.unit || 'PIECE',
@@ -341,8 +342,10 @@ const HalteOrdersSync = () => {
       prev.map((item, i) => {
         if (i !== idx) return item;
         const updated = { ...item, ...patch };
-        if (patch.selling_price !== undefined) {
-          updated.is_freebie = Number(patch.selling_price || 0) <= 0;
+        if (patch.discount_percent !== undefined) {
+          const pct = Math.min(100, Math.max(0, Number(patch.discount_percent) || 0));
+          updated.discount_percent = patch.discount_percent === '' ? '' : pct;
+          updated.is_freebie = pct >= 100;
         }
         return updated;
       })
@@ -391,17 +394,23 @@ const HalteOrdersSync = () => {
 
     setSubmittingModal(true);
     try {
-      const cleanExtras = extraItems.map((ext) => ({
-        sku: ext.sku,
-        product_id: ext.product_id || undefined,
-        product_name: ext.product_name,
-        quantity: Math.max(1, parseInt(ext.quantity, 10) || 1),
-        selling_price: Math.max(0, parseFloat(ext.selling_price) || 0),
-        gst_rate: ext.gst_rate !== undefined ? Number(ext.gst_rate) : undefined,
-        hsn_sac: ext.hsn_sac || undefined,
-        unit: ext.unit || undefined,
-        is_freebie: Number(ext.selling_price || 0) <= 0,
-      }));
+      const cleanExtras = extraItems.map((ext) => {
+        const discPct = ext.discount_percent !== '' && ext.discount_percent !== undefined
+          ? Math.min(100, Math.max(0, parseFloat(ext.discount_percent) || 0))
+          : 100;
+        return {
+          sku: ext.sku,
+          product_id: ext.product_id || undefined,
+          product_name: ext.product_name,
+          quantity: Math.max(1, parseInt(ext.quantity, 10) || 1),
+          selling_price: Math.max(0, parseFloat(ext.selling_price) || 0),
+          discount_percent: discPct,
+          gst_rate: ext.gst_rate !== undefined ? Number(ext.gst_rate) : undefined,
+          hsn_sac: ext.hsn_sac || undefined,
+          unit: ext.unit || undefined,
+          is_freebie: discPct >= 100,
+        };
+      });
 
       if (modalMode === 'batch') {
         const res = await halteOrdersService.batchDeduct({
@@ -804,7 +813,7 @@ const HalteOrdersSync = () => {
                                   <button
                                     className={styles.actionDeductBtn}
                                     onClick={() => openDeductModal(ord, 'deduct')}
-                                    title="Select warehouse, add freebies, deduct stock & create POS bill"
+                                    title="Select warehouse, add 100% discounted items, deduct stock & create POS bill"
                                   >
                                     Deduct &amp; Bill
                                   </button>
@@ -947,7 +956,7 @@ const HalteOrdersSync = () => {
                     openDeductModal(ordRef, 'deduct');
                   }}
                 >
-                  Select Warehouse, Freebies &amp; Create POS Bill
+                  Select Warehouse, 100% Discounted Items &amp; Create POS Bill
                 </button>
               )}
               {selectedOrder.linked_sale_id && (
@@ -971,7 +980,7 @@ const HalteOrdersSync = () => {
         </div>
       )}
 
-      {/* Warehouse Selection + Freebies + POS Bill Modal */}
+      {/* Warehouse Selection + 100% Discounted Items + POS Bill Modal */}
       {modalMode && (
         <div className={styles.modalBackdrop} onClick={closeDeductModal}>
           <div className={`${styles.modalContent} ${styles.deductModalWide}`} onClick={(e) => e.stopPropagation()}>
@@ -997,7 +1006,7 @@ const HalteOrdersSync = () => {
 
             <div className={styles.modalFieldGroup}>
               <label className={styles.modalLabel}>
-                Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding freebies)' : '*'}
+                Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding 100% discounted items)' : '*'}
               </label>
               <select
                 className={styles.modalSelect}
@@ -1060,7 +1069,7 @@ const HalteOrdersSync = () => {
             {modalMode !== 'batch' && (
               <div className={styles.modalBlock}>
                 <div className={styles.modalBlockHeader}>
-                  <span><FiGift style={{ verticalAlign: '-2px', color: '#7c3aed' }} /> Add Freebie / Extra Items (e.g. Gloves, Bungee Ropes)</span>
+                  <span><FiGift style={{ verticalAlign: '-2px', color: '#7c3aed' }} /> Add 100% Discounted / Extra Items (e.g. Gloves, Bungee Ropes)</span>
                 </div>
 
                 <div className={styles.extraSearchWrap}>
@@ -1086,7 +1095,7 @@ const HalteOrdersSync = () => {
                             <strong>{p.sku}</strong> — <span>{p.name}</span>
                           </div>
                           <div className={styles.searchResultMeta}>
-                            Stock: {p.available_stock} · + Add Freebie
+                            Stock: {p.available_stock} · Rate: ₹{Number(p.item_rate || 0).toFixed(2)} · + Add (100% Disc)
                           </div>
                         </button>
                       ))}
@@ -1100,54 +1109,76 @@ const HalteOrdersSync = () => {
                       <tr>
                         <th>SKU</th>
                         <th>Item Name</th>
-                        <th style={{ width: '80px' }}>Qty</th>
-                        <th style={{ width: '115px' }}>Bill Rate (₹)</th>
+                        <th style={{ width: '70px' }}>Qty</th>
+                        <th style={{ width: '100px' }}>Rate (₹)</th>
+                        <th style={{ width: '80px' }}>Disc %</th>
+                        <th style={{ width: '80px' }}>Net</th>
                         <th>Stock</th>
                         <th></th>
                       </tr>
                     </thead>
                     <tbody>
-                      {extraItems.map((ext, idx) => (
-                        <tr key={ext.sku}>
-                          <td><code>{ext.sku}</code></td>
-                          <td style={{ fontSize: '12px' }}>
-                            {ext.product_name}
-                            {Number(ext.selling_price || 0) <= 0 && (
-                              <span className={styles.freebiePill}>FREEBIE</span>
-                            )}
-                          </td>
-                          <td>
-                            <input
-                              type="number"
-                              min="1"
-                              className={styles.inlineNumInput}
-                              value={ext.quantity}
-                              onChange={(e) => handleUpdateExtraItem(idx, { quantity: e.target.value })}
-                            />
-                          </td>
-                          <td>
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              className={styles.inlineNumInput}
-                              value={ext.selling_price}
-                              onChange={(e) => handleUpdateExtraItem(idx, { selling_price: e.target.value })}
-                            />
-                          </td>
-                          <td style={{ fontSize: '12px', fontWeight: 600 }}>{ext.available_stock ?? '-'}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button
-                              type="button"
-                              className={styles.removeExtraBtn}
-                              onClick={() => handleRemoveExtraItem(idx)}
-                              title="Remove item"
-                            >
-                              <FiTrash2 />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {extraItems.map((ext, idx) => {
+                        const qtyVal = Math.max(0, Number(ext.quantity) || 0);
+                        const rateVal = Math.max(0, Number(ext.selling_price) || 0);
+                        const discVal = ext.discount_percent !== '' && ext.discount_percent !== undefined
+                          ? Math.min(100, Math.max(0, Number(ext.discount_percent) || 0))
+                          : 100;
+                        const netVal = qtyVal * rateVal * (1 - discVal / 100);
+                        return (
+                          <tr key={ext.sku}>
+                            <td><code>{ext.sku}</code></td>
+                            <td style={{ fontSize: '12px' }}>
+                              {ext.product_name}
+                              {discVal >= 100 && (
+                                <span className={styles.disc100Pill}>100% DISC</span>
+                              )}
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min="1"
+                                className={styles.inlineNumInput}
+                                value={ext.quantity}
+                                onChange={(e) => handleUpdateExtraItem(idx, { quantity: e.target.value })}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                className={styles.inlineNumInput}
+                                value={ext.selling_price}
+                                onChange={(e) => handleUpdateExtraItem(idx, { selling_price: e.target.value })}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="1"
+                                className={styles.inlineNumInput}
+                                value={ext.discount_percent ?? 100}
+                                onChange={(e) => handleUpdateExtraItem(idx, { discount_percent: e.target.value })}
+                              />
+                            </td>
+                            <td style={{ fontSize: '12px', fontWeight: 600 }}>₹{netVal.toFixed(2)}</td>
+                            <td style={{ fontSize: '12px', fontWeight: 600 }}>{ext.available_stock ?? '-'}</td>
+                            <td style={{ textAlign: 'right' }}>
+                              <button
+                                type="button"
+                                className={styles.removeExtraBtn}
+                                onClick={() => handleRemoveExtraItem(idx)}
+                                title="Remove item"
+                              >
+                                <FiTrash2 />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}

@@ -30,6 +30,7 @@ router = APIRouter(prefix="/halte-orders", tags=["Halte Website Orders"])
 HALTE_API_URL = os.getenv("HALTE_API_URL", "https://halte.in")
 HALTE_API_KEY = os.getenv("HALTE_API_KEY", "sdbl573th5ige8ityi65iubtlnrshvopbw3jv")
 JSPL_COMPANY_ID = 3
+BKR_COMPANY_ID = 2
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +58,8 @@ class ExtraDeductItem(BaseModel):
     product_name: Optional[str] = None
     quantity: int = Field(1, gt=0)
     selling_price: float = Field(0.0, ge=0.0)
+    discount_percent: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    discount: Optional[float] = Field(default=None, ge=0.0)
     gst_rate: Optional[float] = None
     hsn_sac: Optional[str] = None
     unit: Optional[str] = None
@@ -185,6 +188,55 @@ def _round_half_up_int(val: float) -> float:
     return float(int(val + 0.5))
 
 
+def _clean_indian_phone(raw: Optional[str]) -> Optional[str]:
+    """Strip leading +91 / 91 / 0 country-code prefix from Indian 10-digit mobile numbers."""
+    if not raw or not str(raw).strip():
+        return raw
+    import re
+    parts = re.split(r"[/,]", str(raw))
+    cleaned_parts = []
+    for part in parts:
+        p = part.strip()
+        if not p:
+            continue
+        digits = re.sub(r"\D", "", p)
+        if len(digits) == 12 and digits.startswith("91"):
+            cleaned_parts.append(digits[2:])
+        elif len(digits) == 13 and digits.startswith("091"):
+            cleaned_parts.append(digits[3:])
+        elif len(digits) == 11 and digits.startswith("0"):
+            cleaned_parts.append(digits[1:])
+        elif len(digits) == 10:
+            cleaned_parts.append(digits)
+        else:
+            cleaned_parts.append(p)
+    return " / ".join(cleaned_parts) if cleaned_parts else raw
+
+
+def _resolve_extra_unit_rate(db: Session, prod: Product, requested_price: float = 0.0) -> float:
+    """Resolve base exclusive unit rate for 100% discounted/extra items (explicit > JSPL catalog > BKR catalog > latest sale)."""
+    if requested_price and requested_price > 0:
+        return round(float(requested_price), 2)
+    if prod.item_rate and float(prod.item_rate) > 0:
+        return round(float(prod.item_rate), 2)
+    bkr_prod = (
+        db.query(Product.item_rate)
+        .filter(Product.company_id == BKR_COMPANY_ID, Product.sku == prod.sku, Product.item_rate > 0)
+        .first()
+    )
+    if bkr_prod and bkr_prod[0]:
+        return round(float(bkr_prod[0]), 2)
+    latest_sale_rate = (
+        db.query(SaleItem.selling_price)
+        .filter(SaleItem.sku == prod.sku, SaleItem.selling_price > 0)
+        .order_by(SaleItem.id.desc())
+        .first()
+    )
+    if latest_sale_rate and latest_sale_rate[0]:
+        return round(float(latest_sale_rate[0]), 2)
+    return 0.0
+
+
 def _create_pos_bill_for_halte_order(
     db: Session,
     order: HalteWebsiteOrder,
@@ -291,10 +343,41 @@ def _create_pos_bill_for_halte_order(
         hsn_override: Optional[str] = None,
         unit_override: Optional[str] = None,
         is_freebie: bool = False,
+        discount_pct: float = 0.0,
+        excl_unit_rate: Optional[float] = None,
+        discount_amt_override: Optional[float] = None,
     ):
         nonlocal total_taxable, total_tax, grand_total
         gst_rate = float(gst_override if gst_override is not None else (prod.default_gst_rate if prod.default_gst_rate is not None else 18.0))
-        if incl_line_total <= 0:
+        disc_amt = 0.0
+        if excl_unit_rate is not None:
+            unit_excl = round(float(excl_unit_rate), 2)
+            gross_excl = round(qty * unit_excl, 2)
+            if is_freebie or discount_pct >= 100.0:
+                disc_amt = gross_excl
+                taxable = 0.0
+                cgst = 0.0
+                sgst = 0.0
+                igst = 0.0
+                line_tot = 0.0
+            else:
+                if discount_amt_override is not None:
+                    disc_amt = round(min(gross_excl, max(0.0, float(discount_amt_override))), 2)
+                else:
+                    disc_amt = round(min(gross_excl, max(0.0, gross_excl * (float(discount_pct or 0.0) / 100.0))), 2)
+                taxable = round(max(0.0, gross_excl - disc_amt), 2)
+                tax_amt = round(taxable * (gst_rate / 100.0), 2)
+                if is_inter_state:
+                    igst = tax_amt
+                    cgst = 0.0
+                    sgst = 0.0
+                else:
+                    half = round(tax_amt / 2.0, 2)
+                    cgst = half
+                    sgst = round(tax_amt - half, 2)
+                    igst = 0.0
+                line_tot = round(taxable + cgst + sgst + igst, 2)
+        elif incl_line_total <= 0:
             taxable = 0.0
             cgst = 0.0
             sgst = 0.0
@@ -318,8 +401,6 @@ def _create_pos_bill_for_halte_order(
             line_tot = round(taxable + cgst + sgst + igst, 2)
 
         final_name = (display_name or prod.name or prod.sku or "").strip()
-        if is_freebie and "(freebie" not in final_name.lower():
-            final_name = f"{final_name} (FREEBIE)"
 
         total_taxable += taxable
         total_tax += (cgst + sgst + igst)
@@ -335,7 +416,7 @@ def _create_pos_bill_for_halte_order(
                 warehouse_id=warehouse.id if warehouse else None,
                 quantity=qty,
                 selling_price=unit_excl,
-                discount=0.0,
+                discount=disc_amt,
                 gst_rate=gst_rate,
                 taxable_amount=taxable,
                 cgst=cgst,
@@ -353,19 +434,28 @@ def _create_pos_bill_for_halte_order(
         if not ext_prod:
             raise HTTPException(
                 status_code=400,
-                detail=f"Added item/freebie SKU '{ext.sku}' was not found in JSPL or BKR catalog.",
+                detail=f"Added item SKU '{ext.sku}' was not found in JSPL or BKR catalog.",
             )
         qty_ext = int(ext.quantity or 1)
-        incl_ext = round(qty_ext * float(ext.selling_price or 0.0), 2)
+        disc_pct = (
+            float(ext.discount_percent)
+            if ext.discount_percent is not None
+            else (100.0 if (ext.is_freebie or float(ext.selling_price or 0.0) <= 0.0) else 0.0)
+        )
+        is_free_item = bool(ext.is_freebie or disc_pct >= 100.0)
+        resolved_rate = _resolve_extra_unit_rate(db, ext_prod, float(ext.selling_price or 0.0))
         _append_cart_line(
             ext_prod,
             ext.product_name or ext_prod.name,
             qty_ext,
-            incl_ext,
+            0.0,
             gst_override=ext.gst_rate,
             hsn_override=ext.hsn_sac,
             unit_override=ext.unit,
-            is_freebie=bool(ext.is_freebie or incl_ext <= 0),
+            is_freebie=is_free_item,
+            discount_pct=(100.0 if is_free_item else disc_pct),
+            excl_unit_rate=resolved_rate,
+            discount_amt_override=ext.discount,
         )
 
     if not pos_items:
@@ -375,11 +465,12 @@ def _create_pos_bill_for_halte_order(
     default_pay = "Online" if ord_state_l in ("paid", "shipped", "delivered", "processing") else "COD"
     chosen_pay = (payment_method or "").strip() or default_pay
 
+    clean_phone = _clean_indian_phone(order.customer_phone)
     pos_req = PosCheckoutRequest(
         idempotency_key=idem_key,
         customer_name=order.customer_name or "Website Customer",
-        customer_mobile=order.customer_phone,
-        customer_phone=order.customer_phone,
+        customer_mobile=clean_phone,
+        customer_phone=clean_phone,
         customer_email=order.customer_email,
         customer_address=_fmt_addr(bill_addr) or _fmt_addr(ship_addr),
         customer_state=buyer_state,
@@ -482,11 +573,12 @@ def execute_order_deduction(
         sku = (ext.sku or "").strip().upper()
         qty = int(ext.quantity or 1)
         if sku and qty > 0:
+            is_free_ext = bool(ext.is_freebie or (ext.discount_percent is not None and float(ext.discount_percent) >= 100.0))
             lines_to_deduct.append({
                 "sku": sku,
                 "product_id": ext.product_id,
                 "qty": qty,
-                "is_freebie": bool(ext.is_freebie or float(ext.selling_price or 0) <= 0),
+                "is_freebie": is_free_ext,
                 "op_id": f"DEDUCT_HALTE_EXTRA_{order.order_id}_{sku}_{idx}",
             })
 
@@ -498,7 +590,7 @@ def execute_order_deduction(
                 detail=f"SKU '{line['sku']}' was not found in JSPL or BKR catalog.",
             )
 
-        note_prefix = "Freebie added during Halte.in dispatch" if line["is_freebie"] else "Deducted for Halte.in web order"
+        note_prefix = "100% discounted item added during Halte.in dispatch" if line["is_freebie"] else "Deducted for Halte.in web order"
         note_text = f"{note_prefix} #{order.order_id} from {wh.code}"
         if notes and notes.strip():
             note_text = f"{note_text} | {notes.strip()}"
@@ -631,7 +723,7 @@ def search_halte_products(
     warehouse_id: Optional[int] = Query(None),
     db: Session = Depends(get_db),
 ):
-    """Search active JSPL products for adding freebies or extra items during website order deduction."""
+    """Search active JSPL products for adding 100% discounted or extra items during website order deduction."""
     term = (q or "").strip()
     if len(term) < 1:
         return []
@@ -668,6 +760,16 @@ def search_halte_products(
         inv_q = inv_q.filter(Inventory.warehouse_id == warehouse_id)
     inv_map = {pid: int(qty or 0) for pid, qty in inv_q.group_by(Inventory.product_id).all()}
 
+    skus = [p.sku for p in prods if p.sku]
+    bkr_rates = {}
+    if skus:
+        for b_sku, b_rate in (
+            db.query(Product.sku, Product.item_rate)
+            .filter(Product.company_id == BKR_COMPANY_ID, Product.sku.in_(skus), Product.item_rate > 0)
+            .all()
+        ):
+            bkr_rates[b_sku] = float(b_rate or 0.0)
+
     return [
         {
             "product_id": p.id,
@@ -676,7 +778,7 @@ def search_halte_products(
             "hsn": p.hsn or "",
             "unit": p.unit or "PIECE",
             "gst_rate": float(p.default_gst_rate if p.default_gst_rate is not None else 18.0),
-            "item_rate": float(p.item_rate or 0.0),
+            "item_rate": float(p.item_rate if (p.item_rate and float(p.item_rate) > 0) else bkr_rates.get(p.sku, 0.0)),
             "available_stock": inv_map.get(p.id, 0),
         }
         for p in prods
@@ -822,7 +924,7 @@ def list_halte_orders(
                 "order_state": o.order_state,
                 "total_amount": float(o.total_amount or 0),
                 "customer_name": o.customer_name,
-                "customer_phone": o.customer_phone,
+                "customer_phone": _clean_indian_phone(o.customer_phone),
                 "customer_email": o.customer_email,
                 "ship_city": o.ship_city,
                 "ship_state": o.ship_state,
@@ -898,7 +1000,7 @@ def sync_halte_website_orders(
             ord_data.get("order_state", "UNPAID"),
             float(ord_data.get("total_amount") or 0.0),
             ord_data.get("customer_name"),
-            ord_data.get("customer_phone"),
+            _clean_indian_phone(ord_data.get("customer_phone")),
             ord_data.get("customer_email"),
             ord_data.get("ship_city"),
             ord_data.get("ship_state"),
@@ -1145,7 +1247,7 @@ def deduct_order_inventory(
     db: Session = Depends(get_db),
     current_user: Optional[Any] = Depends(get_current_user)
 ):
-    """Deduct a website order (plus any freebies/extra items) from the chosen JSPL warehouse and generate a POS format bill."""
+    """Deduct a website order (plus any 100% discounted/extra items) from the chosen JSPL warehouse and generate a POS format bill."""
     order = db.query(HalteWebsiteOrder).filter(HalteWebsiteOrder.order_id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail=f"Halte website order #{order_id} not found in system.")
@@ -1215,14 +1317,14 @@ def generate_pos_bill_for_order(
     db: Session = Depends(get_db),
     current_user: Optional[Any] = Depends(get_current_user),
 ):
-    """Create a POS format bill for an already-deducted website order (deducting any newly added freebies from the chosen warehouse)."""
+    """Create a POS format bill for an already-deducted website order (deducting any newly added 100% discounted items from the chosen warehouse)."""
     order = db.query(HalteWebsiteOrder).filter(HalteWebsiteOrder.order_id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail=f"Halte website order #{order_id} not found.")
 
     wh = _resolve_active_jspl_warehouse(db, req.warehouse_id) if req.warehouse_id else None
     if req.extra_items and not wh:
-        raise HTTPException(status_code=400, detail="Please select a warehouse to deduct added freebies/extra items.")
+        raise HTTPException(status_code=400, detail="Please select a warehouse to deduct added extra items.")
 
     try:
         user_id = getattr(current_user, "id", None) if current_user else None
@@ -1256,8 +1358,8 @@ def generate_pos_bill_for_order(
                         "warehouse_name": wh.name,
                         "customer_name": order.customer_name,
                         "channel": "halte.in",
-                        "is_freebie": bool(ext.is_freebie or float(ext.selling_price or 0) <= 0),
-                        "notes": f"Freebie/extra added with POS bill for Halte order #{order.order_id} from {wh.code}",
+                        "is_freebie": bool(ext.is_freebie or (ext.discount_percent is not None and float(ext.discount_percent) >= 100.0)),
+                        "notes": f"100% discounted item added with POS bill for Halte order #{order.order_id} from {wh.code}",
                     },
                     allow_negative_stock=True,
                 )
