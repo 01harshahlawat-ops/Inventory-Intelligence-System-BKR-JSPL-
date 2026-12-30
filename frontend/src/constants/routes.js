@@ -44,6 +44,7 @@ export const ROUTES = {
   LOGISTICS_RETURN_RECOMMENDATIONS: '/logistics/returns/recommendations',
   HELP: '/help',
   ADMIN_APPROVALS: '/admin/approvals',
+  ADMIN_PANEL: '/admin/panel',
   HALTE_ORDERS: '/halte-orders',
   HALTE_RECONCILIATION: '/amazon/missing-sales',
 };

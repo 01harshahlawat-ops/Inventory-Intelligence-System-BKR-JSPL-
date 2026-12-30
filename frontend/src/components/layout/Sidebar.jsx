@@ -4,10 +4,12 @@ import { ROUTES } from '../../constants/routes';
 import usePendingCount from "../../hooks/usePendingCount";
 import { useUIStore } from '../../stores/uiStore';
 import useCompanyStore from '../../stores/useCompanyStore';
+import { useAuthStore } from '../../stores/authStore';
+import { hasFeatureAccess, getFeatureKeyForPath, isUserAdmin } from '../../constants/features';
 import { 
   FiHome, FiBox, FiLayers, FiList, FiClock, FiFileText, FiDownload, 
   FiSettings, FiShoppingCart, FiUsers, FiDollarSign, FiRefreshCw, FiRepeat,
-  FiChevronDown, FiChevronRight, FiBriefcase, FiTool, FiPieChart, FiTruck, FiGlobe, FiUploadCloud
+  FiChevronDown, FiChevronRight, FiBriefcase, FiTool, FiPieChart, FiTruck, FiGlobe, FiUploadCloud, FiShield
 } from 'react-icons/fi';
 import { FaAmazon } from 'react-icons/fa';
 import styles from './Sidebar.module.css';
@@ -16,6 +18,7 @@ const Sidebar = () => {
   const pendingCount = usePendingCount();
   const { isSidebarOpen } = useUIStore();
   const { currentCompany } = useCompanyStore();
+  const authUser = useAuthStore((state) => state.user);
   
   const isBkr = currentCompany?.code === 'BKR';
   const isPosEnabledForCompany = true; // Always show Sales tab on frontend, backend handles auth
@@ -144,6 +147,7 @@ const Sidebar = () => {
       label: 'Administration',
       icon: FiSettings,
       items: [
+        ...(isUserAdmin(authUser) ? [{ path: ROUTES.ADMIN_PANEL, label: 'Admin Panel', icon: FiShield }] : []),
         { path: ROUTES.SETTINGS, label: 'Settings', icon: FiSettings },
         { path: ROUTES.ADMIN_APPROVALS, label: 'Approvals', icon: FiList, badge: pendingCount > 0 },
       ]
@@ -158,6 +162,13 @@ const Sidebar = () => {
     },
   ];
 
+  const visibleMenuConfig = menuConfig
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => hasFeatureAccess(authUser, getFeatureKeyForPath(item.path))),
+    }))
+    .filter((section) => section.items.length > 0);
+
   return (
     <aside className={`${styles.sidebar} ${isSidebarOpen ? styles.open : styles.closed}`}>
       <div className={styles.header}>
@@ -166,7 +177,7 @@ const Sidebar = () => {
       
       <div className={styles.navContainer}>
         <nav className={styles.nav}>
-          {menuConfig.map((section) => (
+          {visibleMenuConfig.map((section) => (
             <div key={section.id} className={styles.section}>
               <div 
                 className={`${styles.sectionHeader} ${openSections[section.id] ? styles.sectionHeaderOpen : ''}`} 

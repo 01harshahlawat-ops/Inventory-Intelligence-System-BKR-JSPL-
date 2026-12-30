@@ -132,6 +132,17 @@ from app.services.scheduler_service import start_scheduler, shutdown_scheduler
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting up Amazon Logic Transformer...")
+    try:
+        from app.models.db import engine
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR"))
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE"))
+            conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_features JSON NOT NULL DEFAULT '[]'::json"))
+            conn.execute(text("SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 1))"))
+            conn.execute(text("SELECT setval(pg_get_serial_sequence('company_users', 'id'), COALESCE((SELECT MAX(id) FROM company_users), 1))"))
+    except Exception as schema_err:
+        logger.warning("Startup user schema sync check skipped/failed: %s", schema_err)
     start_scheduler()
     yield
     # Shutdown

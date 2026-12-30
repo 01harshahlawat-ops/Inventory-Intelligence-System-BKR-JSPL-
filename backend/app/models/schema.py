@@ -64,7 +64,10 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True, nullable=False)
     password_hash = Column(String, nullable=False)
-    role = Column(String, default="Viewer") # Admin or Viewer
+    full_name = Column(String, nullable=True)
+    role = Column(String, default="Viewer") # Admin, Cashier, Manager, Operator, Viewer
+    is_active = Column(Boolean, default=True, nullable=False)
+    locked_features = Column(JSON, default=list)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     company_access = relationship("CompanyUser", back_populates="user")

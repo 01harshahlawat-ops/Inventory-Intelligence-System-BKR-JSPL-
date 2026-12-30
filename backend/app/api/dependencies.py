@@ -7,6 +7,7 @@ from typing import Optional
 
 from app.models.db import get_db
 from app.models.schema import Company, CompanyUser, User
+from app.core.features import FEATURE_LABELS, get_effective_locked_features
 
 import jwt
 
@@ -50,6 +51,8 @@ def get_current_user(
             raise HTTPException(status_code=401, detail="Invalid token payload")
         user = db.query(User).filter(User.id == user_id).first()
         if user:
+            if getattr(user, "is_active", True) is False:
+                raise HTTPException(status_code=403, detail="User account is disabled. Please contact Admin.")
             return user
     except jwt.PyJWTError:
         pass
@@ -134,3 +137,17 @@ def require_manager(
         return current_user
         
     raise HTTPException(status_code=403, detail="Not authorized. Manager or Admin access required.")
+
+
+def require_feature(feature_key: str):
+    """Dependency factory blocking access when a non-admin user has `feature_key` locked by Admin."""
+    def _checker(current_user: User = Depends(get_current_user)) -> User:
+        locked = get_effective_locked_features(current_user)
+        if feature_key in locked:
+            label = FEATURE_LABELS.get(feature_key, feature_key)
+            raise HTTPException(
+                status_code=403,
+                detail=f"Feature '{label}' is locked for your account. Contact an Admin to unlock it.",
+            )
+        return current_user
+    return _checker

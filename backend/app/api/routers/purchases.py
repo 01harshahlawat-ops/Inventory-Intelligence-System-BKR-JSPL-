@@ -6,7 +6,7 @@ from typing import List, Dict, Any, Optional
 from app.models.db import get_db
 from app.models.schema import User, Purchase, OfflinePurchase, Vendor, CompanyUser
 from app.api.routers.auth import get_current_user
-from app.api.dependencies import get_current_company_id
+from app.api.dependencies import get_current_company_id, require_feature
 from app.services.purchase_service import PurchaseService, PurchaseDraftRequest, PurchaseReceiveRequest, PurchasePaymentRequest
 import json
 import logging
@@ -23,7 +23,7 @@ def require_admin_or_manager(user: User = Depends(get_current_user)):
         )
     return user
 
-@router.put("/{purchase_id}")
+@router.put("/{purchase_id}", dependencies=[Depends(require_feature("purchases_create"))])
 def update_purchase(
     purchase_id: int, 
     request: PurchaseDraftRequest, 
@@ -48,7 +48,7 @@ def update_purchase(
         logger.exception("Error updating purchase: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.post("/", summary="Create Purchase Draft")
+@router.post("/", summary="Create Purchase Draft", dependencies=[Depends(require_feature("purchases_create"))])
 def create_purchase_draft(
     request: PurchaseDraftRequest,
     db: Session = Depends(get_db),

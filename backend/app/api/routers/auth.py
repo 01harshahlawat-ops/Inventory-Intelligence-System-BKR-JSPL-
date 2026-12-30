@@ -8,8 +8,9 @@ import hashlib
 import bcrypt
 
 from app.models.db import get_db
-from app.models.schema import User
-from app.api.dependencies import create_access_token, get_current_user
+from app.models.schema import User, CompanyUser
+from app.api.dependencies import create_access_token, get_current_user, require_admin
+from app.core.features import get_effective_locked_features
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -74,9 +75,12 @@ def verify_admin_action_password(input_password: Optional[str], current_user: Us
 
 @router.post("/login", response_model=LoginResponse)
 def login(credentials: LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.username == credentials.username).first()
+    user = db.query(User).filter(User.username == credentials.username.strip()).first()
     if not user:
         raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    if getattr(user, "is_active", True) is False:
+        raise HTTPException(status_code=403, detail="User account is disabled. Please contact Admin.")
     
     is_valid = verify_password(credentials.password, user.password_hash)
     needs_upgrade = is_valid and not user.password_hash.startswith("$2")
@@ -90,22 +94,52 @@ def login(credentials: LoginRequest, db: Session = Depends(get_db)):
         db.commit()
     
     token = create_access_token(user)
+    company_ids = [
+        cu.company_id for cu in db.query(CompanyUser).filter(CompanyUser.user_id == user.id).all()
+    ]
+    display_name = (user.full_name or user.username).strip()
     
     return {
         "token": token,
         "user": {
             "id": user.id,
             "username": user.username,
-            "name": user.username.title(),
-            "role": user.role
+            "name": display_name.title() if not user.full_name else display_name,
+            "full_name": user.full_name or user.username.title(),
+            "role": user.role,
+            "is_active": getattr(user, "is_active", True),
+            "locked_features": get_effective_locked_features(user),
+            "company_ids": company_ids,
         }
     }
 
 @router.get("/me")
-def get_me(current_user: User = Depends(get_current_user)):
+def get_me(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    company_ids = [
+        cu.company_id for cu in db.query(CompanyUser).filter(CompanyUser.user_id == current_user.id).all()
+    ]
+    display_name = (current_user.full_name or current_user.username).strip()
     return {
         "id": current_user.id,
         "username": current_user.username,
-        "name": current_user.username.title(),
-        "role": current_user.role
+        "name": display_name.title() if not current_user.full_name else display_name,
+        "full_name": current_user.full_name or current_user.username.title(),
+        "role": current_user.role,
+        "is_active": getattr(current_user, "is_active", True),
+        "locked_features": get_effective_locked_features(current_user),
+        "company_ids": company_ids,
     }
+
+
+class VerifyAdminRequest(BaseModel):
+    admin_password: str
+
+
+@router.post("/verify-admin")
+def verify_admin_endpoint(
+    payload: VerifyAdminRequest,
+    current_user: User = Depends(require_admin),
+):
+    """Verify existing admin verification password for privileged Admin Panel operations."""
+    verify_admin_action_password(payload.admin_password, current_user)
+    return {"verified": True, "username": current_user.username}

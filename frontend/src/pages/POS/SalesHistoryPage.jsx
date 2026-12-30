@@ -9,12 +9,15 @@ import Button from '../../components/forms/Button';
 import styles from './SalesHistoryPage.module.css';
 import { formatDate } from '../../utils/dateUtils';
 import useCompanyStore from '../../stores/useCompanyStore';
+import { useAuthStore } from '../../stores/authStore';
+import { hasFeatureAccess } from '../../constants/features';
 import { FiEye, FiRefreshCw, FiCheck, FiX, FiEdit, FiEdit2, FiCopy, FiXCircle, FiDownload, FiUpload, FiPlus } from 'react-icons/fi';
 import ManualIRNModal from '../../components/einvoice/ManualIRNModal';
 
 const SalesHistoryPage = ({ serviceOnly = false }) => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const authUser = useAuthStore(state => state.user);
   const currentCompany = useCompanyStore(state => state.currentCompany);
   const companyCode = currentCompany?.code || 'BKR';
   
@@ -308,7 +311,7 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
           >
             <FiEye /> View
           </button>
-          {sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
+          {hasFeatureAccess(authUser, 'sales_edit') && sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
             <button
               className={styles.actionBtn}
               title="Edit Invoice"
@@ -317,7 +320,7 @@ const SalesHistoryPage = ({ serviceOnly = false }) => {
               <FiEdit /> Edit
             </button>
           )}
-          {sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
+          {hasFeatureAccess(authUser, 'sales_edit') && sale.status !== 'Cancelled' && (!sale.linked_sales_return_ids || sale.linked_sales_return_ids.length === 0) && (
             <button
               className={`${styles.actionBtn} ${styles.cancelActionBtn}`}
               title="Cancel Bill"

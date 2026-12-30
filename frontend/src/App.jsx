@@ -8,6 +8,8 @@ import LoadingOverlay from "./components/LoadingOverlay/LoadingOverlay";
 import OperatorApprovalModal from "./components/Admin/OperatorApprovalModal";
 import ErrorBoundary from './components/ErrorBoundary/ErrorBoundary';
 
+const AdminPanel = lazy(() => import('./pages/Admin/AdminPanel'));
+
 // Keep landing route eager; lazy-load heavier workspace pages so initial app open stays fast
 import Overview from './pages/Overview/Overview';
 
@@ -107,6 +109,7 @@ const App = () => {
                 <Route path={ROUTES.SETTINGS} element={<Settings />} />
                 <Route path={ROUTES.HELP} element={<UserManualPage />} />
                 <Route path={ROUTES.ADMIN_APPROVALS} element={<ApprovalDashboard />} />
+                <Route path={ROUTES.ADMIN_PANEL} element={<AdminPanel />} />
                 <Route path={ROUTES.POS} element={<POSPage />} />
                 <Route path={ROUTES.POS_HISTORY} element={<SalesHistoryPage />} />
                 <Route path={ROUTES.POS_INVOICE} element={<InvoicePreviewPage />} />
