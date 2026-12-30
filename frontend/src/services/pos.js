@@ -97,6 +97,16 @@ export const posService = {
     return normalizeResponse(res.data);
   },
 
+  aiParseBill: async ({ rawText, serviceMode = false, currentPrefix = null, warehouseId = null }) => {
+    const res = await api.post('/api/pos/ai-parse-bill', {
+      raw_text: rawText,
+      service_mode: Boolean(serviceMode),
+      current_prefix: currentPrefix || null,
+      warehouse_id: warehouseId ? parseInt(warehouseId, 10) : null,
+    });
+    return normalizeResponse(res.data);
+  },
+
   getSalesHistory: async (params) => {
     const res = await api.get('/api/pos/history', { params });
     return normalizeResponse(res.data);

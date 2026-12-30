@@ -10,7 +10,7 @@ import styles from './POSPage.module.css';
 import ReceiptModal from './ReceiptModal';
 import InvoicePreviewModal from './InvoicePreviewModal';
 import useCompanyStore from '../../stores/useCompanyStore';
-import { FiX, FiChevronDown, FiChevronUp, FiWifi, FiWifiOff, FiRefreshCw, FiSearch, FiShoppingBag, FiFileText, FiTrash2, FiEye, FiCheckCircle, FiUser, FiTool, FiPlus } from 'react-icons/fi';
+import { FiX, FiChevronDown, FiChevronUp, FiWifi, FiWifiOff, FiRefreshCw, FiSearch, FiShoppingBag, FiFileText, FiTrash2, FiEye, FiCheckCircle, FiUser, FiTool, FiPlus, FiZap } from 'react-icons/fi';
 
 // ---------------------------------------------------------------------------
 // GSTIN validation (basic format: 2-digit state + 10 PAN + 1 entity + 1 Z + 1 check)
@@ -137,6 +137,7 @@ const POSPage = ({ serviceMode = false }) => {
     if (serviceMode) return isJspl ? ['SERVICE'] : ['SERVICE', 'SERV'];
     const base = ['GST', 'JGST', 'AFN', 'MFN'];
     if (!isBkr) base.push('SERVICE');
+    if (isBkr) base.push('SERV');
     if (!isJspl) base.push('BKR');
     if (companyCode && !isJspl && !base.includes(companyCode)) base.push(companyCode);
     return base;
@@ -148,7 +149,7 @@ const POSPage = ({ serviceMode = false }) => {
     if (serviceMode) return 'SERVICE';
     const init = savedState.invoicePrefix || 'GST';
     if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(init.toUpperCase())) return 'GST';
-    if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(init.toUpperCase())) return 'GST';
+    if (isBkr && ['JSPL', 'SERVICE'].includes(init.toUpperCase())) return 'GST';
     return init;
   });
 
@@ -163,7 +164,7 @@ const POSPage = ({ serviceMode = false }) => {
     const upperPref = (invoicePrefix || '').toUpperCase();
     if (isJspl && ['BKR', 'JSPL', 'SERV'].includes(upperPref)) {
       setInvoicePrefix('GST');
-    } else if (isBkr && ['JSPL', 'SERVICE', 'SERV'].includes(upperPref)) {
+    } else if (isBkr && ['JSPL', 'SERVICE'].includes(upperPref)) {
       setInvoicePrefix('GST');
     }
   }, [serviceMode, isJspl, isBkr, invoicePrefix]);
@@ -215,6 +216,9 @@ const POSPage = ({ serviceMode = false }) => {
   const [paymentRemarks, setPaymentRemarks] = useState(savedState.paymentRemarks || '');
   const [error, setError] = useState('');
   const [whNotice, setWhNotice] = useState('');
+  const [aiRawText, setAiRawText] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiNotice, setAiNotice] = useState(null);
   const [completedReceipt, setCompletedReceipt] = useState(null);
   const [previewReceiptData, setPreviewReceiptData] = useState(null);
 
@@ -934,6 +938,170 @@ const POSPage = ({ serviceMode = false }) => {
     checkoutMutation.mutate(payload);
   };
 
+  const handleAiQuickBill = async (autoCreate = false) => {
+    const raw = (aiRawText || '').trim();
+    if (!raw) {
+      setError('Please enter bill details text first (e.g. "harsh total amount 100 gst 5% from chandigarh to chandigarh 9817164276").');
+      return;
+    }
+    setError('');
+    setAiNotice(null);
+    setAiLoading(true);
+    try {
+      const parsed = await posService.aiParseBill({
+        rawText: raw,
+        serviceMode,
+        currentPrefix: invoicePrefix,
+        warehouseId: selectedWarehouseId || null,
+      });
+
+      const nextCustomer = {
+        name: parsed.customer?.name || '',
+        mobile: parsed.customer?.mobile || '',
+        gstin: parsed.customer?.gstin || '',
+        address: parsed.customer?.address || '',
+        state: parsed.customer?.state || 'Chandigarh',
+        state_code: parsed.customer?.state_code || '04',
+        place_of_supply: parsed.customer?.place_of_supply || parsed.customer?.state || 'Chandigarh',
+        email: parsed.customer?.email || '',
+        phone: parsed.customer?.phone || '',
+      };
+      const nextInvoiceType = parsed.invoice_type === 'B2B' ? 'B2B' : 'B2C';
+      const nextPrefix = parsed.invoice_prefix || invoicePrefix || (serviceMode ? 'SERVICE' : 'GST');
+      const nextWhId = parsed.warehouse_id ? String(parsed.warehouse_id) : selectedWarehouseId;
+      const nextPayment = parsed.payment_method || 'Cash';
+      const nextInvInfo = {
+        buyer_order_no: parsed.invoice_info?.buyer_order_no || '',
+        buyer_order_date: '',
+        payment_terms: '',
+        delivery_note: parsed.invoice_info?.delivery_note || '',
+        delivery_note_date: '',
+        dispatch_document_number: '',
+        dispatch_through: '',
+        destination: parsed.invoice_info?.destination || '',
+        vehicle_number: parsed.invoice_info?.vehicle_number || '',
+        lr_rr_number: '',
+        terms_of_delivery: '',
+        custom_invoice_number: '',
+        custom_invoice_date: '',
+      };
+      const nextCart = Array.isArray(parsed.items) ? parsed.items : [];
+
+      const nextRates = {};
+      nextCart.forEach((it) => {
+        const sk = String(it.sku || '').trim().toUpperCase();
+        if (sk && it.purchase_rate !== undefined && it.purchase_rate !== null) {
+          nextRates[sk] = {
+            purchase_rate: it.purchase_rate,
+            purchase_gst_pct: it.purchase_gst_pct,
+            purchase_rate_source: it.purchase_rate_source,
+          };
+        }
+      });
+
+      setCustomerInfo(nextCustomer);
+      setInvoiceType(nextInvoiceType);
+      setInvoicePrefix(nextPrefix);
+      if (nextWhId) {
+        setSelectedWarehouseId(nextWhId);
+        setUserPickedWarehouse(true);
+      }
+      setPaymentMethod(nextPayment);
+      setInvoiceInfo(nextInvInfo);
+      if (Object.keys(nextRates).length > 0) {
+        setPurchaseRatesMap((prev) => ({ ...prev, ...nextRates }));
+      }
+      setCart(nextCart);
+
+      const warnList = Array.isArray(parsed.warnings) ? parsed.warnings : [];
+      setAiNotice({
+        summary: `Parsed (${parsed.parser_used === 'gemini' ? 'Gemini AI' : 'Smart Parser'}): ${nextCustomer.name || 'Customer'} · Series ${nextPrefix}- · ₹${Number(parsed.totals?.grand || 0).toFixed(2)} · ${nextCustomer.state || 'Chandigarh'}`,
+        warnings: warnList,
+      });
+
+      if (autoCreate) {
+        if (!parsed.can_auto_submit || nextCart.length === 0) {
+          setError(warnList[0] || 'Please review the highlighted fields before completing the bill.');
+          return;
+        }
+        if (isSubmittingRef.current || checkoutMutation.isPending) return;
+
+        if (nextCustomer.name || nextCustomer.mobile) {
+          api.post('/api/customers/', {
+            name: nextCustomer.name || 'Unknown',
+            mobile: nextCustomer.mobile || null,
+            phone: nextCustomer.phone || null,
+            email: nextCustomer.email || null,
+            gstin: nextCustomer.gstin || null,
+            address: nextCustomer.address || null,
+            state: nextCustomer.state || null,
+            state_code: nextCustomer.state_code || null,
+            place_of_supply: nextCustomer.place_of_supply || null,
+          }).catch(() => {});
+        }
+
+        const payload = {
+          idempotency_key: idempotencyKeyRef.current,
+          invoice_type: nextInvoiceType,
+          invoice_prefix: nextPrefix,
+          customer_name: nextCustomer.name || null,
+          customer_mobile: nextCustomer.mobile || null,
+          customer_gstin: nextInvoiceType === 'B2B' ? (nextCustomer.gstin || null) : null,
+          customer_address: nextCustomer.address || null,
+          customer_state: nextCustomer.state || null,
+          customer_state_code: nextCustomer.state_code || null,
+          place_of_supply: nextCustomer.place_of_supply || null,
+          customer_email: nextCustomer.email || null,
+          customer_phone: nextCustomer.phone || null,
+          custom_invoice_number: null,
+          custom_invoice_date: null,
+          buyer_order_no: nextInvInfo.buyer_order_no || null,
+          buyer_order_date: null,
+          payment_terms: null,
+          delivery_note: nextInvInfo.delivery_note || null,
+          delivery_note_date: null,
+          dispatch_document_number: null,
+          dispatch_through: null,
+          destination: nextInvInfo.destination || null,
+          vehicle_number: nextInvInfo.vehicle_number || null,
+          lr_rr_number: null,
+          terms_of_delivery: null,
+          payment_method: nextPayment,
+          payment_reference: null,
+          payment_remarks: null,
+          origin_warehouse_id: nextWhId ? parseInt(nextWhId, 10) : null,
+          total_taxable_amount: Number(parsed.totals?.taxable || 0),
+          total_tax: Number(parsed.totals?.tax || 0),
+          grand_total: Number(parsed.totals?.grand || 0),
+          items: nextCart.map((item) => ({
+            product_id: item.product_id,
+            sku: item.sku,
+            product_name: item.product_name || item.name,
+            hsn_sac: item.hsn_sac || null,
+            unit: item.unit || null,
+            warehouse_id: item.warehouse_id ? parseInt(item.warehouse_id, 10) : null,
+            quantity: Math.max(1, parseInt(item.quantity, 10) || 1),
+            selling_price: Number(item.selling_price) || 0,
+            discount: Number(item.discount) || 0,
+            gst_rate: Number(item.gst_rate) || 0,
+            taxable_amount: Number(item.taxable_amount) || 0,
+            cgst: Number(item.cgst) || 0,
+            sgst: Number(item.sgst) || 0,
+            igst: Number(item.igst) || 0,
+            line_total: Number(item.line_total) || 0,
+          })),
+        };
+
+        isSubmittingRef.current = true;
+        checkoutMutation.mutate(payload);
+      }
+    } catch (err) {
+      handleApiError(err, 'AI Quick Bill failed');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const [creatingChallan, setCreatingChallan] = useState(false);
   const handleCreateSalesChallanFromPOS = async () => {
     setError('');
@@ -1065,6 +1233,8 @@ const POSPage = ({ serviceMode = false }) => {
       setPaymentMethod('Cash');
       setPaymentReference('');
       setPaymentRemarks('');
+      setAiRawText('');
+      setAiNotice(null);
       setUserPickedWarehouse(false);
       setSelectedWarehouseId(getDefaultWarehouseId(activeWarehouses, companyCode));
       localStorage.removeItem(POS_STORAGE_KEY);
@@ -1136,6 +1306,58 @@ const POSPage = ({ serviceMode = false }) => {
           {whNotice}
         </div>
       )}
+
+      <div className={styles.aiQuickCard}>
+        <div className={styles.aiQuickHeader}>
+          <div className={styles.aiQuickTitle}>
+            <FiZap size={15} /> AI Quick Bill <span className={styles.aiQuickSub}>Paste or type raw text — auto-fills GST, state, items &amp; bill number</span>
+          </div>
+        </div>
+        <div className={styles.aiQuickRow}>
+          <textarea
+            rows={2}
+            value={aiRawText}
+            onChange={(e) => setAiRawText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                e.preventDefault();
+                handleAiQuickBill(true);
+              }
+            }}
+            placeholder='e.g. "harsh total amount 100 gst 5% from chandigarh to chandigarh 9817164276" or "2x JH4026 @ 150 ramesh delhi 9876543210 UPI"'
+            className={styles.aiQuickInput}
+            disabled={aiLoading || checkoutMutation.isPending}
+          />
+          <div className={styles.aiQuickActions}>
+            <button
+              type="button"
+              className={styles.aiFillBtn}
+              disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
+              onClick={() => handleAiQuickBill(false)}
+              title="Parse text and fill the POS form for review"
+            >
+              {aiLoading ? 'Parsing...' : 'AI Fill Form'}
+            </button>
+            <button
+              type="button"
+              className={styles.aiCreateBtn}
+              disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
+              onClick={() => handleAiQuickBill(true)}
+              title="Parse text, assign next auto bill number, and create the invoice immediately"
+            >
+              <FiZap size={14} /> {checkoutMutation.isPending ? 'Creating Bill...' : 'AI Fill & Create Bill'}
+            </button>
+          </div>
+        </div>
+        {aiNotice && (
+          <div className={styles.aiNoticeBanner}>
+            <span>✓ {aiNotice.summary}</span>
+            {aiNotice.warnings?.length > 0 && (
+              <span className={styles.aiNoticeWarn}> · Note: {aiNotice.warnings.join(' | ')}</span>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className={styles.layout}>
         {/* Main Left Workspace */}
@@ -1216,6 +1438,7 @@ const POSPage = ({ serviceMode = false }) => {
                         <option value="AFN">AFN-</option>
                         <option value="MFN">MFN-</option>
                         {!isBkr && <option value="SERVICE">SERVICE-</option>}
+                        {isBkr && <option value="SERV">SERV-</option>}
                         {!isJspl && <option value="BKR">BKR-</option>}
                         {companyCode && !isJspl && !validSeriesOptions.includes(companyCode) && (
                           <option value={companyCode}>{companyCode}-</option>

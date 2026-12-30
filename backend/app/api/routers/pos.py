@@ -787,6 +787,37 @@ def get_service_charge_item(company_id: int = Depends(get_bkr_company_id), db: S
         "available_stock": 999999
     }
 
+
+class PosAiParseBillRequest(BaseModel):
+    raw_text: str
+    service_mode: bool = False
+    current_prefix: Optional[str] = None
+    warehouse_id: Optional[int] = None
+
+
+@router.post("/ai-parse-bill")
+def ai_parse_bill(
+    req: PosAiParseBillRequest,
+    company_id: int = Depends(get_bkr_company_id),
+    db: Session = Depends(get_db),
+):
+    """Parse unstructured raw text into structured POS bill fields, GST split, and cart items."""
+    from app.services.pos_ai_bill_service import PosAiBillService
+    try:
+        return PosAiBillService.parse_raw_text(
+            db=db,
+            company_id=company_id,
+            raw_text=req.raw_text,
+            service_mode=req.service_mode,
+            current_prefix=req.current_prefix,
+            selected_warehouse_id=req.warehouse_id,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error("AI bill parse failed: %s", str(e), exc_info=True)
+        raise HTTPException(status_code=500, detail="Unable to parse raw bill text. Please fill fields manually.")
+
 @router.post("/sale")
 def complete_sale(
     request: Request,
