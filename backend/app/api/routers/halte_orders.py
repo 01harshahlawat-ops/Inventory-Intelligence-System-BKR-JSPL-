@@ -949,6 +949,8 @@ def sync_halte_website_orders(
             execute_values(cur, query, rows)
         db.commit()
 
+    recon_summary = _reconcile_halte_orders_with_pos(db)
+
     auto_deducted_count = 0
     if auto_deduct_paid and warehouse_id:
         pending_orders = db.query(HalteWebsiteOrder).filter(
@@ -971,11 +973,138 @@ def sync_halte_website_orders(
 
     return {
         "success": True,
-        "message": f"Halte orders sync completed. Synced {len(rows)} orders into database.",
+        "message": f"Halte orders sync completed. Synced {len(rows)} orders (matched {recon_summary['matched_pos']} already billed in POS).",
         "total_fetched": len(raw_orders),
         "rows_upserted": len(rows),
+        "matched_pos": recon_summary["matched_pos"],
+        "skipped_cancelled": recon_summary["skipped_cancelled"],
         "auto_deducted": auto_deducted_count,
     }
+
+
+def _reconcile_halte_orders_with_pos(db: Session) -> Dict[str, int]:
+    """Mark PENDING Halte orders that are Cancelled (SKIPPED) or already billed in POS (DEDUCTED)."""
+    import re
+    from sqlalchemy.orm import joinedload
+
+    def _norm_phone(val: Optional[str]) -> str:
+        d = re.sub(r"\D", "", val or "")
+        return d[-10:] if len(d) >= 10 else d
+
+    pending_orders = (
+        db.query(HalteWebsiteOrder)
+        .filter(HalteWebsiteOrder.inventory_status == "PENDING")
+        .order_by(desc(HalteWebsiteOrder.order_time))
+        .all()
+    )
+    if not pending_orders:
+        return {"matched_pos": 0, "skipped_cancelled": 0}
+
+    skipped_cancelled = 0
+    active_pending = []
+    for o in pending_orders:
+        if (o.order_state or "").strip().lower() == "cancelled":
+            o.inventory_status = "SKIPPED"
+            o.error_message = "Cancelled order on Halte.in"
+            skipped_cancelled += 1
+        else:
+            active_pending.append(o)
+
+    matched_pos = 0
+    if active_pending:
+        sales = (
+            db.query(Sale)
+            .options(joinedload(Sale.items))
+            .filter(Sale.company_id == JSPL_COMPANY_ID, Sale.status != "Cancelled")
+            .order_by(Sale.id.desc())
+            .all()
+        )
+        by_bno: Dict[str, Sale] = {}
+        for s in sales:
+            bno = (s.buyer_order_no or "").strip()
+            if bno and bno not in by_bno:
+                by_bno[bno] = s
+
+        used_sale_ids = set()
+        remaining = []
+        for o in active_pending:
+            s = by_bno.get(str(o.order_id))
+            if s:
+                o.inventory_status = "DEDUCTED"
+                o.deducted_at = s.sale_date or s.created_at or datetime.utcnow()
+                o.error_message = None
+                used_sale_ids.add(s.id)
+                matched_pos += 1
+            else:
+                remaining.append(o)
+
+        for o in remaining:
+            if not o.order_time:
+                continue
+            op = _norm_phone(o.customer_phone)
+            if len(op) != 10:
+                continue
+            o_skus: Dict[str, int] = {}
+            for it in (o.items or []):
+                sk = str(it.get("sku") or "").strip().upper()
+                if sk:
+                    o_skus[sk] = o_skus.get(sk, 0) + int(it.get("quantity") or 1)
+            if not o_skus:
+                continue
+            o_tot = float(o.total_amount or 0.0)
+            o_date = o.order_time.date()
+
+            best_sale = None
+            best_diff = 999
+            for s in sales:
+                if s.id in used_sale_ids:
+                    continue
+                bno = (s.buyer_order_no or "").strip()
+                if bno and bno.isdigit() and int(bno) > 10000:
+                    continue
+                s_dt = s.sale_date or s.created_at
+                if not s_dt:
+                    continue
+                day_diff = (s_dt.date() - o_date).days
+                if day_diff < -2 or day_diff > 30:
+                    continue
+                sp_m = _norm_phone(s.customer_mobile)
+                sp_p = _norm_phone(s.customer_phone)
+                if op != sp_m and op != sp_p:
+                    continue
+                if abs(o_tot - float(s.grand_total or 0.0)) > 5.0:
+                    continue
+                s_skus: Dict[str, int] = {}
+                for si in (s.items or []):
+                    sk = str(si.sku or "").strip().upper()
+                    if sk:
+                        s_skus[sk] = s_skus.get(sk, 0) + int(si.quantity or 0)
+                if all(s_skus.get(k, 0) == v for k, v in o_skus.items()):
+                    if abs(day_diff) < best_diff:
+                        best_diff = abs(day_diff)
+                        best_sale = s
+
+            if best_sale:
+                o.inventory_status = "DEDUCTED"
+                o.deducted_at = best_sale.sale_date or best_sale.created_at or datetime.utcnow()
+                o.error_message = None
+                if not (best_sale.buyer_order_no or "").strip() or (
+                    best_sale.buyer_order_no.strip().isdigit() and len(best_sale.buyer_order_no.strip()) <= 5
+                ):
+                    best_sale.buyer_order_no = str(o.order_id)
+                used_sale_ids.add(best_sale.id)
+                matched_pos += 1
+
+    if skipped_cancelled or matched_pos:
+        db.commit()
+
+    return {"matched_pos": matched_pos, "skipped_cancelled": skipped_cancelled}
+
+
+@router.post("/reconcile-pos")
+def reconcile_halte_with_pos(db: Session = Depends(get_db)):
+    """Scan PENDING Halte website orders against existing POS bills and mark matched/cancelled ones cleanly."""
+    return {"success": True, **_reconcile_halte_orders_with_pos(db)}
 
 
 @router.post("/sync")
