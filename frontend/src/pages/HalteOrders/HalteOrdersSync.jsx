@@ -1,12 +1,61 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import halteOrdersService from '../../services/halteOrdersService';
 import { useNotificationStore } from '../../stores/notificationStore';
 import {
   FiRefreshCw, FiGlobe, FiSearch, FiCheckCircle, FiAlertCircle,
-  FiBox, FiX, FiEye, FiCheck, FiRotateCcw, FiFileText, FiPlus, FiTrash2, FiGift
+  FiX, FiEye, FiCheck, FiRotateCcw, FiFileText, FiPlus, FiTrash2, FiGift
 } from 'react-icons/fi';
 import styles from './HalteOrdersSync.module.css';
+
+const toISODateLocal = (d) => {
+  const yr = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const dy = String(d.getDate()).padStart(2, '0');
+  return `${yr}-${mo}-${dy}`;
+};
+
+const getPresetDates = (preset) => {
+  const today = new Date();
+  const to = toISODateLocal(today);
+  if (preset === '1d') return { from: to, to };
+  if (preset === '3d') {
+    const start = new Date(today);
+    start.setDate(start.getDate() - 2);
+    return { from: toISODateLocal(start), to };
+  }
+  if (preset === '7d') {
+    const start = new Date(today);
+    start.setDate(start.getDate() - 6);
+    return { from: toISODateLocal(start), to };
+  }
+  if (preset === '30d') {
+    const start = new Date(today);
+    start.setDate(start.getDate() - 29);
+    return { from: toISODateLocal(start), to };
+  }
+  return { from: '', to: '' };
+};
+
+const formatDayHeading = (dayKey) => {
+  if (!dayKey || dayKey === 'Unknown') return 'Date Unknown';
+  const todayKey = toISODateLocal(new Date());
+  const yest = new Date();
+  yest.setDate(yest.getDate() - 1);
+  const yestKey = toISODateLocal(yest);
+
+  const [y, m, d] = dayKey.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  const pretty = dt.toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  if (dayKey === todayKey) return `Today · ${pretty}`;
+  if (dayKey === yestKey) return `Yesterday · ${pretty}`;
+  return pretty;
+};
 
 const HalteOrdersSync = () => {
   const navigate = useNavigate();
@@ -17,14 +66,15 @@ const HalteOrdersSync = () => {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
 
-  // Filters & Pagination
+  // Single-screen Amazon-style tabs & day-wise interval presets
+  // viewTab: 'UNPROCESSED' | 'ALL' | 'DEDUCTED' | 'SKIPPED'
+  const [viewTab, setViewTab] = useState('UNPROCESSED');
+  const [datePreset, setDatePreset] = useState('all'); // Unprocessed defaults to 'all' so none are missed
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
   const [lookbackDays, setLookbackDays] = useState(30);
   const [search, setSearch] = useState('');
-  const [inventoryStatus, setInventoryStatus] = useState('');
   const [orderState, setOrderState] = useState('');
-  const [page, setPage] = useState(1);
-  const [totalOrders, setTotalOrders] = useState(0);
-  const limit = 50;
 
   // Selected Order for Details Modal
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -48,6 +98,23 @@ const HalteOrdersSync = () => {
   const [deductNotes, setDeductNotes] = useState('');
   const [submittingModal, setSubmittingModal] = useState(false);
 
+  const applyPreset = (preset) => {
+    setDatePreset(preset);
+    if (preset === 'custom') return;
+    const { from, to } = getPresetDates(preset);
+    setDateFrom(from);
+    setDateTo(to);
+  };
+
+  const handleSelectViewTab = (nextTab) => {
+    setViewTab(nextTab);
+    if (nextTab === 'UNPROCESSED') {
+      applyPreset('all');
+    } else if (datePreset === 'all') {
+      applyPreset('7d');
+    }
+  };
+
   const fetchStats = useCallback(async () => {
     try {
       const data = await halteOrdersService.getStats();
@@ -60,15 +127,25 @@ const HalteOrdersSync = () => {
   const fetchOrders = useCallback(async () => {
     setLoading(true);
     try {
+      const invStatusParam =
+        viewTab === 'UNPROCESSED'
+          ? 'PENDING'
+          : viewTab === 'DEDUCTED'
+            ? 'DEDUCTED'
+            : viewTab === 'SKIPPED'
+              ? 'SKIPPED'
+              : undefined;
+
       const res = await halteOrdersService.getOrders({
-        page,
-        limit,
-        inventory_status: inventoryStatus || undefined,
+        page: 1,
+        limit: 500,
+        inventory_status: invStatusParam,
         order_state: orderState || undefined,
-        search: search.trim() || undefined
+        date_from: datePreset !== 'all' && dateFrom ? dateFrom : undefined,
+        date_to: datePreset !== 'all' && dateTo ? dateTo : undefined,
+        search: search.trim() || undefined,
       });
       setOrders(res.orders || []);
-      setTotalOrders(res.total || 0);
     } catch (err) {
       console.error('Failed to fetch Halte orders:', err);
       addNotification({
@@ -78,12 +155,86 @@ const HalteOrdersSync = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, inventoryStatus, orderState, search, addNotification]);
+  }, [viewTab, orderState, datePreset, dateFrom, dateTo, search, addNotification]);
 
   useEffect(() => {
     fetchStats();
     fetchOrders();
   }, [fetchStats, fetchOrders]);
+
+  // Day-wise grouping (latest day on top, matching Amazon Daily Orders)
+  const { dailyGroups, totalQty, totalAmt } = useMemo(() => {
+    const groupsMap = new Map();
+    let sumQty = 0;
+    let sumAmt = 0;
+
+    // Client-side instant search filter for SKU/item match too
+    const q = search.trim().toLowerCase();
+    const visible = !q
+      ? orders
+      : orders.filter((o) => {
+          const textBlob = [
+            o.order_id,
+            o.customer_name,
+            o.customer_phone,
+            o.ship_city,
+            o.ship_state,
+            o.linked_invoice_number,
+            ...(o.items || []).map((it) => `${it.sku || ''} ${it.product_title || ''}`),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          return textBlob.includes(q);
+        });
+
+    for (const o of visible) {
+      let dayKey = 'Unknown';
+      if (o.order_time) {
+        const dt = new Date(o.order_time);
+        if (!isNaN(dt.getTime())) {
+          dayKey = toISODateLocal(dt);
+        }
+      }
+      if (!groupsMap.has(dayKey)) {
+        groupsMap.set(dayKey, {
+          dayKey,
+          items: [],
+          totalQty: 0,
+          totalAmt: 0,
+          pendingCount: 0,
+          deductedCount: 0,
+        });
+      }
+      const grp = groupsMap.get(dayKey);
+      grp.items.push(o);
+      const qVal = Number(o.item_count || 0);
+      const aVal = Number(o.total_amount || 0);
+      grp.totalQty += qVal;
+      grp.totalAmt += aVal;
+      if (o.inventory_status === 'PENDING') grp.pendingCount += 1;
+      if (o.inventory_status === 'DEDUCTED') grp.deductedCount += 1;
+      sumQty += qVal;
+      sumAmt += aVal;
+    }
+
+    const sortedGroups = Array.from(groupsMap.values()).sort((a, b) => {
+      if (a.dayKey === 'Unknown') return 1;
+      if (b.dayKey === 'Unknown') return -1;
+      return b.dayKey.localeCompare(a.dayKey);
+    });
+
+    return {
+      dailyGroups: sortedGroups,
+      totalQty: sumQty,
+      totalAmt: sumAmt,
+    };
+  }, [orders, search]);
+
+  const visibleCount = useMemo(
+    () => dailyGroups.reduce((s, g) => s + g.items.length, 0),
+    [dailyGroups]
+  );
 
   // Load warehouses & stock whenever modal opens or warehouse changes
   const refreshDeductContext = useCallback(async (whId, orderObj) => {
@@ -106,7 +257,7 @@ const HalteOrdersSync = () => {
   const openDeductModal = async (ord, mode = 'deduct') => {
     setModalOrder(ord || null);
     setModalMode(mode);
-    // Always require explicit warehouse selection — never default blindly
+    // Always prompt cashier to pick the warehouse explicitly
     setSelectedWarehouseId('');
     setStockBySku({});
     setExtraItems([]);
@@ -333,49 +484,58 @@ const HalteOrdersSync = () => {
     }
   };
 
-  const formatCurrency = (amt) => {
-    return new Intl.NumberFormat('en-IN', {
+  const formatCurrency = (amt) =>
+    new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-      maximumFractionDigits: 2
+      maximumFractionDigits: 0,
     }).format(amt || 0);
+
+  const formatTimeShort = (isoStr) => {
+    if (!isoStr) return '-';
+    try {
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return '-';
+      return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    } catch {
+      return '-';
+    }
   };
 
-  const formatDate = (isoStr) => {
+  const formatDateFull = (isoStr) => {
     if (!isoStr) return '-';
     try {
       const d = new Date(isoStr);
       if (isNaN(d.getTime())) return String(isoStr);
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const year = d.getFullYear();
-      const hours = String(d.getHours()).padStart(2, '0');
-      const mins = String(d.getMinutes()).padStart(2, '0');
-      return `${day}/${month}/${year} ${hours}:${mins}`;
-    } catch (e) {
+      return d.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
       return String(isoStr);
     }
   };
 
-  const totalPages = Math.ceil(totalOrders / limit) || 1;
   const extraPaidTotal = extraItems.reduce(
-    (sum, it) => sum + (Number(it.quantity || 0) * Number(it.selling_price || 0)),
+    (sum, it) => sum + Number(it.quantity || 0) * Number(it.selling_price || 0),
     0
   );
 
   return (
-    <div className={styles.container}>
-      {/* Header */}
+    <div className={styles.screenShell}>
+      {/* Compact Header */}
       <div className={styles.header}>
         <div className={styles.titleArea}>
           <h1>
             <FiGlobe style={{ color: '#2563eb' }} />
-            Halte Orders Sync (Website Orders)
+            Website Orders (Halte.in)
           </h1>
-          <p>Sync Halte.in website orders, select dispatch warehouse, attach freebies (e.g. gloves/ropes), and generate POS Tax Invoices.</p>
-          <div className={styles.warehouseBadge}>
-            <FiBox /> Interactive Warehouse Selection + POS Billing Enabled
-          </div>
+          <span className={styles.latestPill}>
+            Latest: {stats?.latest_order_time ? formatDateFull(stats.latest_order_time) : 'None'}
+          </span>
         </div>
 
         <div className={styles.actionControls}>
@@ -383,13 +543,13 @@ const HalteOrdersSync = () => {
             className={styles.lookbackSelect}
             value={lookbackDays}
             onChange={(e) => setLookbackDays(e.target.value)}
+            title="Sync lookback window"
           >
-            <option value="7">Last 7 Days</option>
-            <option value="15">Last 15 Days</option>
-            <option value="30">Last 30 Days</option>
-            <option value="60">Last 60 Days</option>
-            <option value="90">Last 90 Days</option>
-            <option value="all">All Time (Complete History)</option>
+            <option value="7">Sync 7 Days</option>
+            <option value="15">Sync 15 Days</option>
+            <option value="30">Sync 30 Days</option>
+            <option value="90">Sync 90 Days</option>
+            <option value="all">Sync All</option>
           </select>
 
           <button
@@ -398,7 +558,7 @@ const HalteOrdersSync = () => {
             disabled={syncing}
           >
             <FiRefreshCw className={syncing ? 'spin-icon' : ''} />
-            {syncing ? 'Syncing Halte.in...' : 'Sync Latest Orders'}
+            {syncing ? 'Syncing...' : 'Sync Orders'}
           </button>
 
           {stats?.pending_deduction > 0 && (
@@ -408,301 +568,299 @@ const HalteOrdersSync = () => {
               disabled={loading || syncing}
             >
               <FiCheck />
-              Deduct All Pending Paid ({stats.pending_deduction})
+              Deduct Pending ({stats.pending_deduction})
             </button>
           )}
         </div>
       </div>
 
-      {/* Metrics Summary */}
-      <div className={styles.metricsGrid}>
-        <div className={styles.metricCard}>
-          <div className={styles.metricLabel}>Total Website Orders</div>
-          <div className={styles.metricValue}>{stats?.total_orders ?? 0}</div>
-          <div className={styles.metricSub}>Recorded from Halte.in</div>
+      {/* View Tabs (exact Amazon Orders tab bar) */}
+      <div className={styles.viewTabBar}>
+        {[
+          { id: 'UNPROCESSED', label: 'Unprocessed Orders', count: stats?.unprocessed_count ?? 0, warn: true },
+          { id: 'ALL', label: 'All Website Orders', count: stats?.total_orders ?? 0 },
+          { id: 'DEDUCTED', label: 'Deducted & Billed', count: stats?.deducted_count ?? 0 },
+          { id: 'SKIPPED', label: 'Skipped', count: stats?.skipped_count ?? 0 },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => handleSelectViewTab(tab.id)}
+            className={`${styles.viewTab} ${viewTab === tab.id ? styles.viewTabActive : ''}`}
+          >
+            <span>{tab.label}</span>
+            <span className={`${styles.viewTabCount} ${tab.warn && tab.count > 0 ? styles.viewTabCountWarn : ''}`}>
+              {tab.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Day-Wise Presets & Filters (Single Compact Strip like Amazon Daily Orders) */}
+      <div className={styles.dateToolbar}>
+        <div className={styles.presetGroup}>
+          {[
+            { id: '1d', label: '1 Day (Today)' },
+            { id: '3d', label: 'Last 3 Days' },
+            { id: '7d', label: 'Last 7 Days' },
+            { id: '30d', label: 'Last 30 Days' },
+            { id: 'custom', label: 'Custom' },
+            { id: 'all', label: 'All Dates' },
+          ].map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => applyPreset(p.id)}
+              className={`${styles.presetBtn} ${datePreset === p.id ? styles.presetBtnActive : ''}`}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
 
-        <div className={`${styles.metricCard} ${styles.revenueCard}`}>
-          <div className={styles.metricLabel}>Total Website GMV</div>
-          <div className={styles.metricValue}>{formatCurrency(stats?.total_revenue)}</div>
-          <div className={styles.metricSub}>Combined order value</div>
-        </div>
-
-        <div className={`${styles.metricCard} ${styles.pendingCard}`}>
-          <div className={styles.metricLabel}>Pending Stock Deduction</div>
-          <div className={styles.metricValue} style={{ color: stats?.pending_deduction > 0 ? '#d97706' : '#111827' }}>
-            {stats?.pending_deduction ?? 0}
+        {datePreset !== 'all' && (
+          <div className={styles.dateInputs}>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDatePreset('custom');
+                setDateFrom(e.target.value);
+              }}
+              className={styles.dateInput}
+            />
+            <span style={{ color: '#64748b', fontSize: '12px' }}>to</span>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDatePreset('custom');
+                setDateTo(e.target.value);
+              }}
+              className={styles.dateInput}
+            />
           </div>
-          <div className={styles.metricSub}>Paid orders awaiting warehouse selection</div>
+        )}
+
+        <div className={styles.inlineFilters}>
+          <div className={styles.searchBoxCompact}>
+            <FiSearch className={styles.searchIcon} />
+            <input
+              type="text"
+              className={styles.searchInputCompact}
+              placeholder="Search #ID, name, phone, SKU, city..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
+          <select
+            className={styles.filterSelectCompact}
+            value={orderState}
+            onChange={(e) => setOrderState(e.target.value)}
+          >
+            <option value="">All Payment States</option>
+            <option value="PAID">PAID</option>
+            <option value="Shipped">Shipped</option>
+            <option value="UNPAID">UNPAID / COD</option>
+            <option value="Delivered">Delivered</option>
+            <option value="Cancelled">Cancelled</option>
+          </select>
         </div>
 
-        <div className={`${styles.metricCard} ${styles.deductedCard}`}>
-          <div className={styles.metricLabel}>Deducted & Dispatched</div>
-          <div className={styles.metricValue} style={{ color: '#059669' }}>
-            {stats?.deducted_count ?? 0}
-          </div>
-          <div className={styles.metricSub}>Inventory deducted across selected warehouses</div>
+        <div className={styles.intervalSummary}>
+          <strong>{visibleCount}</strong> orders · <strong>{totalQty}</strong> qty ·{' '}
+          <strong>{formatCurrency(totalAmt)}</strong> · <strong>{dailyGroups.length}</strong> day(s)
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className={styles.filterCard}>
-        <div className={styles.searchBox}>
-          <FiSearch className={styles.searchIcon} />
-          <input
-            type="text"
-            className={styles.searchInput}
-            placeholder="Search by Order ID (#10376), customer name, phone, city..."
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-          />
-        </div>
-
-        <select
-          className={styles.filterSelect}
-          value={inventoryStatus}
-          onChange={(e) => {
-            setInventoryStatus(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="">All Inventory Statuses</option>
-          <option value="PENDING">Pending Deduction</option>
-          <option value="DEDUCTED">Deducted</option>
-          <option value="SKIPPED">Skipped</option>
-        </select>
-
-        <select
-          className={styles.filterSelect}
-          value={orderState}
-          onChange={(e) => {
-            setOrderState(e.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="">All Order States</option>
-          <option value="PAID">PAID</option>
-          <option value="Shipped">Shipped</option>
-          <option value="UNPAID">UNPAID / COD</option>
-          <option value="Delivered">Delivered</option>
-          <option value="Cancelled">Cancelled</option>
-        </select>
-      </div>
-
-      {/* Orders Table */}
-      <div className={styles.tableCard}>
-        <div className={styles.tableResponsive}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Order ID</th>
-                <th>Order Date</th>
-                <th>Customer Details</th>
-                <th>Destination</th>
-                <th>Items (SKU & Qty)</th>
-                <th>Order Total</th>
-                <th>Payment Status</th>
-                <th>Inventory & POS Bill</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan="9" style={{ textAlign: 'center', padding: '36px' }}>
-                    Loading website orders...
-                  </td>
-                </tr>
-              ) : orders.length === 0 ? (
-                <tr>
-                  <td colSpan="9">
-                    <div className={styles.emptyState}>
-                      <FiGlobe style={{ fontSize: '32px', marginBottom: '8px', color: '#9ca3af' }} />
-                      <p>No website orders found matching the filter criteria.</p>
-                      <button className={styles.syncBtn} onClick={handleSyncFromHalte} style={{ marginTop: '8px' }}>
-                        Sync Now from Halte.in
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ) : (
-                orders.map((ord) => {
-                  const stateLower = (ord.order_state || '').toLowerCase();
-                  const isPaid = stateLower === 'paid' || stateLower === 'shipped' || stateLower === 'delivered';
-                  const isDeducted = ord.inventory_status === 'DEDUCTED';
-                  const isSkipped = ord.inventory_status === 'SKIPPED';
-
-                  return (
-                    <tr key={ord.order_id}>
-                      <td>
-                        <span
-                          className={styles.orderId}
-                          onClick={() => setSelectedOrder(ord)}
-                          title="Click to view order details"
-                        >
-                          #{ord.order_id}
-                        </span>
-                      </td>
-
-                      <td style={{ fontSize: '13px', color: '#4b5563', whiteSpace: 'nowrap' }}>
-                        {formatDate(ord.order_time)}
-                      </td>
-
-                      <td>
-                        <div className={styles.customerInfo}>
-                          <span className={styles.customerName}>{ord.customer_name || 'Walk-in Customer'}</span>
-                          <span className={styles.customerMeta}>{ord.customer_phone || ord.customer_email || '-'}</span>
-                        </div>
-                      </td>
-
-                      <td>
-                        <div className={styles.customerMeta}>
-                          {ord.ship_city ? `${ord.ship_city}, ${ord.ship_state || ''}` : '-'}
-                          {ord.ship_postal_code && ` (${ord.ship_postal_code})`}
-                        </div>
-                      </td>
-
-                      <td>
-                        <div className={styles.itemsSummary}>
-                          {ord.items?.map((item, idx) => (
-                            <div key={idx} className={styles.itemLine}>
-                              <span className={styles.itemSku}>{item.sku}</span>
-                              <span className={styles.itemQty}>x {item.quantity}</span>
-                              <span style={{ fontSize: '12px', color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {item.product_title || ''}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </td>
-
-                      <td className={styles.amount}>
-                        {formatCurrency(ord.total_amount)}
-                      </td>
-
-                      <td>
-                        <span className={`
-                          ${styles.badge}
-                          ${isPaid ? (stateLower === 'shipped' ? styles.badgeShipped : styles.badgePaid) : styles.badgeUnpaid}
-                        `}>
-                          {ord.order_state}
-                        </span>
-                      </td>
-
-                      <td>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
-                          {isDeducted ? (
-                            <span className={`${styles.badge} ${styles.badgeDeducted}`} title={`Deducted at ${formatDate(ord.deducted_at)}`}>
-                              <FiCheckCircle /> Deducted ({ord.deducted_warehouse_code || 'JSPL'})
-                            </span>
-                          ) : isSkipped ? (
-                            <span className={`${styles.badge} ${styles.badgeSkipped}`}>
-                              Skipped
-                            </span>
-                          ) : (
-                            <span className={`${styles.badge} ${styles.badgePending}`}>
-                              <FiAlertCircle /> Pending Deduction
-                            </span>
-                          )}
-                          {ord.linked_invoice_number && (
-                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#1d4ed8' }}>
-                              Bill: {ord.linked_invoice_number}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      <td style={{ textAlign: 'right' }}>
-                        <div className={styles.actionBtnGroup} style={{ justifyContent: 'flex-end' }}>
-                          {!isDeducted && !isSkipped && (
-                            <>
-                              <button
-                                className={styles.actionDeductBtn}
-                                onClick={() => openDeductModal(ord, 'deduct')}
-                                title="Choose warehouse, add freebies, deduct stock & generate POS bill"
-                              >
-                                Deduct & Bill
-                              </button>
-                              <button
-                                className={styles.actionSkipBtn}
-                                onClick={() => handleSkipOrder(ord.order_id)}
-                                title="Skip inventory deduction"
-                              >
-                                Skip
-                              </button>
-                            </>
-                          )}
-                          {isDeducted && ord.linked_sale_id && (
-                            <button
-                              className={styles.actionViewBillBtn}
-                              onClick={() => navigate(`/sales/${ord.linked_sale_id}/invoice`)}
-                              title={`Open POS Bill ${ord.linked_invoice_number || ''}`}
-                            >
-                              <FiFileText /> POS Bill
-                            </button>
-                          )}
-                          {isDeducted && !ord.linked_sale_id && (
-                            <button
-                              className={styles.actionDeductBtn}
-                              onClick={() => openDeductModal(ord, 'bill_only')}
-                              title="Generate POS Tax Invoice for this website order"
-                            >
-                              + POS Bill
-                            </button>
-                          )}
-                          {isPaid && (
-                            <button
-                              className={styles.actionViewBtn}
-                              style={{ color: '#b45309', borderColor: '#fcd34d' }}
-                              onClick={() => navigate(`/sales-returns?halteOrderId=${ord.order_id}`)}
-                              title="Create SR Series Website Return"
-                            >
-                              <FiRotateCcw />
-                            </button>
-                          )}
-                          <button
-                            className={styles.actionViewBtn}
-                            onClick={() => setSelectedOrder(ord)}
-                            title="View Full Order Details"
-                          >
-                            <FiEye />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+      {/* Single-Screen Day-Wise Scrollable Workspace */}
+      <div className={styles.dailyViewport}>
+        {loading ? (
+          <div className={styles.emptyBox}>Loading website orders...</div>
+        ) : dailyGroups.length === 0 ? (
+          <div className={styles.emptyBox}>
+            <p style={{ margin: '0 0 10px 0' }}>
+              No {viewTab === 'UNPROCESSED' ? 'unprocessed ' : ''}website orders found
+              {datePreset !== 'all' && dateFrom && dateTo ? ` between ${dateFrom} and ${dateTo}` : ''}.
+            </p>
+            <div style={{ display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              {datePreset !== '7d' && (
+                <button className={styles.presetBtn} onClick={() => applyPreset('7d')}>Show Last 7 Days</button>
               )}
-            </tbody>
-          </table>
-        </div>
+              {datePreset !== 'all' && (
+                <button className={styles.syncBtn} onClick={() => applyPreset('all')}>Show All Dates</button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className={styles.dailyStack}>
+            {dailyGroups.map((group) => (
+              <div key={group.dayKey} className={styles.daySection}>
+                <div className={styles.dayHeader}>
+                  <div className={styles.dayTitle}>{formatDayHeading(group.dayKey)}</div>
+                  <div className={styles.dayMeta}>
+                    <span className={styles.dayChip}>{group.items.length} order{group.items.length === 1 ? '' : 's'}</span>
+                    <span className={styles.dayChip}>{group.totalQty} qty</span>
+                    <span className={styles.dayChip}>{formatCurrency(group.totalAmt)}</span>
+                    {group.pendingCount > 0 && (
+                      <span className={`${styles.dayChip} ${styles.dayChipWarn}`}>
+                        {group.pendingCount} Unprocessed
+                      </span>
+                    )}
+                    {group.deductedCount > 0 && (
+                      <span className={`${styles.dayChip} ${styles.dayChipOk}`}>
+                        {group.deductedCount} Deducted
+                      </span>
+                    )}
+                  </div>
+                </div>
 
-        {/* Pagination */}
-        {totalOrders > limit && (
-          <div className={styles.pagination}>
-            <div>
-              Showing {((page - 1) * limit) + 1} to {Math.min(page * limit, totalOrders)} of {totalOrders} orders
-            </div>
-            <div className={styles.pageControls}>
-              <button
-                className={styles.pageBtn}
-                disabled={page <= 1}
-                onClick={() => setPage(p => p - 1)}
-              >
-                Previous
-              </button>
-              <span style={{ padding: '6px 12px' }}>Page {page} of {totalPages}</span>
-              <button
-                className={styles.pageBtn}
-                disabled={page >= totalPages}
-                onClick={() => setPage(p => p + 1)}
-              >
-                Next
-              </button>
-            </div>
+                <table className={styles.compactTable}>
+                  <thead>
+                    <tr>
+                      <th style={{ width: '92px' }}>Order ID</th>
+                      <th>Customer / Destination</th>
+                      <th>Items (SKU × Qty)</th>
+                      <th style={{ width: '82px' }}>Total</th>
+                      <th style={{ width: '88px' }}>Payment</th>
+                      <th style={{ width: '165px' }}>Warehouse / POS Bill</th>
+                      <th style={{ width: '210px', textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.items.map((ord) => {
+                      const stateLower = (ord.order_state || '').toLowerCase();
+                      const isPaid = stateLower === 'paid' || stateLower === 'shipped' || stateLower === 'delivered' || stateLower === 'processing';
+                      const isDeducted = ord.inventory_status === 'DEDUCTED';
+                      const isSkipped = ord.inventory_status === 'SKIPPED';
+
+                      return (
+                        <tr key={ord.order_id}>
+                          <td>
+                            <span
+                              className={styles.orderId}
+                              onClick={() => setSelectedOrder(ord)}
+                              title="Click for order details"
+                            >
+                              #{ord.order_id}
+                            </span>
+                            <div className={styles.subTiny}>{formatTimeShort(ord.order_time)}</div>
+                          </td>
+
+                          <td>
+                            <div className={styles.customerNameCompact}>{ord.customer_name || 'Customer'}</div>
+                            <div className={styles.subTiny}>
+                              {ord.customer_phone || '-'}
+                              {ord.ship_city ? ` · ${ord.ship_city}${ord.ship_state ? `, ${ord.ship_state}` : ''}` : ''}
+                            </div>
+                          </td>
+
+                          <td>
+                            <div className={styles.itemsCompactWrap}>
+                              {(ord.items || []).map((item, idx) => (
+                                <div key={idx} className={styles.itemLineCompact}>
+                                  <span className={styles.itemSku}>{item.sku}</span>
+                                  <span className={styles.itemQty}>×{item.quantity}</span>
+                                  <span className={styles.itemTitleTrunc} title={item.product_title || ''}>
+                                    {item.product_title || ''}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+
+                          <td className={styles.amount}>{formatCurrency(ord.total_amount)}</td>
+
+                          <td>
+                            <span className={`${styles.badge} ${isPaid ? (stateLower === 'shipped' ? styles.badgeShipped : styles.badgePaid) : styles.badgeUnpaid}`}>
+                              {ord.order_state}
+                            </span>
+                          </td>
+
+                          <td>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'flex-start' }}>
+                              {isDeducted ? (
+                                <span className={`${styles.badge} ${styles.badgeDeducted}`}>
+                                  <FiCheckCircle /> {ord.deducted_warehouse_code || 'DEDUCTED'}
+                                </span>
+                              ) : isSkipped ? (
+                                <span className={`${styles.badge} ${styles.badgeSkipped}`}>Skipped</span>
+                              ) : (
+                                <span className={`${styles.badge} ${styles.badgePending}`}>
+                                  <FiAlertCircle /> Unprocessed
+                                </span>
+                              )}
+                              {ord.linked_invoice_number && (
+                                <span className={styles.billTag}>{ord.linked_invoice_number}</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td style={{ textAlign: 'right' }}>
+                            <div className={styles.actionBtnGroup} style={{ justifyContent: 'flex-end' }}>
+                              {!isDeducted && !isSkipped && (
+                                <>
+                                  <button
+                                    className={styles.actionDeductBtn}
+                                    onClick={() => openDeductModal(ord, 'deduct')}
+                                    title="Select warehouse, add freebies, deduct stock & create POS bill"
+                                  >
+                                    Deduct &amp; Bill
+                                  </button>
+                                  <button
+                                    className={styles.actionSkipBtn}
+                                    onClick={() => handleSkipOrder(ord.order_id)}
+                                    title="Skip stock deduction"
+                                  >
+                                    Skip
+                                  </button>
+                                </>
+                              )}
+                              {isDeducted && ord.linked_sale_id && (
+                                <button
+                                  className={styles.actionViewBillBtn}
+                                  onClick={() => navigate(`/sales/${ord.linked_sale_id}/invoice`)}
+                                  title={`Open POS Bill ${ord.linked_invoice_number || ''}`}
+                                >
+                                  <FiFileText /> POS Bill
+                                </button>
+                              )}
+                              {isDeducted && !ord.linked_sale_id && (
+                                <button
+                                  className={styles.actionDeductBtn}
+                                  onClick={() => openDeductModal(ord, 'bill_only')}
+                                  title="Generate POS Tax Invoice"
+                                >
+                                  + POS Bill
+                                </button>
+                              )}
+                              {isPaid && (
+                                <button
+                                  className={styles.actionViewBtn}
+                                  style={{ color: '#b45309', borderColor: '#fcd34d' }}
+                                  onClick={() => navigate(`/sales-returns?halteOrderId=${ord.order_id}`)}
+                                  title="Create SR Website Return"
+                                >
+                                  <FiRotateCcw />
+                                </button>
+                              )}
+                              <button
+                                className={styles.actionViewBtn}
+                                onClick={() => setSelectedOrder(ord)}
+                                title="Order details"
+                              >
+                                <FiEye />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ))}
           </div>
         )}
       </div>
@@ -724,22 +882,17 @@ const HalteOrdersSync = () => {
                 <div><strong>Name:</strong> {selectedOrder.customer_name || 'N/A'}</div>
                 <div><strong>Phone:</strong> {selectedOrder.customer_phone || 'N/A'}</div>
                 <div><strong>Email:</strong> {selectedOrder.customer_email || 'N/A'}</div>
-                {selectedOrder.gst_no && <div><strong>GSTIN:</strong> {selectedOrder.gst_no}</div>}
-                {selectedOrder.company_name && <div><strong>Company:</strong> {selectedOrder.company_name}</div>}
               </div>
 
               <div className={styles.modalSection}>
                 <h4>Order Summary</h4>
-                <div><strong>Order Date:</strong> {formatDate(selectedOrder.order_time)}</div>
+                <div><strong>Order Date:</strong> {formatDateFull(selectedOrder.order_time)}</div>
                 <div><strong>Status:</strong> {selectedOrder.order_state}</div>
                 <div><strong>Total Amount:</strong> {formatCurrency(selectedOrder.total_amount)}</div>
                 <div>
-                  <strong>Inventory Status:</strong> {selectedOrder.inventory_status}
+                  <strong>Inventory:</strong> {selectedOrder.inventory_status}
                   {selectedOrder.deducted_warehouse_code ? ` (${selectedOrder.deducted_warehouse_code})` : ''}
                 </div>
-                {selectedOrder.deducted_at && (
-                  <div><strong>Deducted At:</strong> {formatDate(selectedOrder.deducted_at)}</div>
-                )}
                 {selectedOrder.linked_invoice_number && (
                   <div><strong>POS Bill:</strong> {selectedOrder.linked_invoice_number}</div>
                 )}
@@ -747,7 +900,7 @@ const HalteOrdersSync = () => {
             </div>
 
             {selectedOrder.shipping_address && (
-              <div className={styles.modalSection} style={{ marginBottom: '16px' }}>
+              <div className={styles.modalSection} style={{ marginBottom: '12px' }}>
                 <h4>Shipping Address</h4>
                 <div>{selectedOrder.shipping_address.address_line_1 || selectedOrder.shipping_address.line1}</div>
                 {(selectedOrder.shipping_address.address_line_2 || selectedOrder.shipping_address.line2) && (
@@ -765,8 +918,8 @@ const HalteOrdersSync = () => {
                 <tr>
                   <th>SKU</th>
                   <th>Product Title</th>
-                  <th>Quantity</th>
-                  <th>Price at Purchase</th>
+                  <th>Qty</th>
+                  <th>Price</th>
                   <th>Line Total</th>
                 </tr>
               </thead>
@@ -783,7 +936,7 @@ const HalteOrdersSync = () => {
               </tbody>
             </table>
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px' }}>
               {selectedOrder.inventory_status !== 'DEDUCTED' && selectedOrder.inventory_status !== 'SKIPPED' && (
                 <button
                   className={styles.actionDeductBtn}
@@ -794,7 +947,7 @@ const HalteOrdersSync = () => {
                     openDeductModal(ordRef, 'deduct');
                   }}
                 >
-                  Select Warehouse, Freebies & Create POS Bill
+                  Select Warehouse, Freebies &amp; Create POS Bill
                 </button>
               )}
               {selectedOrder.linked_sale_id && (
@@ -842,7 +995,6 @@ const HalteOrdersSync = () => {
               </button>
             </div>
 
-            {/* 1. Required Warehouse Selection */}
             <div className={styles.modalFieldGroup}>
               <label className={styles.modalLabel}>
                 Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding freebies)' : '*'}
@@ -861,12 +1013,11 @@ const HalteOrdersSync = () => {
               </select>
             </div>
 
-            {/* 2. Website Order Items + Live Warehouse Stock */}
             {modalOrder && (
               <div className={styles.modalBlock}>
                 <div className={styles.modalBlockHeader}>
                   <span>Order Items ({modalOrder.items?.length || 0})</span>
-                  {selectedWarehouseId && <span className={styles.hintText}>Showing live stock in selected warehouse</span>}
+                  {selectedWarehouseId && <span className={styles.hintText}>Live stock in selected warehouse</span>}
                 </div>
                 <table className={styles.modalItemsTable}>
                   <thead>
@@ -906,7 +1057,6 @@ const HalteOrdersSync = () => {
               </div>
             )}
 
-            {/* 3. Freebies / Extra Items */}
             {modalMode !== 'batch' && (
               <div className={styles.modalBlock}>
                 <div className={styles.modalBlockHeader}>
@@ -1004,7 +1154,6 @@ const HalteOrdersSync = () => {
               </div>
             )}
 
-            {/* 4. POS Bill Configuration */}
             <div className={styles.modalBlock}>
               <label className={styles.checkboxRow}>
                 <input
@@ -1013,7 +1162,7 @@ const HalteOrdersSync = () => {
                   disabled={modalMode === 'bill_only'}
                   onChange={(e) => setGeneratePosBill(e.target.checked)}
                 />
-                <span><strong>Generate Same POS Format Tax Invoice</strong> (ready to view & print from Sales / POS)</span>
+                <span><strong>Generate Same POS Format Tax Invoice</strong> (ready to view &amp; print from Sales / POS)</span>
               </label>
 
               {(generatePosBill || modalMode === 'bill_only') && (
