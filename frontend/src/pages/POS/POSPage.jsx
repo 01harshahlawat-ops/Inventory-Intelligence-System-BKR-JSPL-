@@ -261,8 +261,8 @@ const POSPage = ({ serviceMode = false }) => {
       return code === 'CHD-24/9' || code.includes('24/9') || name.includes('24/9');
     };
     return list.sort((a, b) => {
-      const aIs24_9 = isJspl && is24_9(a);
-      const bIs24_9 = isJspl && is24_9(b);
+      const aIs24_9 = is24_9(a);
+      const bIs24_9 = is24_9(b);
       if (aIs24_9 && !bIs24_9) return -1;
       if (!aIs24_9 && bIs24_9) return 1;
 
@@ -281,41 +281,41 @@ const POSPage = ({ serviceMode = false }) => {
   }, [activeWarehouses, companyCode]);
 
   const chdWarehouses = useMemo(() => {
-    if (!isJspl) return [];
     const tokens = ['24/9', '150', '185'];
     return sortedWarehouses
       .filter(w => {
         const c = (w.code || '').toUpperCase();
         const n = (w.name || '').toUpperCase();
-        return c !== 'VSHB' && tokens.some(tok => c.includes(tok) || n.includes(tok));
+        return !['VSHB', 'BKR_CENTRAL', 'AUTO_GODOWN'].includes(c) && tokens.some(tok => c.includes(tok) || n.includes(tok));
       })
       .map(w => {
         const c = (w.code || '').toUpperCase();
         const shortLabel = c.includes('24/9') ? '24/9' : (c.includes('150') ? '150' : (c.includes('185') ? '185' : (w.code || w.name)));
         return { ...w, shortLabel };
       });
-  }, [sortedWarehouses, isJspl]);
+  }, [sortedWarehouses]);
 
   const getDefaultWarehouseId = (whList, code) => {
     if (!whList || whList.length === 0) return '';
     const jspl = (code || '').toUpperCase() === 'JSPL';
-    const def = jspl
-      ? (whList.find(w => {
-           const c = (w.code || '').toUpperCase();
-           const n = (w.name || '').toUpperCase();
-           return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
-         }) ||
-         whList.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
-         whList.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
-         whList[0])
-      : (whList.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
-         whList.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
-         whList.find(w =>
-           (w.code || '').toUpperCase().includes('DEFAULT') ||
-           (w.code || '').toUpperCase().includes('MAIN') ||
-           (w.code || '').toUpperCase().includes('POS')
-         ) ||
-         whList[0]);
+    const def =
+      whList.find(w => {
+        const c = (w.code || '').toUpperCase();
+        const n = (w.name || '').toUpperCase();
+        return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
+      }) ||
+      (jspl
+        ? (whList.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+           whList.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
+           whList[0])
+        : (whList.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
+           whList.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
+           whList.find(w =>
+             (w.code || '').toUpperCase().includes('DEFAULT') ||
+             (w.code || '').toUpperCase().includes('MAIN') ||
+             (w.code || '').toUpperCase().includes('POS')
+           ) ||
+           whList[0]));
     return def ? def.id : '';
   };
 
@@ -324,11 +324,11 @@ const POSPage = ({ serviceMode = false }) => {
     if (activeWarehouses.length > 0) {
       const defId = getDefaultWarehouseId(activeWarehouses, companyCode);
       const currentWh = activeWarehouses.find(w => String(w.id) === String(selectedWarehouseId));
-      if (!currentWh || (!userPickedWarehouse && defId && String(selectedWarehouseId) !== String(defId)) || (isJspl && !userPickedWarehouse && currentWh.warehouse_type !== 'CENTRAL' && defId)) {
+      if (!currentWh || (!userPickedWarehouse && defId && String(selectedWarehouseId) !== String(defId))) {
         setSelectedWarehouseId(defId);
       }
     }
-  }, [activeWarehouses, companyCode, userPickedWarehouse, isJspl]);
+  }, [activeWarehouses, companyCode, userPickedWarehouse]);
 
   const { data: companySettings } = useQuery({
     queryKey: ['companySettings'],
@@ -566,7 +566,7 @@ const POSPage = ({ serviceMode = false }) => {
       item.quantity = value === '' ? '' : (parseInt(value, 10) || 0);
       if (item.sku !== 'SERVICE CHARGE' && item.available_stock !== undefined && Number(item.quantity) > item.available_stock) {
         const comb = Number(item.combined_available_stock ?? item.available_stock);
-        if (isJspl && comb >= Number(item.quantity)) {
+        if (chdWarehouses.length > 1 && comb >= Number(item.quantity)) {
           setWhNotice(`${item.sku}: ${item.available_stock} in chosen warehouse — remaining units will be pulled from in-stock Chandigarh warehouses (150/185/24/9).`);
           setTimeout(() => setWhNotice(''), 5000);
         } else {
@@ -1609,7 +1609,7 @@ const POSPage = ({ serviceMode = false }) => {
                             {item.sku === 'SERVICE CHARGE' && (
                               <span className={styles.serviceBadge}>SERVICE</span>
                             )}
-                            {isJspl && chdWarehouses.length > 1 && item.sku !== 'SERVICE CHARGE' && (
+                            {chdWarehouses.length > 1 && item.sku !== 'SERVICE CHARGE' && (
                               <select
                                 className={styles.whLineSelect}
                                 value={item.warehouse_id || selectedWarehouseId || ''}

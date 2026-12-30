@@ -184,7 +184,14 @@ const BatchDispatchCreator = () => {
           w => w.id === sourceWarehouseId && (allowOtherCompanies || w.company_id === currentCompany?.id)
         );
         if (!currentSourceValid && loadedWhs.length > 0) {
-          const defaultCentral = loadedWhs.find(w => w.warehouse_type === 'CENTRAL' && w.company_id === currentCompany?.id)
+          const is24_9 = (w) => {
+            const c = (w.code || '').toUpperCase();
+            const n = (w.name || '').toUpperCase();
+            return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
+          };
+          const defaultCentral =
+            loadedWhs.find(w => w.company_id === currentCompany?.id && is24_9(w))
+            || loadedWhs.find(w => w.warehouse_type === 'CENTRAL' && w.company_id === currentCompany?.id)
             || loadedWhs.find(w => w.warehouse_type === 'CENTRAL')
             || loadedWhs.find(w => w.company_id === currentCompany?.id)
             || loadedWhs[0];
@@ -211,7 +218,9 @@ const BatchDispatchCreator = () => {
           // Determine correct source warehouse ID based on selection or fallback
           let resolvedSourceId = sourceWarehouseId;
           if (!resolvedSourceId) {
-             let fallbackWh = warehouses.find(w => w.warehouse_type === 'CENTRAL' && w.company_id === currentCompany?.id)
+             let fallbackWh =
+                 warehouses.find(w => w.company_id === currentCompany?.id && ((w.code || '').toUpperCase().includes('24/9') || (w.name || '').toUpperCase().includes('24/9')))
+                 || warehouses.find(w => w.warehouse_type === 'CENTRAL' && w.company_id === currentCompany?.id)
                  || warehouses.find(w => w.warehouse_type === 'CENTRAL')
                  || warehouses.find(w => w.company_id === currentCompany?.id)
                  || warehouses[0];

@@ -61,14 +61,20 @@ def _resolve_default_warehouse(db: Session, company_id: int) -> Warehouse:
     if len(warehouses) == 1:
         return warehouses[0]
 
-    # JSPL-specific override: default to Chandigarh 24/9 warehouse (CHD-24/9), fallback to VSHB
+    # Prioritize Chandigarh 24/9 warehouse (CHD-24/9) for both JSPL and BKR
+    wh_24_9 = next(
+        (
+            w for w in warehouses
+            if (w.code or "").strip().upper() == "CHD-24/9"
+            or "24/9" in (w.code or "").strip().upper()
+            or "24/9" in (w.name or "").strip().upper()
+        ),
+        None,
+    )
+    if wh_24_9:
+        return wh_24_9
+
     if company_code == "JSPL":
-        wh_24_9 = next(
-            (w for w in warehouses if (w.code or "").strip().upper() == "CHD-24/9" or "24/9" in (w.code or "").strip().upper()),
-            None,
-        )
-        if wh_24_9:
-            return wh_24_9
         vshb = next((w for w in warehouses if (w.code or "").strip().upper() == "VSHB"), None)
         if vshb:
             return vshb
@@ -120,11 +126,7 @@ def _short_chd_label(wh: Warehouse) -> str:
 
 
 def _resolve_chd_pool_warehouses(db: Session, company_id: int) -> List[Warehouse]:
-    """Return active JSPL physical Chandigarh warehouses in [24/9, 150, 185] order."""
-    if company_id != 3:
-        comp = db.query(Company).filter(Company.id == company_id).first()
-        if not comp or (comp.code or "").strip().upper() != "JSPL":
-            return []
+    """Return active physical Chandigarh warehouses in [24/9, 150, 185] order for JSPL/BKR."""
     active = db.query(Warehouse).filter(
         Warehouse.company_id == company_id,
         Warehouse.status == "ACTIVE",
@@ -133,7 +135,7 @@ def _resolve_chd_pool_warehouses(db: Session, company_id: int) -> List[Warehouse
     for w in active:
         code_u = (w.code or "").strip().upper()
         name_u = (w.name or "").strip().upper()
-        if any(tok in code_u or tok in name_u for tok in ("24/9", "150", "185")) and code_u != "VSHB":
+        if any(tok in code_u or tok in name_u for tok in ("24/9", "150", "185")) and code_u not in ("VSHB", "BKR_CENTRAL", "AUTO_GODOWN"):
             pool.append(w)
     pool.sort(key=lambda w: (_CHD_WH_SORT.get(_short_chd_label(w), 99), w.id))
     return pool
@@ -2140,9 +2142,8 @@ def update_sale(
             and default_warehouse.id in (39, 2)
         )
         chd_pool_ids = {w.id for w in _resolve_chd_pool_warehouses(db, target_company_id)}
-        both_jspl_chd_pool = (
-            target_company_code == "JSPL"
-            and prior_wh_id in chd_pool_ids
+        both_chd_pool = (
+            prior_wh_id in chd_pool_ids
             and default_warehouse is not None
             and default_warehouse.id in chd_pool_ids
         )
@@ -2151,7 +2152,7 @@ def update_sale(
             and default_warehouse is not None
             and prior_wh_id != default_warehouse.id
             and not both_bkr_central
-            and not both_jspl_chd_pool
+            and not both_chd_pool
         )
 
         # 2.5 Resolve linked transfer BEFORE warehouse reversal so destination FC stock is also reversed cleanly

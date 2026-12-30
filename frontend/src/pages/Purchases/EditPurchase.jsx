@@ -131,10 +131,15 @@ export default function EditPurchase() {
     if (warehousesQuery.length > 0) {
       setWarehouses(warehousesQuery);
       if (!warehouseId) {
-        const isJspl = effectiveCompanyId === 3;
-        const defaultWh = isJspl
-          ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'CHD-24/9' || (w.code || '').toUpperCase().includes('24/9')) || warehousesQuery[0])
-          : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') || warehousesQuery[0]);
+        const defaultWh =
+          warehousesQuery.find(w => {
+            const c = (w.code || '').toUpperCase();
+            const n = (w.name || '').toUpperCase();
+            return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
+          }) ||
+          (effectiveCompanyId === 3
+            ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'VSHB') || warehousesQuery[0])
+            : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') || warehousesQuery[0]));
         setWarehouseId(String((defaultWh || warehousesQuery[0]).id));
       }
     }
