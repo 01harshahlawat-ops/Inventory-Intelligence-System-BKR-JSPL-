@@ -4,7 +4,7 @@ from typing import List, Optional
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func, case, or_
+from sqlalchemy import func, case, or_, and_
 from sqlalchemy.exc import IntegrityError
 from uuid import uuid4
 
@@ -437,17 +437,25 @@ class PosCheckoutRequest(BaseModel):
 
 # --- Endpoints ---
 
+def _to_date_and_ts(primary_dt: Optional[datetime], *fallbacks: Optional[datetime]):
+    """Normalize a pair of (calendar_date, tie_breaker_datetime) across date-only and timestamp columns."""
+    ref_dt = next((d for d in (primary_dt, *fallbacks) if d is not None), None)
+    tie_dt = next((d for d in (*fallbacks, primary_dt) if d is not None), datetime.min)
+    return (ref_dt.date() if ref_dt is not None else datetime.min.date(), tie_dt)
+
+
 def _get_latest_purchase_rates(
     db: Session,
     company_id: int,
     product_ids: Optional[List[int]] = None,
     skus: Optional[List[str]] = None,
 ) -> dict:
-    """Return latest cashier-only ex-GST purchase rates per uppercase SKU for the active company.
+    """Return latest cashier-only ex-GST buy rates per uppercase SKU for the active company.
 
-    Priority:
-      1. Latest non-cancelled PurchaseItem.unit_cost in `company_id` (preferring RECEIVED bills).
-      2. Latest non-cancelled inter-company StockTransferItem.unit_price received into `company_id`.
+    Considers BOTH:
+      1. Non-cancelled PurchaseItem.unit_cost in `company_id` (preferring RECEIVED bills).
+      2. Non-cancelled inter-company StockTransferItem received into `company_id` (preferring linked SaleItem net rate).
+    Picks whichever transaction is more recent by transaction date/timestamp.
     """
     skus_upper = {
         str(s).strip().upper()
@@ -457,6 +465,11 @@ def _get_latest_purchase_rates(
     prod_ids = {int(pid) for pid in (product_ids or []) if pid}
     if not skus_upper and not prod_ids:
         return {}
+
+    if prod_ids and not skus_upper:
+        for (p_sku,) in db.query(Product.sku).filter(Product.id.in_(list(prod_ids))).all():
+            if p_sku and str(p_sku).strip().upper() != "SERVICE CHARGE":
+                skus_upper.add(str(p_sku).strip().upper())
 
     rate_map = {}
 
@@ -473,6 +486,9 @@ def _get_latest_purchase_rates(
                 func.upper(func.coalesce(Product.sku, PurchaseItem.product_sku)).label("sku_upper"),
                 PurchaseItem.unit_cost,
                 PurchaseItem.gst_pct,
+                Purchase.date,
+                Purchase.received_at,
+                Purchase.created_at,
             )
             .join(Purchase, Purchase.id == PurchaseItem.purchase_id)
             .outerjoin(Product, Product.id == PurchaseItem.product_id)
@@ -490,43 +506,102 @@ def _get_latest_purchase_rates(
             )
             .all()
         )
-        for sku_upper, unit_cost, gst_pct in po_rows:
+        for sku_upper, unit_cost, gst_pct, p_date, p_rec_at, p_created_at in po_rows:
             if sku_upper and sku_upper not in rate_map:
                 rate_map[sku_upper] = {
                     "purchase_rate": round(float(unit_cost), 2),
                     "purchase_gst_pct": round(float(gst_pct or 0.0), 2),
                     "purchase_rate_source": "PURCHASE",
+                    "_sort_key": _to_date_and_ts(p_date, p_rec_at, p_created_at),
                 }
 
-    # 2. Fallback to latest inter-company transfer unit_price (e.g., JSPL receiving from BKR)
-    missing_skus = [s for s in skus_upper if s not in rate_map]
-    if missing_skus:
+    # 2. Latest inter-company transfer / BKR->JSPL billed rate received into company_id (compare recency!)
+    if skus_upper:
         st_rows = (
             db.query(
                 func.upper(Product.sku).label("sku_upper"),
                 StockTransferItem.unit_price,
                 Product.default_gst_rate,
+                StockTransfer.received_date,
+                StockTransfer.dispatch_date,
+                StockTransfer.created_at,
+                Sale.sale_date,
+                Sale.created_at.label("sale_created_at"),
+                SaleItem.selling_price,
+                SaleItem.taxable_amount,
+                SaleItem.quantity,
+                SaleItem.gst_rate.label("sale_gst_rate"),
             )
             .join(StockTransfer, StockTransfer.id == StockTransferItem.transfer_id)
             .join(Product, Product.id == StockTransferItem.product_id)
             .outerjoin(Sale, Sale.id == StockTransfer.invoice_id)
+            .outerjoin(
+                SaleItem,
+                and_(
+                    SaleItem.sale_id == Sale.id,
+                    func.upper(SaleItem.sku) == func.upper(Product.sku),
+                ),
+            )
             .filter(
                 StockTransfer.to_company_id == company_id,
                 func.upper(func.coalesce(StockTransfer.status, "")) != "CANCELLED",
                 or_(Sale.id == None, func.upper(func.coalesce(Sale.status, "")) != "CANCELLED"),
-                StockTransferItem.unit_price > 0,
-                func.upper(Product.sku).in_(missing_skus),
+                or_(StockTransferItem.unit_price > 0, SaleItem.selling_price > 0, SaleItem.taxable_amount > 0),
+                func.upper(Product.sku).in_(list(skus_upper)),
             )
-            .order_by(StockTransfer.id.desc(), StockTransferItem.id.desc())
+            .order_by(
+                func.coalesce(Sale.sale_date, StockTransfer.received_date, StockTransfer.dispatch_date, StockTransfer.created_at).desc(),
+                StockTransfer.id.desc(),
+                StockTransferItem.id.desc(),
+            )
             .all()
         )
-        for sku_upper, unit_price, gst_pct in st_rows:
-            if sku_upper and sku_upper not in rate_map:
+        seen_tr_skus = set()
+        for (
+            sku_upper,
+            unit_price,
+            prod_gst,
+            tr_rec_dt,
+            tr_disp_dt,
+            tr_created_dt,
+            sale_dt,
+            sale_created_dt,
+            sale_unit_price,
+            sale_taxable,
+            sale_qty,
+            sale_gst,
+        ) in st_rows:
+            if not sku_upper or sku_upper in seen_tr_skus:
+                continue
+            seen_tr_skus.add(sku_upper)
+
+            if sale_taxable and float(sale_taxable) > 0 and sale_qty and int(sale_qty) > 0:
+                effective_rate = float(sale_taxable) / int(sale_qty)
+            elif sale_unit_price and float(sale_unit_price) > 0:
+                effective_rate = float(sale_unit_price)
+            else:
+                effective_rate = float(unit_price or 0.0)
+
+            if effective_rate <= 0:
+                continue
+
+            tr_key = _to_date_and_ts(
+                sale_dt or tr_rec_dt or tr_disp_dt or tr_created_dt,
+                tr_created_dt,
+                sale_created_dt,
+            )
+            existing = rate_map.get(sku_upper)
+            if not existing or tr_key >= existing["_sort_key"]:
+                effective_gst = sale_gst if sale_gst is not None else (prod_gst if prod_gst is not None else 0.0)
                 rate_map[sku_upper] = {
-                    "purchase_rate": round(float(unit_price), 2),
-                    "purchase_gst_pct": round(float(gst_pct or 0.0), 2),
+                    "purchase_rate": round(effective_rate, 2),
+                    "purchase_gst_pct": round(float(effective_gst or 0.0), 2),
                     "purchase_rate_source": "TRANSFER",
+                    "_sort_key": tr_key,
                 }
+
+    for entry in rate_map.values():
+        entry.pop("_sort_key", None)
 
     return rate_map
 
@@ -2397,6 +2472,11 @@ def update_sale(
                     dest_p = _ensure_destination_product(db, dest_company_id, product=product)
                     target_pid = dest_p.id if dest_p else product.id
                     st_item = next((ti for ti in linked_transfer.items if ti.product_id == target_pid), None)
+                    net_unit_price = (
+                        round(float(req_item.taxable_amount) / req_item.quantity, 2)
+                        if (req_item.taxable_amount and req_item.quantity)
+                        else (req_item.selling_price or product.item_rate or 0.0)
+                    )
                     if not st_item:
                         st_item = StockTransferItem(
                             transfer_id=linked_transfer.id,
@@ -2405,7 +2485,7 @@ def update_sale(
                             approved_qty=req_item.quantity,
                             dispatched_qty=req_item.quantity,
                             received_qty=req_item.quantity,
-                            unit_price=req_item.selling_price or product.item_rate or 0.0,
+                            unit_price=net_unit_price,
                             total_value=req_item.line_total or 0.0
                         )
                         db.add(st_item)
@@ -2414,7 +2494,7 @@ def update_sale(
                         st_item.approved_qty = req_item.quantity
                         st_item.dispatched_qty = req_item.quantity
                         st_item.received_qty = req_item.quantity
-                        st_item.unit_price = req_item.selling_price or product.item_rate or 0.0
+                        st_item.unit_price = net_unit_price
                         st_item.total_value = req_item.line_total or 0.0
 
         # Process removals (anything left in old_items was deleted from the UI)
