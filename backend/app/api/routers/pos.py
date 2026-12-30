@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from app.models.db import get_db
 from app.models.schema import Company, Product, Warehouse, WarehouseType, Inventory, Sale, SaleItem, CompanySettings, SalesReturn, SalesReturnItem, User, InventoryMovement, StockTransfer, StockTransferItem, Purchase, PurchaseItem
-from app.api.dependencies import get_current_company_id, get_current_user
+from app.api.dependencies import get_current_company_id, get_current_user, require_feature
 from app.services.inventory_event_engine import InventoryEventEngine
 from app.services.invoice_number_service import InvoiceNumberService
 from app.services.tally_integration_service import TallyIntegrationService
@@ -795,7 +795,7 @@ class PosAiParseBillRequest(BaseModel):
     warehouse_id: Optional[int] = None
 
 
-@router.post("/ai-parse-bill")
+@router.post("/ai-parse-bill", dependencies=[Depends(require_feature("ai_quick_bill"))])
 def ai_parse_bill(
     req: PosAiParseBillRequest,
     company_id: int = Depends(get_bkr_company_id),
@@ -827,7 +827,7 @@ def ai_parse_bill(
         logger.error("AI bill parse failed: %s", str(e), exc_info=True)
         raise HTTPException(status_code=500, detail="Unable to parse raw bill text. Please fill fields manually.")
 
-@router.post("/sale")
+@router.post("/sale", dependencies=[Depends(require_feature("pos"))])
 def complete_sale(
     request: Request,
     payload: PosCheckoutRequest, 
@@ -1985,7 +1985,7 @@ def sync_offline_sales(
     logger.info(f"Offline sync complete: company={company_id} synced={synced} failed={failed}")
     return {"synced": synced, "failed": failed, "details": details}
 
-@router.post("/sales/{sale_id}/cancel")
+@router.post("/sales/{sale_id}/cancel", dependencies=[Depends(require_feature("sales_edit"))])
 def cancel_sale(
     sale_id: int,
     db: Session = Depends(get_db),
@@ -2084,7 +2084,7 @@ def cancel_sale(
     db.commit()
     return {"message": "Sale cancelled successfully", "sale_id": sale.id, "status": "Cancelled"}
 
-@router.put("/sales/{sale_id}")
+@router.put("/sales/{sale_id}", dependencies=[Depends(require_feature("sales_edit"))])
 def update_sale(
     sale_id: int,
     payload: PosCheckoutRequest,

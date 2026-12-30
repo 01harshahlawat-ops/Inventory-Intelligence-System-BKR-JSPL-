@@ -10,6 +10,8 @@ import styles from './POSPage.module.css';
 import ReceiptModal from './ReceiptModal';
 import InvoicePreviewModal from './InvoicePreviewModal';
 import useCompanyStore from '../../stores/useCompanyStore';
+import { useAuthStore } from '../../stores/authStore';
+import { hasFeatureAccess } from '../../constants/features';
 import { FiX, FiChevronDown, FiChevronUp, FiWifi, FiWifiOff, FiRefreshCw, FiSearch, FiShoppingBag, FiFileText, FiTrash2, FiEye, FiCheckCircle, FiUser, FiTool, FiPlus, FiZap } from 'react-icons/fi';
 
 // ---------------------------------------------------------------------------
@@ -71,6 +73,7 @@ const CollapsibleSection = ({ title, defaultOpen = false, children }) => {
 // POSPage Component
 // ---------------------------------------------------------------------------
 const POSPage = ({ serviceMode = false }) => {
+  const authUser = useAuthStore(state => state.user);
   const currentCompany = useCompanyStore(state => state.currentCompany);
   const companyName = currentCompany?.name || 'POS';
   const companyCode = useCompanyStore(state => state.companyCode) || '';
@@ -1313,57 +1316,59 @@ const POSPage = ({ serviceMode = false }) => {
         </div>
       )}
 
-      <div className={styles.aiQuickCard}>
-        <div className={styles.aiQuickHeader}>
-          <div className={styles.aiQuickTitle}>
-            <FiZap size={15} /> AI Quick Bill <span className={styles.aiQuickSub}>Paste or type raw text — auto-fills GST, state, items &amp; bill number</span>
+      {hasFeatureAccess(authUser, 'ai_quick_bill') && (
+        <div className={styles.aiQuickCard}>
+          <div className={styles.aiQuickHeader}>
+            <div className={styles.aiQuickTitle}>
+              <FiZap size={15} /> AI Quick Bill <span className={styles.aiQuickSub}>Paste or type raw text — auto-fills GST, state, items &amp; bill number</span>
+            </div>
           </div>
+          <div className={styles.aiQuickRow}>
+            <textarea
+              rows={2}
+              value={aiRawText}
+              onChange={(e) => setAiRawText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAiQuickBill(true);
+                }
+              }}
+              placeholder='e.g. "harsh total amount 100 gst 5% from chandigarh to chandigarh 9817164276" or "2x JH4026 @ 150 ramesh delhi 9876543210 UPI"'
+              className={styles.aiQuickInput}
+              disabled={aiLoading || checkoutMutation.isPending}
+            />
+            <div className={styles.aiQuickActions}>
+              <button
+                type="button"
+                className={styles.aiFillBtn}
+                disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
+                onClick={() => handleAiQuickBill(false)}
+                title="Parse text and fill the POS form for review"
+              >
+                {aiLoading ? 'Parsing...' : 'AI Fill Form'}
+              </button>
+              <button
+                type="button"
+                className={styles.aiCreateBtn}
+                disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
+                onClick={() => handleAiQuickBill(true)}
+                title="Parse text, assign next auto bill number, and create the invoice immediately"
+              >
+                <FiZap size={14} /> {checkoutMutation.isPending ? 'Creating Bill...' : 'AI Fill & Create Bill'}
+              </button>
+            </div>
+          </div>
+          {aiNotice && (
+            <div className={styles.aiNoticeBanner}>
+              <span>✓ {aiNotice.summary}</span>
+              {aiNotice.warnings?.length > 0 && (
+                <span className={styles.aiNoticeWarn}> · Note: {aiNotice.warnings.join(' | ')}</span>
+              )}
+            </div>
+          )}
         </div>
-        <div className={styles.aiQuickRow}>
-          <textarea
-            rows={2}
-            value={aiRawText}
-            onChange={(e) => setAiRawText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                handleAiQuickBill(true);
-              }
-            }}
-            placeholder='e.g. "harsh total amount 100 gst 5% from chandigarh to chandigarh 9817164276" or "2x JH4026 @ 150 ramesh delhi 9876543210 UPI"'
-            className={styles.aiQuickInput}
-            disabled={aiLoading || checkoutMutation.isPending}
-          />
-          <div className={styles.aiQuickActions}>
-            <button
-              type="button"
-              className={styles.aiFillBtn}
-              disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
-              onClick={() => handleAiQuickBill(false)}
-              title="Parse text and fill the POS form for review"
-            >
-              {aiLoading ? 'Parsing...' : 'AI Fill Form'}
-            </button>
-            <button
-              type="button"
-              className={styles.aiCreateBtn}
-              disabled={aiLoading || checkoutMutation.isPending || !aiRawText.trim()}
-              onClick={() => handleAiQuickBill(true)}
-              title="Parse text, assign next auto bill number, and create the invoice immediately"
-            >
-              <FiZap size={14} /> {checkoutMutation.isPending ? 'Creating Bill...' : 'AI Fill & Create Bill'}
-            </button>
-          </div>
-        </div>
-        {aiNotice && (
-          <div className={styles.aiNoticeBanner}>
-            <span>✓ {aiNotice.summary}</span>
-            {aiNotice.warnings?.length > 0 && (
-              <span className={styles.aiNoticeWarn}> · Note: {aiNotice.warnings.join(' | ')}</span>
-            )}
-          </div>
-        )}
-      </div>
+      )}
 
       <div className={styles.layout}>
         {/* Main Left Workspace */}

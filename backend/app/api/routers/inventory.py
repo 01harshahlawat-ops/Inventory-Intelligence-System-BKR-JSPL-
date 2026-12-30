@@ -12,7 +12,7 @@ from app.services.inventory_validation import InventoryValidationService
 from app.services.inventory_adapter import InventoryAdapter
 from app.services.inventory_ocr_service import InventoryOCRService
 from app.services.audit_log_service import AuditLogService
-from app.api.dependencies import get_current_company_id, require_admin, get_current_user
+from app.api.dependencies import get_current_company_id, require_admin, get_current_user, require_feature
 from app.api.routers.auth import verify_admin_action_password
 import os
 import shutil
@@ -205,7 +205,7 @@ def get_inventory_history(sku: str, company_id: int = Depends(get_current_compan
         })
     return result
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[Depends(require_feature("inventory_bot"))])
 async def upload_inventory(
     warehouse_code: str = Form(...),
     upload_type: str = Form(...), # "ADD" or "REPLACE"
@@ -346,7 +346,7 @@ async def ocr_preview_inventory(
         raise HTTPException(status_code=500, detail=f"Failed to scan file: {str(e)}")
 
 
-@router.post("/ocr-confirm")
+@router.post("/ocr-confirm", dependencies=[Depends(require_feature("inventory_bot"))])
 def ocr_confirm_inventory(
     payload: OCRConfirmRequest,
     company_id: int = Depends(get_current_company_id),
@@ -459,7 +459,7 @@ class ManualAdjustment(BaseModel):
     reference_id: Optional[str] = None
     admin_password: Optional[str] = Field(default=None, exclude=True)
 
-@router.post("/adjust")
+@router.post("/adjust", dependencies=[Depends(require_feature("inventory"))])
 def adjust_inventory(adjustment: ManualAdjustment, company_id: int = Depends(get_current_company_id), current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     
     if adjustment.adjustment_type not in ["INCREASE", "DECREASE"]:
