@@ -11,8 +11,17 @@ from typing import Dict, Any, Optional, List, Tuple
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ENV_PATH = os.path.join(BASE_DIR, ".env")
-env_config = dotenv_values(ENV_PATH)
-DATABASE_URL = env_config.get("DATABASE_URL") or "postgresql://postgres:postgres@localhost:5432/transformation_engine"
+env_config = dotenv_values(ENV_PATH) if os.path.exists(ENV_PATH) else {}
+
+
+def _get_database_url() -> str:
+    url = os.getenv("DATABASE_URL") or env_config.get("DATABASE_URL")
+    if not url:
+        return "postgresql://postgres:postgres@localhost:5432/transformation_engine"
+    return url.replace("postgresql+psycopg2://", "postgresql://", 1)
+
+
+DATABASE_URL = _get_database_url()
 
 
 def clean_str(val):
@@ -250,7 +259,7 @@ def _parse_mtr_context(
             if k and v:
                 overrides_clean[" ".join(str(k).strip().upper().split())] = " ".join(str(v).strip().upper().split())
 
-    conn = psycopg2.connect(DATABASE_URL)
+    conn = psycopg2.connect(_get_database_url(), connect_timeout=20)
     try:
         cur = conn.cursor()
 
@@ -715,7 +724,7 @@ def ingest_amazon_mtr(
     existing_deducted_keys = ctx["existing_deducted_keys"]
     row_count = ctx["row_count"]
 
-    conn = psycopg2.connect(DATABASE_URL)
+    conn = psycopg2.connect(_get_database_url(), connect_timeout=20)
     cur = conn.cursor()
 
     to_insert = []
