@@ -154,11 +154,15 @@ class StockTransferService:
                 Inventory.product_id == src_prod_id
             )
 
-            # Warehouse pooling: For BKR (company 2), pool [39, 2] if source is 39, 2 or unspecified
+            # Warehouse pooling: For BKR (company 2), pool [43 (24/9), 44 (150)] by default or [39, 2] if central explicitly selected
             wh_pool = None
             if transfer.from_company_id == 2:
-                if not transfer.source_warehouse_id or transfer.source_warehouse_id in (39, 2):
-                    wh_pool = [39, 2]
+                if not transfer.source_warehouse_id:
+                    wh_pool = [43, 44]
+                elif transfer.source_warehouse_id in (43, 44):
+                    wh_pool = [transfer.source_warehouse_id] + [wid for wid in (43, 44) if wid != transfer.source_warehouse_id]
+                elif transfer.source_warehouse_id in (39, 2):
+                    wh_pool = [39, 2] if transfer.source_warehouse_id == 39 else [2, 39]
                 else:
                     wh_pool = [transfer.source_warehouse_id]
             elif transfer.source_warehouse_id:
@@ -168,8 +172,9 @@ class StockTransferService:
                 source_query = source_query.filter(Inventory.warehouse_id.in_(wh_pool))
                 
             source_invs = source_query.with_for_update().all()
-            if wh_pool and 39 in wh_pool:
-                source_invs.sort(key=lambda inv: 0 if inv.warehouse_id == 39 else 1)
+            if wh_pool:
+                order_rank = {wid: idx for idx, wid in enumerate(wh_pool)}
+                source_invs.sort(key=lambda inv: order_rank.get(inv.warehouse_id, 999))
             
             requested_qty = qty
             total_available = sum((inv.current_qty - (inv.reserved_qty or 0)) for inv in source_invs)
@@ -228,7 +233,7 @@ class StockTransferService:
                 else:
                     from app.api.routers.pos import _resolve_default_warehouse
                     sw = _resolve_default_warehouse(db, transfer.from_company_id)
-                    target_wh_id = sw.id if sw else (39 if transfer.from_company_id == 2 else None)
+                    target_wh_id = sw.id if sw else (43 if transfer.from_company_id == 2 else None)
                 
                 if target_wh_id:
                     InventoryEventEngine.process_event(

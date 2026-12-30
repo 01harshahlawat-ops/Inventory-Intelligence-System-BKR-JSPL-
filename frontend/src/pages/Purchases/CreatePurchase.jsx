@@ -76,14 +76,19 @@ export default function CreatePurchase() {
       setWarehouses(warehousesQuery);
       const isJspl = activeCompanyId === 3 || (currentCompany?.code || '').toUpperCase() === 'JSPL';
       if (!warehouseId || !warehousesQuery.some(w => String(w.id) === String(warehouseId))) {
-        const defaultWh = isJspl
-          ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'CHD-24/9' || (w.code || '').toUpperCase().includes('24/9')) ||
-             warehousesQuery.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
-             warehousesQuery.find(w => w.name.toLowerCase().includes('central')) ||
-             warehousesQuery[0])
-          : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
-             warehousesQuery.find(w => w.name.toLowerCase().includes('central') || w.name.toLowerCase().includes('bkr')) ||
-             warehousesQuery[0]);
+        const defaultWh =
+          warehousesQuery.find(w => {
+            const c = (w.code || '').toUpperCase();
+            const n = (w.name || '').toUpperCase();
+            return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
+          }) ||
+          (isJspl
+            ? (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+               warehousesQuery.find(w => w.name.toLowerCase().includes('central')) ||
+               warehousesQuery[0])
+            : (warehousesQuery.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
+               warehousesQuery.find(w => w.name.toLowerCase().includes('central') || w.name.toLowerCase().includes('bkr')) ||
+               warehousesQuery[0]));
         setWarehouseId(defaultWh ? String(defaultWh.id) : String(warehousesQuery[0].id));
       }
     }

@@ -199,11 +199,12 @@ const EditInvoicePage = () => {
     const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
     const is24_9 = (w) => {
       const code = (w.code || '').toUpperCase();
-      return code === 'CHD-24/9' || code.includes('24/9');
+      const name = (w.name || '').toUpperCase();
+      return code === 'CHD-24/9' || code.includes('24/9') || name.includes('24/9');
     };
     return list.sort((a, b) => {
-      const aIs24_9 = isJspl && is24_9(a);
-      const bIs24_9 = isJspl && is24_9(b);
+      const aIs24_9 = is24_9(a);
+      const bIs24_9 = is24_9(b);
       if (aIs24_9 && !bIs24_9) return -1;
       if (!aIs24_9 && bIs24_9) return 1;
 
@@ -222,41 +223,42 @@ const EditInvoicePage = () => {
   }, [activeWarehouses, companyCode]);
 
   const chdWarehouses = useMemo(() => {
-    if (!isJspl) return [];
     const tokens = ['24/9', '150', '185'];
     return sortedWarehouses
       .filter(w => {
         const c = (w.code || '').toUpperCase();
         const n = (w.name || '').toUpperCase();
-        return c !== 'VSHB' && tokens.some(tok => c.includes(tok) || n.includes(tok));
+        return !['VSHB', 'BKR_CENTRAL', 'AUTO_GODOWN'].includes(c) && tokens.some(tok => c.includes(tok) || n.includes(tok));
       })
       .map(w => {
         const c = (w.code || '').toUpperCase();
         const shortLabel = c.includes('24/9') ? '24/9' : (c.includes('150') ? '150' : (c.includes('185') ? '185' : (w.code || w.name)));
         return { ...w, shortLabel };
       });
-  }, [sortedWarehouses, isJspl]);
+  }, [sortedWarehouses]);
 
   // Default warehouse selection logic
   useEffect(() => {
     if (activeWarehouses.length > 0 && !selectedWarehouseId) {
       const isJspl = (companyCode || '').toUpperCase() === 'JSPL';
-      const defaultWh = isJspl 
-        ? (activeWarehouses.find(w => {
-             const code = (w.code || '').toUpperCase();
-             return code === 'CHD-24/9' || code.includes('24/9');
-           }) ||
-           activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
-           activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
-           activeWarehouses[0])
-        : (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
-           activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
-           activeWarehouses.find(w => 
-             (w.code || '').toUpperCase().includes('DEFAULT') || 
-             (w.code || '').toUpperCase().includes('MAIN') ||
-             (w.code || '').toUpperCase().includes('POS')
-           ) ||
-           activeWarehouses[0]);
+      const defaultWh =
+        activeWarehouses.find(w => {
+          const code = (w.code || '').toUpperCase();
+          const name = (w.name || '').toUpperCase();
+          return code === 'CHD-24/9' || code.includes('24/9') || name.includes('24/9');
+        }) ||
+        (isJspl
+          ? (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'VSHB') ||
+             activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
+             activeWarehouses[0])
+          : (activeWarehouses.find(w => (w.code || '').toUpperCase() === 'BKR_CENTRAL') ||
+             activeWarehouses.find(w => (w.warehouse_type || '').toUpperCase() === 'CENTRAL') ||
+             activeWarehouses.find(w => 
+               (w.code || '').toUpperCase().includes('DEFAULT') || 
+               (w.code || '').toUpperCase().includes('MAIN') ||
+               (w.code || '').toUpperCase().includes('POS')
+             ) ||
+             activeWarehouses[0]));
       if (defaultWh) {
         setSelectedWarehouseId(defaultWh.id);
       }
@@ -498,7 +500,7 @@ const EditInvoicePage = () => {
       item.quantity = value === '' ? '' : (parseInt(value, 10) || 0);
       if (item.sku !== 'SERVICE CHARGE' && item.available_stock !== undefined && Number(item.quantity) > item.available_stock) {
         const comb = Number(item.combined_available_stock ?? item.available_stock);
-        if (isJspl && comb >= Number(item.quantity)) {
+        if (chdWarehouses.length > 1 && comb >= Number(item.quantity)) {
           setWhNotice(`${item.sku}: ${item.available_stock} in chosen warehouse — remaining units will be pulled from in-stock Chandigarh warehouses (150/185/24/9).`);
           setTimeout(() => setWhNotice(''), 5000);
         } else {
@@ -1256,7 +1258,7 @@ const EditInvoicePage = () => {
                         {item.sku === 'SERVICE CHARGE' && (
                           <span className={styles.serviceBadge}>SERVICE</span>
                         )}
-                        {isJspl && chdWarehouses.length > 1 && item.sku !== 'SERVICE CHARGE' && (
+                        {chdWarehouses.length > 1 && item.sku !== 'SERVICE CHARGE' && (
                           <select
                             className={styles.whLineSelect}
                             value={item.warehouse_id || selectedWarehouseId || ''}

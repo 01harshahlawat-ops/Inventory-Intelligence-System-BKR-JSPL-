@@ -42,13 +42,20 @@ const JSPLReplenishmentView = () => {
       const defaultSourceCompId = currentCompId === 2 ? 3 : 2;
       const defaultDestCompId = currentCompId;
 
-      const srcWh = warehouses.find(w => w.company_id === defaultSourceCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.code === 'VSHB' || w.id === 39 || w.id === 14))
+      const is24_9 = (w) => {
+        const c = (w.code || '').toUpperCase();
+        const n = (w.name || '').toUpperCase();
+        return c === 'CHD-24/9' || c.includes('24/9') || n.includes('24/9');
+      };
+      const srcWh = warehouses.find(w => w.company_id === defaultSourceCompId && is24_9(w))
+        || warehouses.find(w => w.company_id === defaultSourceCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'BKR_CENTRAL' || w.code === 'VSHB' || w.id === 39 || w.id === 14))
         || warehouses.find(w => w.company_id === defaultSourceCompId)
         || warehouses.find(w => w.company_id === 2)
         || warehouses[0];
       setSourceWarehouseId(srcWh ? srcWh.id.toString() : '');
 
-      const dstWh = warehouses.find(w => w.company_id === defaultDestCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.code === 'BKR_CENTRAL' || w.id === 14 || w.id === 39))
+      const dstWh = warehouses.find(w => w.company_id === defaultDestCompId && is24_9(w))
+        || warehouses.find(w => w.company_id === defaultDestCompId && (w.warehouse_type === 'CENTRAL' || w.code === 'VSHB' || w.code === 'BKR_CENTRAL' || w.id === 14 || w.id === 39))
         || warehouses.find(w => w.company_id === defaultDestCompId)
         || warehouses[0];
       setDestWarehouseId(dstWh ? dstWh.id.toString() : '');
