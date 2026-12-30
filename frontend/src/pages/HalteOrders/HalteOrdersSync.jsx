@@ -79,7 +79,7 @@ const HalteOrdersSync = () => {
   // Selected Order for Details Modal
   const [selectedOrder, setSelectedOrder] = useState(null);
 
-  // Deduct / Freebies / POS Bill Modal State
+  // Deduct / 100% Discounted Items / POS Bill Modal State
   // modalMode: null | 'deduct' | 'bill_only' | 'batch'
   const [modalMode, setModalMode] = useState(null);
   const [modalOrder, setModalOrder] = useState(null);
@@ -283,7 +283,7 @@ const HalteOrdersSync = () => {
     refreshDeductContext(selectedWarehouseId, modalOrder);
   }, [modalMode, selectedWarehouseId, modalOrder, refreshDeductContext]);
 
-  // Debounced product search for adding freebies / extra items
+  // Debounced product search for adding 100% discounted / extra items
   useEffect(() => {
     if (!modalMode || modalMode === 'batch') return;
     const q = productQuery.trim();
@@ -300,7 +300,7 @@ const HalteOrdersSync = () => {
         });
         setProductResults(Array.isArray(res) ? res : []);
       } catch (err) {
-        console.error('Freebie search failed:', err);
+        console.error('Product search failed:', err);
       } finally {
         setSearchingProducts(false);
       }
@@ -813,7 +813,7 @@ const HalteOrdersSync = () => {
                                   <button
                                     className={styles.actionDeductBtn}
                                     onClick={() => openDeductModal(ord, 'deduct')}
-                                    title="Select warehouse, add freebies, deduct stock & create POS bill"
+                                    title="Select warehouse, add 100% discounted items, deduct stock & create POS bill"
                                   >
                                     Deduct &amp; Bill
                                   </button>
@@ -956,7 +956,7 @@ const HalteOrdersSync = () => {
                     openDeductModal(ordRef, 'deduct');
                   }}
                 >
-                  Select Warehouse, Freebies &amp; Create POS Bill
+                  Select Warehouse, 100% Discounted Items &amp; Create POS Bill
                 </button>
               )}
               {selectedOrder.linked_sale_id && (
@@ -980,7 +980,7 @@ const HalteOrdersSync = () => {
         </div>
       )}
 
-      {/* Warehouse Selection + Freebies + POS Bill Modal */}
+      {/* Warehouse Selection + 100% Discounted Items + POS Bill Modal */}
       {modalMode && (
         <div className={styles.modalBackdrop} onClick={closeDeductModal}>
           <div className={`${styles.modalContent} ${styles.deductModalWide}`} onClick={(e) => e.stopPropagation()}>
@@ -1006,7 +1006,7 @@ const HalteOrdersSync = () => {
 
             <div className={styles.modalFieldGroup}>
               <label className={styles.modalLabel}>
-                Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding freebies)' : '*'}
+                Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding 100% discounted items)' : '*'}
               </label>
               <select
                 className={styles.modalSelect}
@@ -1069,7 +1069,7 @@ const HalteOrdersSync = () => {
             {modalMode !== 'batch' && (
               <div className={styles.modalBlock}>
                 <div className={styles.modalBlockHeader}>
-                  <span><FiGift style={{ verticalAlign: '-2px', color: '#7c3aed' }} /> Add Freebie / Extra Items (e.g. Gloves, Bungee Ropes)</span>
+                  <span><FiGift style={{ verticalAlign: '-2px', color: '#7c3aed' }} /> Add 100% Discounted / Extra Items (e.g. Gloves, Bungee Ropes)</span>
                 </div>
 
                 <div className={styles.extraSearchWrap}>
@@ -1131,7 +1131,7 @@ const HalteOrdersSync = () => {
                             <td style={{ fontSize: '12px' }}>
                               {ext.product_name}
                               {discVal >= 100 && (
-                                <span className={styles.freebiePill}>100% DISC</span>
+                                <span className={styles.disc100Pill}>100% DISC</span>
                               )}
                             </td>
                             <td>
