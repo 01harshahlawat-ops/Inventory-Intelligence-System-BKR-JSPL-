@@ -19,7 +19,7 @@ export const productService = {
   },
 
   createProduct: async (data) => {
-    const response = await api.post(API_ROUTES.PRODUCTS, data);
+    const response = await api.post(`${API_ROUTES.PRODUCTS}/`, data);
     return normalizeResponse(response.data);
   },
 

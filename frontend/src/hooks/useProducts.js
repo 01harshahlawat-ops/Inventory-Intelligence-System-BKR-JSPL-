@@ -80,7 +80,7 @@ export const useCreateProduct = () => {
 
   return useMutation({
     mutationFn: async ({ data, adminPassword }) => {
-      const response = await api.post('/api/products', { ...data, admin_password: adminPassword });
+      const response = await api.post('/api/products/', { ...data, admin_password: adminPassword });
       return response.data;
     },
     onSuccess: () => {
