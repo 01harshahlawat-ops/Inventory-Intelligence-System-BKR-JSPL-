@@ -1,48 +1,332 @@
-.container {
-  padding: 24px;
+.screenShell {
+  height: calc(100vh - 56px);
+  max-height: calc(100vh - 56px);
+  overflow: hidden;
+  padding: 12px 18px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  max-width: 1400px;
-  margin: 0 auto;
+  gap: 8px;
+  box-sizing: border-box;
+  background: #f8fafc;
 }
 
 .header {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.titleArea {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .titleArea h1 {
-  font-size: 24px;
+  font-size: 18px;
   font-weight: 700;
-  color: #111827;
-  margin: 0 0 6px 0;
+  color: #0f172a;
+  margin: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
-.titleArea p {
-  color: #6b7280;
-  margin: 0;
-  font-size: 14px;
+.latestPill {
+  font-size: 11px;
+  color: #475569;
+  background: #e2e8f0;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-weight: 600;
 }
 
-.warehouseBadge {
+.viewTabBar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.viewTab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  background-color: #eff6ff;
-  color: #1d4ed8;
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+}
+
+.viewTabActive {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.viewTabCount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.viewTabActive .viewTabCount {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.viewTabCountWarn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.dateToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.presetGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.presetBtn {
+  padding: 5px 10px;
   border-radius: 6px;
-  border: 1px solid #bfdbfe;
-  margin-top: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.presetBtn:hover {
+  border-color: #3b82f6;
+  color: #1d4ed8;
+}
+
+.presetBtnActive {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.dateInputs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dateInput {
+  padding: 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 12px;
+}
+
+.inlineFilters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 240px;
+}
+
+.searchBoxCompact {
+  position: relative;
+  flex: 1;
+  min-width: 170px;
+}
+
+.searchInputCompact {
+  width: 100%;
+  padding: 5px 10px 5px 30px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+
+.filterSelectCompact {
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 12px;
+  background: #ffffff;
+}
+
+.intervalSummary {
+  font-size: 12px;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.dailyViewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.dailyStack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.daySection {
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.dayHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 12px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.dayTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.dayMeta {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dayChip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #334155;
+}
+
+.dayChipOk {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.dayChipWarn {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.compactTable {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+
+.compactTable th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: left;
+  font-size: 11px;
+}
+
+.compactTable td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+  color: #1e293b;
+}
+
+.compactTable tbody tr:hover {
+  background: #f8fafc;
+}
+
+.customerNameCompact {
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subTiny {
+  font-size: 11px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.itemsCompactWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.itemLineCompact {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.itemTitleTrunc {
+  font-size: 11px;
+  color: #475569;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.billTag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+.emptyBox {
+  text-align: center;
+  padding: 40px 16px;
+  color: #64748b;
 }
 
 .actionControls {

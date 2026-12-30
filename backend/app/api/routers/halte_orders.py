@@ -694,16 +694,22 @@ def get_halte_order_stats(db: Session = Depends(get_db)):
             & (func.lower(HalteWebsiteOrder.order_state).in_(["paid", "shipped", "delivered", "processing"])),
             1,
         ))).label("pending_deduction"),
+        func.count(case((HalteWebsiteOrder.inventory_status == "PENDING", 1))).label("unprocessed_count"),
         func.count(case((HalteWebsiteOrder.inventory_status == "DEDUCTED", 1))).label("deducted_count"),
+        func.count(case((HalteWebsiteOrder.inventory_status == "SKIPPED", 1))).label("skipped_count"),
         func.count(case((func.lower(HalteWebsiteOrder.order_state) == "unpaid", 1))).label("unpaid_count"),
+        func.max(HalteWebsiteOrder.order_time).label("latest_order_time"),
     ).first()
 
     return {
         "total_orders": int(row.total_orders or 0) if row else 0,
         "total_revenue": round(float(row.total_revenue or 0.0), 2) if row else 0.0,
         "pending_deduction": int(row.pending_deduction or 0) if row else 0,
+        "unprocessed_count": int(row.unprocessed_count or 0) if row else 0,
         "deducted_count": int(row.deducted_count or 0) if row else 0,
+        "skipped_count": int(row.skipped_count or 0) if row else 0,
         "unpaid_count": int(row.unpaid_count or 0) if row else 0,
+        "latest_order_time": row.latest_order_time.isoformat() if row and row.latest_order_time else None,
         "company_name": "JSPL",
     }
 
@@ -711,13 +717,17 @@ def get_halte_order_stats(db: Session = Depends(get_db)):
 @router.get("")
 def list_halte_orders(
     page: int = Query(1, ge=1),
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(500, ge=1, le=1000),
     inventory_status: Optional[str] = Query(None),
     order_state: Optional[str] = Query(None),
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
     db: Session = Depends(get_db)
 ):
-    """List website orders fetched from Halte.in, including linked POS bill and deducted warehouse."""
+    """List website orders fetched from Halte.in, with day-interval filtering, linked POS bill, and warehouse."""
+    from datetime import timedelta
+
     query = db.query(HalteWebsiteOrder)
 
     if inventory_status and isinstance(inventory_status, str):
@@ -725,6 +735,20 @@ def list_halte_orders(
 
     if order_state and isinstance(order_state, str):
         query = query.filter(func.lower(HalteWebsiteOrder.order_state) == order_state.lower())
+
+    if date_from:
+        try:
+            d_from = datetime.strptime(date_from.strip()[:10], "%Y-%m-%d") - timedelta(hours=5, minutes=30)
+            query = query.filter(HalteWebsiteOrder.order_time >= d_from)
+        except ValueError:
+            pass
+
+    if date_to:
+        try:
+            d_to = datetime.strptime(date_to.strip()[:10], "%Y-%m-%d") + timedelta(days=1) - timedelta(hours=5, minutes=30)
+            query = query.filter(HalteWebsiteOrder.order_time < d_to)
+        except ValueError:
+            pass
 
     if search and isinstance(search, str):
         search_pattern = f"%{search.strip()}%"
