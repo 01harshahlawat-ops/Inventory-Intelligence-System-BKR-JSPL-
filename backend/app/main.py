@@ -173,7 +173,8 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded):
     log_metric("rate_limit_hit", 1)
     return JSONResponse(
         status_code=429,
-        content={"detail": "Too many requests. Slow down."}
+        content={"detail": "Too many requests. Slow down."},
+        headers=_cors_headers_for_error(request),
     )
 app.add_middleware(SlowAPIMiddleware)
 
@@ -260,7 +261,11 @@ async def validation_exception_handler(request, exc):
     
     error_str = "Validation Error: " + ", ".join(error_msgs)
     # Return a STRING in detail so stuck React frontends don't crash when passing detail to toast.error
-    return JSONResponse(status_code=422, content={"detail": error_str})
+    return JSONResponse(
+        status_code=422,
+        content={"detail": error_str},
+        headers=_cors_headers_for_error(request),
+    )
 
 
 @app.get("/api/debug/logs")

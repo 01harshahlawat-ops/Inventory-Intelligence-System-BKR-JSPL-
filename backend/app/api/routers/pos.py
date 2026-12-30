@@ -804,7 +804,7 @@ def ai_parse_bill(
     """Parse unstructured raw text into structured POS bill fields, GST split, and cart items."""
     from app.services.pos_ai_bill_service import PosAiBillService
     try:
-        return PosAiBillService.parse_raw_text(
+        res = PosAiBillService.parse_raw_text(
             db=db,
             company_id=company_id,
             raw_text=req.raw_text,
@@ -812,6 +812,15 @@ def ai_parse_bill(
             current_prefix=req.current_prefix,
             selected_warehouse_id=req.warehouse_id,
         )
+        logger.info(
+            "AI Quick Bill parsed: company=%s parser=%s prefix=%s grand=%s items=%s",
+            company_id,
+            res.get("parser_used"),
+            res.get("invoice_prefix"),
+            (res.get("totals") or {}).get("grand"),
+            len(res.get("items") or []),
+        )
+        return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
