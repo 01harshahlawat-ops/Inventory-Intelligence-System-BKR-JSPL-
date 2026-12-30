@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import halteOrdersService from '../../services/halteOrdersService';
 import { useNotificationStore } from '../../stores/notificationStore';
-import { 
-  FiRefreshCw, FiGlobe, FiSearch, FiCheckCircle, FiAlertCircle, 
-  FiClock, FiBox, FiX, FiEye, FiDownload, FiCheck, FiRotateCcw 
+import {
+  FiRefreshCw, FiGlobe, FiSearch, FiCheckCircle, FiAlertCircle,
+  FiBox, FiX, FiEye, FiCheck, FiRotateCcw, FiFileText, FiPlus, FiTrash2, FiGift
 } from 'react-icons/fi';
 import styles from './HalteOrdersSync.module.css';
 
@@ -16,11 +16,9 @@ const HalteOrdersSync = () => {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [actionLoadingId, setActionLoadingId] = useState(null);
 
   // Filters & Pagination
   const [lookbackDays, setLookbackDays] = useState(30);
-  const [autoDeductPaid, setAutoDeductPaid] = useState(false);
   const [search, setSearch] = useState('');
   const [inventoryStatus, setInventoryStatus] = useState('');
   const [orderState, setOrderState] = useState('');
@@ -30,6 +28,25 @@ const HalteOrdersSync = () => {
 
   // Selected Order for Details Modal
   const [selectedOrder, setSelectedOrder] = useState(null);
+
+  // Deduct / Freebies / POS Bill Modal State
+  // modalMode: null | 'deduct' | 'bill_only' | 'batch'
+  const [modalMode, setModalMode] = useState(null);
+  const [modalOrder, setModalOrder] = useState(null);
+  const [warehouses, setWarehouses] = useState([]);
+  const [selectedWarehouseId, setSelectedWarehouseId] = useState('');
+  const [stockBySku, setStockBySku] = useState({});
+  const [extraItems, setExtraItems] = useState([]);
+  const [productQuery, setProductQuery] = useState('');
+  const [productResults, setProductResults] = useState([]);
+  const [searchingProducts, setSearchingProducts] = useState(false);
+  const [generatePosBill, setGeneratePosBill] = useState(true);
+  const [invoicePrefix, setInvoicePrefix] = useState('JGST');
+  const [availablePrefixes, setAvailablePrefixes] = useState(['JGST', 'GST', 'MFN']);
+  const [customInvoiceNo, setCustomInvoiceNo] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState('Online');
+  const [deductNotes, setDeductNotes] = useState('');
+  const [submittingModal, setSubmittingModal] = useState(false);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -68,6 +85,123 @@ const HalteOrdersSync = () => {
     fetchOrders();
   }, [fetchStats, fetchOrders]);
 
+  // Load warehouses & stock whenever modal opens or warehouse changes
+  const refreshDeductContext = useCallback(async (whId, orderObj) => {
+    try {
+      const skus = (orderObj?.items || []).map((it) => it.sku).filter(Boolean);
+      const ctx = await halteOrdersService.getDeductContext({
+        warehouse_id: whId ? Number(whId) : undefined,
+        skus,
+      });
+      setWarehouses(ctx.warehouses || []);
+      if (ctx.available_prefixes?.length) {
+        setAvailablePrefixes(ctx.available_prefixes);
+      }
+      setStockBySku(ctx.stock_by_sku || {});
+    } catch (err) {
+      console.error('Failed to load warehouse context:', err);
+    }
+  }, []);
+
+  const openDeductModal = async (ord, mode = 'deduct') => {
+    setModalOrder(ord || null);
+    setModalMode(mode);
+    // Always require explicit warehouse selection — never default blindly
+    setSelectedWarehouseId('');
+    setStockBySku({});
+    setExtraItems([]);
+    setProductQuery('');
+    setProductResults([]);
+    setGeneratePosBill(true);
+    setInvoicePrefix('JGST');
+    setCustomInvoiceNo('');
+    const stLower = (ord?.order_state || '').toLowerCase();
+    setPaymentMethod(['paid', 'shipped', 'delivered', 'processing'].includes(stLower) ? 'Online' : 'COD');
+    setDeductNotes('');
+    await refreshDeductContext('', ord);
+  };
+
+  const closeDeductModal = () => {
+    if (submittingModal) return;
+    setModalMode(null);
+    setModalOrder(null);
+  };
+
+  useEffect(() => {
+    if (!modalMode) return;
+    refreshDeductContext(selectedWarehouseId, modalOrder);
+  }, [modalMode, selectedWarehouseId, modalOrder, refreshDeductContext]);
+
+  // Debounced product search for adding freebies / extra items
+  useEffect(() => {
+    if (!modalMode || modalMode === 'batch') return;
+    const q = productQuery.trim();
+    if (!q) {
+      setProductResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingProducts(true);
+      try {
+        const res = await halteOrdersService.searchProducts({
+          q,
+          warehouse_id: selectedWarehouseId ? Number(selectedWarehouseId) : undefined,
+        });
+        setProductResults(Array.isArray(res) ? res : []);
+      } catch (err) {
+        console.error('Freebie search failed:', err);
+      } finally {
+        setSearchingProducts(false);
+      }
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [productQuery, selectedWarehouseId, modalMode]);
+
+  const handleAddExtraItem = (prod) => {
+    setExtraItems((prev) => {
+      const existingIdx = prev.findIndex((x) => x.sku === prod.sku);
+      if (existingIdx >= 0) {
+        return prev.map((x, idx) =>
+          idx === existingIdx ? { ...x, quantity: Number(x.quantity || 1) + 1 } : x
+        );
+      }
+      return [
+        ...prev,
+        {
+          product_id: prod.product_id,
+          sku: prod.sku,
+          product_name: prod.name,
+          quantity: 1,
+          selling_price: 0,
+          gst_rate: prod.gst_rate ?? 18,
+          hsn_sac: prod.hsn || '',
+          unit: prod.unit || 'PIECE',
+          available_stock: prod.available_stock ?? 0,
+          is_freebie: true,
+        },
+      ];
+    });
+    setProductQuery('');
+    setProductResults([]);
+  };
+
+  const handleUpdateExtraItem = (idx, patch) => {
+    setExtraItems((prev) =>
+      prev.map((item, i) => {
+        if (i !== idx) return item;
+        const updated = { ...item, ...patch };
+        if (patch.selling_price !== undefined) {
+          updated.is_freebie = Number(patch.selling_price || 0) <= 0;
+        }
+        return updated;
+      })
+    );
+  };
+
+  const handleRemoveExtraItem = (idx) => {
+    setExtraItems((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSyncFromHalte = async () => {
     setSyncing(true);
     try {
@@ -75,7 +209,7 @@ const HalteOrdersSync = () => {
       const res = await halteOrdersService.syncOrders({
         lookback_days: isAll ? 365 : Number(lookbackDays),
         sync_all: isAll,
-        auto_deduct_paid: autoDeductPaid
+        auto_deduct_paid: false,
       });
       addNotification({
         type: 'success',
@@ -94,48 +228,91 @@ const HalteOrdersSync = () => {
     }
   };
 
-  const handleDeductOrder = async (orderId) => {
-    setActionLoadingId(orderId);
-    try {
-      const res = await halteOrdersService.deductOrder(orderId);
-      addNotification({
-        type: 'success',
-        message: res.message || `Order #${orderId} deducted from JSPL VSHB inventory.`
-      });
-      await fetchStats();
-      await fetchOrders();
-    } catch (err) {
-      const msg = err.response?.data?.detail || err.message || 'Failed to deduct order';
+  const handleConfirmModalSubmit = async () => {
+    const needsWarehouse = modalMode !== 'bill_only' || extraItems.length > 0;
+    if (needsWarehouse && !selectedWarehouseId) {
       addNotification({
         type: 'error',
-        message: `Deduction Failed: ${msg}`
+        message: 'Please select a warehouse from which to deduct inventory.'
       });
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  const handleBatchDeduct = async () => {
-    if (!window.confirm('Are you sure you want to deduct all pending PAID & Shipped orders from JSPL (VSHB) inventory?')) {
       return;
     }
-    setLoading(true);
+
+    setSubmittingModal(true);
     try {
-      const res = await halteOrdersService.batchDeduct();
+      const cleanExtras = extraItems.map((ext) => ({
+        sku: ext.sku,
+        product_id: ext.product_id || undefined,
+        product_name: ext.product_name,
+        quantity: Math.max(1, parseInt(ext.quantity, 10) || 1),
+        selling_price: Math.max(0, parseFloat(ext.selling_price) || 0),
+        gst_rate: ext.gst_rate !== undefined ? Number(ext.gst_rate) : undefined,
+        hsn_sac: ext.hsn_sac || undefined,
+        unit: ext.unit || undefined,
+        is_freebie: Number(ext.selling_price || 0) <= 0,
+      }));
+
+      if (modalMode === 'batch') {
+        const res = await halteOrdersService.batchDeduct({
+          warehouse_id: Number(selectedWarehouseId),
+          generate_pos_bill: generatePosBill,
+          invoice_prefix: invoicePrefix,
+        });
+        addNotification({
+          type: 'success',
+          message: `Batch deduction from ${res.warehouse_code}: ${res.successful_ids?.length || 0}/${res.processed_count || 0} orders processed${res.created_bills?.length ? ` (${res.created_bills.length} POS bills created)` : ''}.`
+        });
+        setModalMode(null);
+        setModalOrder(null);
+        await fetchStats();
+        await fetchOrders();
+        return;
+      }
+
+      let res;
+      if (modalMode === 'bill_only') {
+        res = await halteOrdersService.generateBill(modalOrder.order_id, {
+          warehouse_id: selectedWarehouseId ? Number(selectedWarehouseId) : undefined,
+          extra_items: cleanExtras,
+          invoice_prefix: invoicePrefix,
+          custom_invoice_number: customInvoiceNo.trim() || undefined,
+          payment_method: paymentMethod,
+          notes: deductNotes.trim() || undefined,
+        });
+      } else {
+        res = await halteOrdersService.deductOrder(modalOrder.order_id, {
+          warehouse_id: Number(selectedWarehouseId),
+          extra_items: cleanExtras,
+          generate_pos_bill: generatePosBill,
+          invoice_prefix: invoicePrefix,
+          custom_invoice_number: customInvoiceNo.trim() || undefined,
+          payment_method: paymentMethod,
+          notes: deductNotes.trim() || undefined,
+        });
+      }
+
       addNotification({
         type: 'success',
-        message: `Batch deduction completed! Processed ${res.processed_count} orders (${res.successful_ids?.length || 0} successful).`
+        message: res.message || `Order #${modalOrder.order_id} processed.`
       });
+      setModalMode(null);
+      setModalOrder(null);
       await fetchStats();
       await fetchOrders();
+
+      if (res?.sale_id) {
+        navigate(`/sales/${res.sale_id}/invoice`, {
+          state: res.receipt ? { receipt: res.receipt } : undefined
+        });
+      }
     } catch (err) {
-      const msg = err.response?.data?.detail || err.message || 'Failed during batch deduction';
+      const msg = err.response?.data?.detail || err.message || 'Operation failed';
       addNotification({
         type: 'error',
-        message: `Batch Deduction Failed: ${msg}`
+        message: `Failed: ${msg}`
       });
     } finally {
-      setLoading(false);
+      setSubmittingModal(false);
     }
   };
 
@@ -160,7 +337,7 @@ const HalteOrdersSync = () => {
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: 'INR',
-      maximumFractionDigits: 0
+      maximumFractionDigits: 2
     }).format(amt || 0);
   };
 
@@ -181,6 +358,10 @@ const HalteOrdersSync = () => {
   };
 
   const totalPages = Math.ceil(totalOrders / limit) || 1;
+  const extraPaidTotal = extraItems.reduce(
+    (sum, it) => sum + (Number(it.quantity || 0) * Number(it.selling_price || 0)),
+    0
+  );
 
   return (
     <div className={styles.container}>
@@ -191,16 +372,16 @@ const HalteOrdersSync = () => {
             <FiGlobe style={{ color: '#2563eb' }} />
             Halte Orders Sync (Website Orders)
           </h1>
-          <p>Live order synchronization from Halte.in web store. Orders are mapped and deducted from JSPL Central warehouse.</p>
+          <p>Sync Halte.in website orders, select dispatch warehouse, attach freebies (e.g. gloves/ropes), and generate POS Tax Invoices.</p>
           <div className={styles.warehouseBadge}>
-            <FiBox /> Deduction Target: JSPL - Central (VSHB)
+            <FiBox /> Interactive Warehouse Selection + POS Billing Enabled
           </div>
         </div>
 
         <div className={styles.actionControls}>
-          <select 
+          <select
             className={styles.lookbackSelect}
-            value={lookbackDays} 
+            value={lookbackDays}
             onChange={(e) => setLookbackDays(e.target.value)}
           >
             <option value="7">Last 7 Days</option>
@@ -211,18 +392,9 @@ const HalteOrdersSync = () => {
             <option value="all">All Time (Complete History)</option>
           </select>
 
-          <label className={styles.autoSyncToggle} title="If enabled, newly fetched paid/shipped orders will automatically deduct from JSPL inventory">
-            <input 
-              type="checkbox" 
-              checked={autoDeductPaid} 
-              onChange={(e) => setAutoDeductPaid(e.target.checked)} 
-            />
-            Auto-Deduct Paid
-          </label>
-
-          <button 
-            className={styles.syncBtn} 
-            onClick={handleSyncFromHalte} 
+          <button
+            className={styles.syncBtn}
+            onClick={handleSyncFromHalte}
             disabled={syncing}
           >
             <FiRefreshCw className={syncing ? 'spin-icon' : ''} />
@@ -230,9 +402,9 @@ const HalteOrdersSync = () => {
           </button>
 
           {stats?.pending_deduction > 0 && (
-            <button 
+            <button
               className={styles.batchDeductBtn}
-              onClick={handleBatchDeduct}
+              onClick={() => openDeductModal(null, 'batch')}
               disabled={loading || syncing}
             >
               <FiCheck />
@@ -257,19 +429,19 @@ const HalteOrdersSync = () => {
         </div>
 
         <div className={`${styles.metricCard} ${styles.pendingCard}`}>
-          <div className={styles.metricLabel}>Pending JSPL Deduction</div>
+          <div className={styles.metricLabel}>Pending Stock Deduction</div>
           <div className={styles.metricValue} style={{ color: stats?.pending_deduction > 0 ? '#d97706' : '#111827' }}>
             {stats?.pending_deduction ?? 0}
           </div>
-          <div className={styles.metricSub}>Paid orders awaiting stock deduction</div>
+          <div className={styles.metricSub}>Paid orders awaiting warehouse selection</div>
         </div>
 
         <div className={`${styles.metricCard} ${styles.deductedCard}`}>
-          <div className={styles.metricLabel}>Deducted From JSPL</div>
+          <div className={styles.metricLabel}>Deducted & Dispatched</div>
           <div className={styles.metricValue} style={{ color: '#059669' }}>
             {stats?.deducted_count ?? 0}
           </div>
-          <div className={styles.metricSub}>Stock balance updated in VSHB</div>
+          <div className={styles.metricSub}>Inventory deducted across selected warehouses</div>
         </div>
       </div>
 
@@ -277,7 +449,7 @@ const HalteOrdersSync = () => {
       <div className={styles.filterCard}>
         <div className={styles.searchBox}>
           <FiSearch className={styles.searchIcon} />
-          <input 
+          <input
             type="text"
             className={styles.searchInput}
             placeholder="Search by Order ID (#10376), customer name, phone, city..."
@@ -289,7 +461,7 @@ const HalteOrdersSync = () => {
           />
         </div>
 
-        <select 
+        <select
           className={styles.filterSelect}
           value={inventoryStatus}
           onChange={(e) => {
@@ -299,11 +471,11 @@ const HalteOrdersSync = () => {
         >
           <option value="">All Inventory Statuses</option>
           <option value="PENDING">Pending Deduction</option>
-          <option value="DEDUCTED">Deducted from JSPL</option>
+          <option value="DEDUCTED">Deducted</option>
           <option value="SKIPPED">Skipped</option>
         </select>
 
-        <select 
+        <select
           className={styles.filterSelect}
           value={orderState}
           onChange={(e) => {
@@ -333,7 +505,7 @@ const HalteOrdersSync = () => {
                 <th>Items (SKU & Qty)</th>
                 <th>Order Total</th>
                 <th>Payment Status</th>
-                <th>JSPL Inventory Status</th>
+                <th>Inventory & POS Bill</th>
                 <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
@@ -366,7 +538,7 @@ const HalteOrdersSync = () => {
                   return (
                     <tr key={ord.order_id}>
                       <td>
-                        <span 
+                        <span
                           className={styles.orderId}
                           onClick={() => setSelectedOrder(ord)}
                           title="Click to view order details"
@@ -413,7 +585,7 @@ const HalteOrdersSync = () => {
 
                       <td>
                         <span className={`
-                          ${styles.badge} 
+                          ${styles.badge}
                           ${isPaid ? (stateLower === 'shipped' ? styles.badgeShipped : styles.badgePaid) : styles.badgeUnpaid}
                         `}>
                           {ord.order_state}
@@ -421,34 +593,40 @@ const HalteOrdersSync = () => {
                       </td>
 
                       <td>
-                        {isDeducted ? (
-                          <span className={`${styles.badge} ${styles.badgeDeducted}`} title={`Deducted at ${formatDate(ord.deducted_at)}`}>
-                            <FiCheckCircle /> Deducted (VSHB)
-                          </span>
-                        ) : isSkipped ? (
-                          <span className={`${styles.badge} ${styles.badgeSkipped}`}>
-                            Skipped
-                          </span>
-                        ) : (
-                          <span className={`${styles.badge} ${styles.badgePending}`}>
-                            <FiAlertCircle /> Pending Deduction
-                          </span>
-                        )}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                          {isDeducted ? (
+                            <span className={`${styles.badge} ${styles.badgeDeducted}`} title={`Deducted at ${formatDate(ord.deducted_at)}`}>
+                              <FiCheckCircle /> Deducted ({ord.deducted_warehouse_code || 'JSPL'})
+                            </span>
+                          ) : isSkipped ? (
+                            <span className={`${styles.badge} ${styles.badgeSkipped}`}>
+                              Skipped
+                            </span>
+                          ) : (
+                            <span className={`${styles.badge} ${styles.badgePending}`}>
+                              <FiAlertCircle /> Pending Deduction
+                            </span>
+                          )}
+                          {ord.linked_invoice_number && (
+                            <span style={{ fontSize: '11px', fontWeight: 600, color: '#1d4ed8' }}>
+                              Bill: {ord.linked_invoice_number}
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td style={{ textAlign: 'right' }}>
                         <div className={styles.actionBtnGroup} style={{ justifyContent: 'flex-end' }}>
                           {!isDeducted && !isSkipped && (
                             <>
-                              <button 
+                              <button
                                 className={styles.actionDeductBtn}
-                                onClick={() => handleDeductOrder(ord.order_id)}
-                                disabled={actionLoadingId === ord.order_id}
-                                title="Deduct items from JSPL VSHB stock"
+                                onClick={() => openDeductModal(ord, 'deduct')}
+                                title="Choose warehouse, add freebies, deduct stock & generate POS bill"
                               >
-                                {actionLoadingId === ord.order_id ? 'Deducting...' : 'Deduct JSPL'}
+                                Deduct & Bill
                               </button>
-                              <button 
+                              <button
                                 className={styles.actionSkipBtn}
                                 onClick={() => handleSkipOrder(ord.order_id)}
                                 title="Skip inventory deduction"
@@ -456,6 +634,24 @@ const HalteOrdersSync = () => {
                                 Skip
                               </button>
                             </>
+                          )}
+                          {isDeducted && ord.linked_sale_id && (
+                            <button
+                              className={styles.actionViewBillBtn}
+                              onClick={() => navigate(`/sales/${ord.linked_sale_id}/invoice`)}
+                              title={`Open POS Bill ${ord.linked_invoice_number || ''}`}
+                            >
+                              <FiFileText /> POS Bill
+                            </button>
+                          )}
+                          {isDeducted && !ord.linked_sale_id && (
+                            <button
+                              className={styles.actionDeductBtn}
+                              onClick={() => openDeductModal(ord, 'bill_only')}
+                              title="Generate POS Tax Invoice for this website order"
+                            >
+                              + POS Bill
+                            </button>
                           )}
                           {isPaid && (
                             <button
@@ -467,7 +663,7 @@ const HalteOrdersSync = () => {
                               <FiRotateCcw />
                             </button>
                           )}
-                          <button 
+                          <button
                             className={styles.actionViewBtn}
                             onClick={() => setSelectedOrder(ord)}
                             title="View Full Order Details"
@@ -491,17 +687,17 @@ const HalteOrdersSync = () => {
               Showing {((page - 1) * limit) + 1} to {Math.min(page * limit, totalOrders)} of {totalOrders} orders
             </div>
             <div className={styles.pageControls}>
-              <button 
-                className={styles.pageBtn} 
-                disabled={page <= 1} 
+              <button
+                className={styles.pageBtn}
+                disabled={page <= 1}
                 onClick={() => setPage(p => p - 1)}
               >
                 Previous
               </button>
               <span style={{ padding: '6px 12px' }}>Page {page} of {totalPages}</span>
-              <button 
-                className={styles.pageBtn} 
-                disabled={page >= totalPages} 
+              <button
+                className={styles.pageBtn}
+                disabled={page >= totalPages}
                 onClick={() => setPage(p => p + 1)}
               >
                 Next
@@ -537,9 +733,15 @@ const HalteOrdersSync = () => {
                 <div><strong>Order Date:</strong> {formatDate(selectedOrder.order_time)}</div>
                 <div><strong>Status:</strong> {selectedOrder.order_state}</div>
                 <div><strong>Total Amount:</strong> {formatCurrency(selectedOrder.total_amount)}</div>
-                <div><strong>JSPL Inventory Status:</strong> {selectedOrder.inventory_status}</div>
+                <div>
+                  <strong>Inventory Status:</strong> {selectedOrder.inventory_status}
+                  {selectedOrder.deducted_warehouse_code ? ` (${selectedOrder.deducted_warehouse_code})` : ''}
+                </div>
                 {selectedOrder.deducted_at && (
                   <div><strong>Deducted At:</strong> {formatDate(selectedOrder.deducted_at)}</div>
+                )}
+                {selectedOrder.linked_invoice_number && (
+                  <div><strong>POS Bill:</strong> {selectedOrder.linked_invoice_number}</div>
                 )}
               </div>
             </div>
@@ -583,23 +785,323 @@ const HalteOrdersSync = () => {
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '20px' }}>
               {selectedOrder.inventory_status !== 'DEDUCTED' && selectedOrder.inventory_status !== 'SKIPPED' && (
-                <button 
-                  className={styles.actionDeductBtn} 
+                <button
+                  className={styles.actionDeductBtn}
                   style={{ padding: '8px 16px', fontSize: '13px' }}
                   onClick={() => {
-                    handleDeductOrder(selectedOrder.order_id);
+                    const ordRef = selectedOrder;
                     setSelectedOrder(null);
+                    openDeductModal(ordRef, 'deduct');
                   }}
                 >
-                  Deduct from JSPL Inventory (VSHB)
+                  Select Warehouse, Freebies & Create POS Bill
                 </button>
               )}
-              <button 
-                className={styles.actionSkipBtn} 
-                style={{ padding: '8px 16px' }} 
+              {selectedOrder.linked_sale_id && (
+                <button
+                  className={styles.actionViewBillBtn}
+                  style={{ padding: '8px 16px', fontSize: '13px' }}
+                  onClick={() => navigate(`/sales/${selectedOrder.linked_sale_id}/invoice`)}
+                >
+                  <FiFileText /> View POS Bill ({selectedOrder.linked_invoice_number})
+                </button>
+              )}
+              <button
+                className={styles.actionSkipBtn}
+                style={{ padding: '8px 16px' }}
                 onClick={() => setSelectedOrder(null)}
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Warehouse Selection + Freebies + POS Bill Modal */}
+      {modalMode && (
+        <div className={styles.modalBackdrop} onClick={closeDeductModal}>
+          <div className={`${styles.modalContent} ${styles.deductModalWide}`} onClick={(e) => e.stopPropagation()}>
+            <div className={styles.modalHeader}>
+              <div>
+                <h3 style={{ margin: 0 }}>
+                  {modalMode === 'batch'
+                    ? `Batch Deduct ${stats?.pending_deduction ?? 0} Pending Paid Orders`
+                    : modalMode === 'bill_only'
+                      ? `Create POS Tax Invoice — Order #${modalOrder?.order_id}`
+                      : `Deduct Inventory & Create POS Bill — Order #${modalOrder?.order_id}`}
+                </h3>
+                {modalOrder && (
+                  <div style={{ fontSize: '12px', color: '#6b7280', marginTop: '4px' }}>
+                    {modalOrder.customer_name || 'Customer'} · {modalOrder.ship_city || ''}{modalOrder.ship_state ? `, ${modalOrder.ship_state}` : ''} · Paid Total: <strong>{formatCurrency(modalOrder.total_amount)}</strong>
+                  </div>
+                )}
+              </div>
+              <button className={styles.modalClose} onClick={closeDeductModal}>
+                <FiX />
+              </button>
+            </div>
+
+            {/* 1. Required Warehouse Selection */}
+            <div className={styles.modalFieldGroup}>
+              <label className={styles.modalLabel}>
+                Select Warehouse to Deduct From {modalMode === 'bill_only' && extraItems.length === 0 ? '(Required if adding freebies)' : '*'}
+              </label>
+              <select
+                className={styles.modalSelect}
+                value={selectedWarehouseId}
+                onChange={(e) => setSelectedWarehouseId(e.target.value)}
+              >
+                <option value="">-- Select Warehouse (Required) --</option>
+                {warehouses.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.code} — {wh.name} ({wh.warehouse_type})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* 2. Website Order Items + Live Warehouse Stock */}
+            {modalOrder && (
+              <div className={styles.modalBlock}>
+                <div className={styles.modalBlockHeader}>
+                  <span>Order Items ({modalOrder.items?.length || 0})</span>
+                  {selectedWarehouseId && <span className={styles.hintText}>Showing live stock in selected warehouse</span>}
+                </div>
+                <table className={styles.modalItemsTable}>
+                  <thead>
+                    <tr>
+                      <th>SKU</th>
+                      <th>Item</th>
+                      <th>Qty</th>
+                      <th>Web Price</th>
+                      <th>Warehouse Stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(modalOrder.items || []).map((it, idx) => {
+                      const skuU = String(it.sku || '').toUpperCase();
+                      const avail = stockBySku[skuU];
+                      const lowStock = selectedWarehouseId && (avail === undefined || avail < Number(it.quantity || 1));
+                      return (
+                        <tr key={idx}>
+                          <td><code>{it.sku}</code></td>
+                          <td style={{ fontSize: '12px' }}>{it.product_title || it.sku}</td>
+                          <td><strong>{it.quantity}</strong></td>
+                          <td>{formatCurrency(it.price_at_purchase)}</td>
+                          <td>
+                            {!selectedWarehouseId ? (
+                              <span style={{ color: '#9ca3af', fontSize: '12px' }}>Select warehouse</span>
+                            ) : (
+                              <span style={{ fontWeight: 700, color: lowStock ? '#dc2626' : '#059669' }}>
+                                {avail ?? 0} in stock
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* 3. Freebies / Extra Items */}
+            {modalMode !== 'batch' && (
+              <div className={styles.modalBlock}>
+                <div className={styles.modalBlockHeader}>
+                  <span><FiGift style={{ verticalAlign: '-2px', color: '#7c3aed' }} /> Add Freebie / Extra Items (e.g. Gloves, Bungee Ropes)</span>
+                </div>
+
+                <div className={styles.extraSearchWrap}>
+                  <FiSearch className={styles.searchIcon} />
+                  <input
+                    type="text"
+                    className={styles.searchInput}
+                    placeholder="Search JSPL product by SKU or name (e.g. gloves, bungee, sprayer)..."
+                    value={productQuery}
+                    onChange={(e) => setProductQuery(e.target.value)}
+                  />
+                  {searchingProducts && <span className={styles.searchSpinner}>Searching...</span>}
+                  {productResults.length > 0 && (
+                    <div className={styles.searchDropdown}>
+                      {productResults.map((p) => (
+                        <button
+                          key={p.product_id}
+                          type="button"
+                          className={styles.searchResultBtn}
+                          onClick={() => handleAddExtraItem(p)}
+                        >
+                          <div>
+                            <strong>{p.sku}</strong> — <span>{p.name}</span>
+                          </div>
+                          <div className={styles.searchResultMeta}>
+                            Stock: {p.available_stock} · + Add Freebie
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {extraItems.length > 0 && (
+                  <table className={styles.modalItemsTable}>
+                    <thead>
+                      <tr>
+                        <th>SKU</th>
+                        <th>Item Name</th>
+                        <th style={{ width: '80px' }}>Qty</th>
+                        <th style={{ width: '115px' }}>Bill Rate (₹)</th>
+                        <th>Stock</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {extraItems.map((ext, idx) => (
+                        <tr key={ext.sku}>
+                          <td><code>{ext.sku}</code></td>
+                          <td style={{ fontSize: '12px' }}>
+                            {ext.product_name}
+                            {Number(ext.selling_price || 0) <= 0 && (
+                              <span className={styles.freebiePill}>FREEBIE</span>
+                            )}
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              min="1"
+                              className={styles.inlineNumInput}
+                              value={ext.quantity}
+                              onChange={(e) => handleUpdateExtraItem(idx, { quantity: e.target.value })}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              className={styles.inlineNumInput}
+                              value={ext.selling_price}
+                              onChange={(e) => handleUpdateExtraItem(idx, { selling_price: e.target.value })}
+                            />
+                          </td>
+                          <td style={{ fontSize: '12px', fontWeight: 600 }}>{ext.available_stock ?? '-'}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              className={styles.removeExtraBtn}
+                              onClick={() => handleRemoveExtraItem(idx)}
+                              title="Remove item"
+                            >
+                              <FiTrash2 />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            {/* 4. POS Bill Configuration */}
+            <div className={styles.modalBlock}>
+              <label className={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={modalMode === 'bill_only' ? true : generatePosBill}
+                  disabled={modalMode === 'bill_only'}
+                  onChange={(e) => setGeneratePosBill(e.target.checked)}
+                />
+                <span><strong>Generate Same POS Format Tax Invoice</strong> (ready to view & print from Sales / POS)</span>
+              </label>
+
+              {(generatePosBill || modalMode === 'bill_only') && (
+                <div className={styles.billOptionsGrid}>
+                  <div>
+                    <label className={styles.subLabel}>Invoice Series</label>
+                    <select
+                      className={styles.modalSelect}
+                      value={invoicePrefix}
+                      onChange={(e) => setInvoicePrefix(e.target.value)}
+                    >
+                      {availablePrefixes.map((pf) => (
+                        <option key={pf} value={pf}>{pf}-</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {modalMode !== 'batch' && (
+                    <>
+                      <div>
+                        <label className={styles.subLabel}>Payment Mode</label>
+                        <select
+                          className={styles.modalSelect}
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value)}
+                        >
+                          <option value="Online">Online / Website Paid</option>
+                          <option value="UPI">UPI</option>
+                          <option value="COD">COD</option>
+                          <option value="Cash">Cash</option>
+                          <option value="Card">Card</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className={styles.subLabel}>Custom Invoice No. (Optional)</label>
+                        <input
+                          type="text"
+                          className={styles.modalInput}
+                          placeholder="Auto next number"
+                          value={customInvoiceNo}
+                          onChange={(e) => setCustomInvoiceNo(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {modalMode !== 'batch' && (
+                <div style={{ marginTop: '10px' }}>
+                  <label className={styles.subLabel}>Dispatch / Packing Notes (Optional)</label>
+                  <input
+                    type="text"
+                    className={styles.modalInput}
+                    placeholder="e.g. Packed 1 pair gloves + 2 bungee ropes from selected warehouse"
+                    value={deductNotes}
+                    onChange={(e) => setDeductNotes(e.target.value)}
+                  />
+                </div>
+              )}
+
+              {modalOrder && extraPaidTotal > 0 && (
+                <div style={{ marginTop: '8px', fontSize: '12px', color: '#1e40af' }}>
+                  Bill Total with Added Items: <strong>{formatCurrency((modalOrder.total_amount || 0) + extraPaidTotal)}</strong>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '18px' }}>
+              <button className={styles.actionSkipBtn} style={{ padding: '9px 16px' }} onClick={closeDeductModal} disabled={submittingModal}>
+                Cancel
+              </button>
+              <button
+                className={styles.actionDeductBtn}
+                style={{ padding: '9px 18px', fontSize: '13px' }}
+                onClick={handleConfirmModalSubmit}
+                disabled={submittingModal || ((modalMode !== 'bill_only' || extraItems.length > 0) && !selectedWarehouseId)}
+              >
+                <FiPlus style={{ verticalAlign: '-2px' }} />{' '}
+                {submittingModal
+                  ? 'Processing...'
+                  : modalMode === 'batch'
+                    ? `Deduct All Pending${generatePosBill ? ' & Create POS Bills' : ''}`
+                    : modalMode === 'bill_only'
+                      ? 'Create POS Format Bill'
+                      : `Deduct Stock${generatePosBill ? ' & Generate POS Bill' : ''}`}
               </button>
             </div>
           </div>
