@@ -341,6 +341,18 @@ def _orchestrate_daily_halte_stock_crosscheck():
     default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
     execute_job_with_logging("Daily Evening HalteDB Stock Cross-Check", run_daily_halte_stock_crosscheck, company_id=default_co_id)
 
+def daily_email_mtr_sync(db):
+    from app.services.email_mtr_sync_service import sync_mtr_from_email
+    return sync_mtr_from_email(db=db)
+
+def _orchestrate_periodic_email_mtr_sync():
+    from app.services.email_mtr_sync_service import get_email_mtr_config
+    cfg = get_email_mtr_config()
+    if not cfg.get("configured"):
+        return
+    default_co_id = int(os.getenv("DEFAULT_AMAZON_COMPANY_ID", "3"))
+    execute_job_with_logging("Periodic Email-to-ERP MTR Sync", daily_email_mtr_sync, company_id=default_co_id)
+
 # ---------------------------------------------------------
 # Scheduler Setup
 # ---------------------------------------------------------
@@ -452,6 +464,16 @@ def start_scheduler() -> bool:
         CronTrigger(hour=14, minute=30),
         id="daily_halte_stock_crosscheck",
         misfire_grace_time=43200,
+        coalesce=True,
+        replace_existing=True
+    )
+
+    # Periodic Automated Email-to-ERP MTR Watcher (both JSPL & BKR via Seller GSTIN)
+    mtr_email_interval = int(os.getenv("MTR_EMAIL_POLL_INTERVAL_MINUTES", "15"))
+    scheduler.add_job(
+        _orchestrate_periodic_email_mtr_sync,
+        IntervalTrigger(minutes=max(5, mtr_email_interval)),
+        id="periodic_email_mtr_sync",
         coalesce=True,
         replace_existing=True
     )

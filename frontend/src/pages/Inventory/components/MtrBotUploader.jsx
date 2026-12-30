@@ -296,7 +296,7 @@ export const MtrBotUploader = ({ inputId = 'mtr-bot-file-upload' }) => {
             <input
               type="file"
               id={inputId}
-              accept=".csv,.xlsx,.xls,.tsv,.txt,text/csv,text/tab-separated-values,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              accept=".csv,.xlsx,.xls,.tsv,.txt,.zip,application/zip,text/csv,text/tab-separated-values,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               onChange={handleFileChange}
               className={styles.hiddenInput}
             />
