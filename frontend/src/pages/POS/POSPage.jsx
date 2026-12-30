@@ -1096,6 +1096,12 @@ const POSPage = ({ serviceMode = false }) => {
         checkoutMutation.mutate(payload);
       }
     } catch (err) {
+      if (!err?.response) {
+        const targetUrl = `${err?.config?.baseURL || ''}${err?.config?.url || '/api/pos/ai-parse-bill'}`;
+        setError(`Network Error while parsing AI bill (${targetUrl}). Check connection or wait a few seconds for server deploy.`);
+      } else {
+        setError(err.response?.data?.detail || err.message || 'AI Quick Bill failed');
+      }
       handleApiError(err, 'AI Quick Bill failed');
     } finally {
       setAiLoading(false);

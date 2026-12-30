@@ -218,12 +218,14 @@ def _deterministic_fallback_parse(raw_text: str) -> Dict[str, Any]:
     elif re.search(r"\bcheque\b", lower):
         pay_method = "Cheque"
 
-    # Bill prefix if explicitly stated
+    # Bill prefix only if explicitly used as a series/prefix (avoid matching "gst 5%")
     prefix = None
-    for p in ("JGST", "GST", "SERVICE", "SERV", "AFN", "MFN", "BKR"):
-        if re.search(rf"\b{p}\b", txt.upper()):
-            prefix = p
-            break
+    m_pref = re.search(
+        r"\b(?:series|bill\s*(?:series|no)?|prefix)\s*[:=\-]?\s*(JGST|GST|SERVICE|SERV|AFN|MFN|BKR)\b|\b(JGST|GST|SERVICE|SERV|AFN|MFN|BKR)-",
+        txt.upper(),
+    )
+    if m_pref:
+        prefix = m_pref.group(1) or m_pref.group(2)
 
     # Explicit SKUs in raw text
     skus = SKU_PATTERN.findall(txt.upper())
