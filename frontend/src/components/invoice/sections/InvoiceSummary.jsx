@@ -39,7 +39,9 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
     const rate = parseFloat(item.rate ?? item.selling_price ?? 0);
     const gross = qty * rate;
     const disc = parseFloat(item.discount || 0);
-    const taxable = item.taxable_value !== undefined ? parseFloat(item.taxable_value) : Math.max(0, gross - disc);
+    const taxable = (item.taxable_value !== undefined && item.taxable_value !== null)
+      ? parseFloat(item.taxable_value)
+      : Math.max(0, gross - disc);
     const gstRate = parseFloat(item.gst_rate || 0);
 
     let itemCgst = 0;
@@ -113,15 +115,8 @@ const InvoiceSummary = ({ company, customer, items = [], totals }) => {
             <td className={styles.emptyLeftCell}></td>
             <td className={styles.totalsLabelCell}>TOTAL</td>
             <td className={styles.totalsQtyCell}>{totalSoldQty}</td>
-            <td className={styles.totalsValueCell}>{formatNum(totalGross)}</td>
+            <td className={styles.totalsValueCell}>{formatNum(totalTaxable)}</td>
           </tr>
-          {totalDiscount > 0 && (
-            <tr>
-              <td className={styles.emptyLeftCell}></td>
-              <td colSpan="2" className={styles.totalsLabelCell}>LESS CD</td>
-              <td className={styles.totalsValueCell}>-{formatNum(totalDiscount)}</td>
-            </tr>
-          )}
           {isInterState ? (
             <tr>
               <td className={styles.emptyLeftCell}></td>
