@@ -1772,7 +1772,13 @@ def get_sale_invoice(sale_id: int, current_user: User = Depends(get_current_user
         ).first()
         if not access:
             transfer = db.query(StockTransfer).filter(StockTransfer.invoice_id == sale_id).first()
-            if not transfer or (transfer.from_company_id != current_user.company_id and transfer.to_company_id != current_user.company_id):
+            if not transfer:
+                raise HTTPException(status_code=403, detail="Not authorized to access this sale")
+            user_company_ids = {
+                cu.company_id
+                for cu in db.query(CompanyUser).filter(CompanyUser.user_id == current_user.id).all()
+            }
+            if transfer.from_company_id not in user_company_ids and transfer.to_company_id not in user_company_ids:
                 raise HTTPException(status_code=403, detail="Not authorized to access this sale")
             
     return {"receipt": _build_invoice_dto(sale, db)}

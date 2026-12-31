@@ -224,7 +224,11 @@ const JSPLReplenishmentView = () => {
       const recRes = await api.get('/api/replenishment/recommendations');
       setRecommendations(recRes.data || []);
     } catch (error) {
-      addNotification({ type: 'error', title: 'Error', message: error.message || 'Failed to approve replenishment' });
+      addNotification({
+        type: 'error',
+        title: 'Error',
+        message: error.response?.data?.detail || error.message || 'Failed to approve replenishment'
+      });
     } finally {
       setLoading(false);
     }

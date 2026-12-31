@@ -2,6 +2,7 @@ import uuid
 import logging
 from typing import Optional
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.exc import OperationalError
 from fastapi import HTTPException
@@ -374,9 +375,9 @@ class InventoryEventEngine:
 
         products = db.query(Product).filter(
             Product.company_id.in_(companies_needed),
-            Product.sku.in_(sku_clean_map)
+            func.upper(Product.sku).in_(sku_clean_map)
         ).all()
-        products_map = {(p.sku.upper(), p.company_id): p for p in products}
+        products_map = {((p.sku or "").strip().upper(), p.company_id): p for p in products}
 
         for ev in events_to_process:
             clean_sku = ev["product_sku"].strip().upper()

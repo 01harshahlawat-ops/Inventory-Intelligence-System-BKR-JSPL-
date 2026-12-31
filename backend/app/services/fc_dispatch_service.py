@@ -197,10 +197,21 @@ class FCDispatchService:
             if source_warehouse.status != WarehouseStatus.ACTIVE:
                 raise HTTPException(status_code=400, detail=f"Source Warehouse must be ACTIVE (currently {source_warehouse.status})")
 
-            company_settings = db.query(CompanySettings).filter(CompanySettings.company_id == company_id).first()
+            src_comp_id = source_warehouse.company_id
+            seller_company = db.query(Company).filter(Company.id == src_comp_id).first()
+            seller_company_code = seller_company.code if seller_company else company_code
+
+            company_settings = db.query(CompanySettings).filter(CompanySettings.company_id == src_comp_id).first()
             export_to_accounting = True
             if company_settings:
                 export_to_accounting = company_settings.export_internal_distribution_to_accounting
+
+            from app.core.features import get_effective_locked_features, is_admin_role
+            user_obj = db.query(User).filter(User.id == user_id).first()
+            if not user_obj:
+                raise HTTPException(status_code=403, detail="User not found")
+            if "fc_dispatches" in get_effective_locked_features(user_obj):
+                raise HTTPException(status_code=403, detail="FC Dispatches & Transfers is locked for your account")
 
             for dest_warehouse_id in request.warehouse_ids:
                 # User requested ability to dispatch to the same warehouse for dummy bills/adjustments
@@ -210,28 +221,37 @@ class FCDispatchService:
                 if not dest_warehouse:
                     raise HTTPException(status_code=404, detail=f"Destination Warehouse {dest_warehouse_id} not found")
 
-                is_cross_company = dest_warehouse.company_id != company_id
+                is_cross_company = dest_warehouse.company_id != src_comp_id
                 cross_enabled = os.getenv("CROSS_COMPANY_TRANSFERS", "true").lower() == "true"
 
                 if is_cross_company:
                     if not cross_enabled:
                         raise HTTPException(status_code=403, detail="Cross-company transfers are currently disabled")
-                        
-                    user_obj = db.query(User).filter(User.id == user_id).first()
-                    has_permission = user_obj.role in ["Admin", "SuperAdmin"] or "cross_company_transfer" in (user_obj.permissions or [])
+
+                    role_upper = (getattr(user_obj, "role", "") or "").strip().upper()
+                    has_permission = is_admin_role(user_obj.role) or role_upper != "VIEWER"
                     if not has_permission:
                         raise HTTPException(status_code=403, detail="Not authorized to create cross-company transfers")
 
                     # Pre-fetch products in one query to validate and create missing in dest company
                     req_pids = [req_item.product_id for req_item in request.items]
                     src_prods = {p.id: p for p in db.query(Product).filter(Product.id.in_(req_pids)).all()}
-                    src_skus = [p.sku for p in src_prods.values() if p and p.sku]
-                    dest_prods = {p.sku: p for p in db.query(Product).filter(Product.company_id == dest_warehouse.company_id, Product.sku.in_(src_skus)).all()}
-                    
+                    src_skus_upper = list({(p.sku or "").strip().upper() for p in src_prods.values() if p and p.sku})
+                    dest_prods = {
+                        (p.sku or "").strip().upper(): p
+                        for p in db.query(Product).filter(
+                            Product.company_id == dest_warehouse.company_id,
+                            func.upper(Product.sku).in_(src_skus_upper)
+                        ).all()
+                    } if src_skus_upper else {}
+
                     new_prods_to_create = []
+                    seen_new_skus = set()
                     for req_item in request.items:
                         src_prod = src_prods.get(req_item.product_id)
-                        if src_prod and src_prod.sku not in dest_prods and src_prod.sku not in [x[0] for x in new_prods_to_create]:
+                        sku_up = (src_prod.sku or "").strip().upper() if (src_prod and src_prod.sku) else ""
+                        if src_prod and sku_up and sku_up not in dest_prods and sku_up not in seen_new_skus:
+                            seen_new_skus.add(sku_up)
                             new_prod = Product(
                                 company_id=dest_warehouse.company_id,
                                 sku=src_prod.sku,
@@ -249,7 +269,7 @@ class FCDispatchService:
                                 barcode=src_prod.barcode,
                                 unit=src_prod.unit
                             )
-                            new_prods_to_create.append((src_prod.sku, new_prod))
+                            new_prods_to_create.append((sku_up, new_prod))
 
                     if new_prods_to_create:
                         for _, np in new_prods_to_create:
@@ -470,14 +490,13 @@ class FCDispatchService:
                 }
                 
                 # 4. Generate Dispatch Number & Complete POS Sale
-                dispatch_num = FCDispatchService._generate_dispatch_number(db, company_id, hub.hub_code, company_code)
+                dispatch_num = FCDispatchService._generate_dispatch_number(db, src_comp_id, hub.hub_code, seller_company_code)
                 pos_request.dispatch_document_number = dispatch_num
 
-                user_obj = db.query(User).filter(User.id == user_id).first()
-                sale_dto = complete_sale(request=None, payload=pos_request, company_id=company_id, db=db, user=user_obj, commit=False)
+                sale_dto = complete_sale(request=None, payload=pos_request, company_id=src_comp_id, db=db, user=user_obj, commit=False)
                 sale_id = sale_dto["receipt"]["id"]
                 sale_obj = db.query(Sale).filter(Sale.id == sale_id).first()
-                
+
                 # 5. Create Challan
                 challan_data = {
                     "sale_id": sale_id,
@@ -518,7 +537,7 @@ class FCDispatchService:
                         for it in pos_items
                     ]
                 }
-                challan_dto = DeliveryChallanService.create_challan(db, company_id, challan_data, user_id)
+                challan_dto = DeliveryChallanService.create_challan(db, src_comp_id, challan_data, user_id)
 
                 # Determine final status based on XML sync status
                 if sale_obj.tally_sync_status in ["PENDING", "PROCESSING"]:
@@ -532,7 +551,7 @@ class FCDispatchService:
 
                 # Create FCDispatch Orchestrator in single insert
                 dispatch = FCDispatch(
-                    company_id=company_id,
+                    company_id=src_comp_id,
                     warehouse_id=dest_warehouse.id,
                     dispatch_number=dispatch_num,
                     idempotency_key=f"{request.idempotency_key}_{dest_warehouse.id}" if request.idempotency_key else None,
@@ -549,8 +568,8 @@ class FCDispatchService:
                     db.rollback()
                     # It was inserted concurrently
                     concurrent_dispatch = db.query(FCDispatch).filter_by(
-                        idempotency_key=f"{request.idempotency_key}_{dest_warehouse.id}", 
-                        company_id=company_id
+                        idempotency_key=f"{request.idempotency_key}_{dest_warehouse.id}",
+                        company_id=src_comp_id
                     ).first()
                     if concurrent_dispatch:
                         existing_dispatches.append(concurrent_dispatch)
@@ -558,12 +577,12 @@ class FCDispatchService:
                     raise
 
                 FCDispatchService._log_timeline(db, dispatch.id, "Created", "Success", user_id, f"Dispatch {dispatch_num} initiated from {source_warehouse.name}")
-                FCDispatchService._log_audit(db, company_id, user_id, "CREATE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Created")
+                FCDispatchService._log_audit(db, src_comp_id, user_id, "CREATE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Created")
                 FCDispatchService._log_timeline(db, dispatch.id, "Invoice Generated", "Success", user_id, f"Invoice ID {sale_id}")
                 FCDispatchService._log_timeline(db, dispatch.id, "Challan Generated", "Success", user_id, f"Challan ID {challan_dto.id}")
-                
+
                 # 6. Process Inventory
-                
+
                 # Auto-create StockTransfer if cross-company so it appears in Inter-Company History
                 st_obj = None
                 if is_cross_company:
@@ -571,7 +590,7 @@ class FCDispatchService:
                     from app.models.schema import StockTransfer, StockTransferItem
                     st_obj = StockTransfer(
                         transfer_number=f"TR-ST-{uuid.uuid4().hex[:6].upper()}",
-                        from_company_id=company_id,
+                        from_company_id=src_comp_id,
                         to_company_id=dest_warehouse.company_id,
                         source_warehouse_id=source_warehouse.id if source_warehouse else None,
                         destination_warehouse_id=dest_warehouse.id if dest_warehouse else None,
@@ -588,27 +607,28 @@ class FCDispatchService:
                 # Pre-fetch destination products if cross-company
                 dest_pids_by_sku = {}
                 if is_cross_company:
+                    dest_skus_upper = list({(it.sku or "").strip().upper() for it in pos_items if it.sku})
                     dest_pids_by_sku = {
-                        p.sku: p.id for p in db.query(Product).filter(
+                        (p.sku or "").strip().upper(): p.id for p in db.query(Product).filter(
                             Product.company_id == dest_warehouse.company_id,
-                            Product.sku.in_([it.sku for it in pos_items])
+                            func.upper(Product.sku).in_(dest_skus_upper)
                         ).all()
-                    }
+                    } if dest_skus_upper else {}
 
                 # Pre-fetch central warehouse 39 inventory to split correctly between WH 39 and WH 2
                 wh_ids = [39, 2] if source_warehouse.id in (39, 2) else [source_warehouse.id]
                 wh39_avail_map = {}
-                src_comp_id = source_warehouse.company_id
                 if len(wh_ids) > 1:
+                    src_skus_upper = list({(it.sku or "").strip().upper() for it in pos_items if it.sku})
                     wh39_records = db.query(
                         Product.sku,
                         Inventory.available_qty
                     ).join(Product, Product.id == Inventory.product_id).filter(
                         Inventory.company_id == src_comp_id,
                         Inventory.warehouse_id == 39,
-                        Product.sku.in_([it.sku for it in pos_items])
-                    ).all()
-                    wh39_avail_map = {(r.sku or "").upper(): max(0, r.available_qty or 0) for r in wh39_records}
+                        func.upper(Product.sku).in_(src_skus_upper)
+                    ).all() if src_skus_upper else []
+                    wh39_avail_map = {(r.sku or "").strip().upper(): max(0, r.available_qty or 0) for r in wh39_records}
 
                 dispatch_items_to_add = []
                 st_items_to_add = []
@@ -628,9 +648,9 @@ class FCDispatchService:
                         tax_amount=it.cgst + it.sgst + it.igst,
                         total_amount=it.line_total
                     ))
-                    
+
                     if st_obj:
-                        dest_pid = dest_pids_by_sku.get(it.sku, it.product_id)
+                        dest_pid = dest_pids_by_sku.get((it.sku or "").strip().upper(), it.product_id)
                         st_items_to_add.append(StockTransferItem(
                             transfer_id=st_obj.id,
                             product_id=dest_pid,
@@ -694,7 +714,7 @@ class FCDispatchService:
                         "source": "FC_DISPATCH_IN",
                         "reference_id": dispatch_num,
                         "user_id": user_id,
-                        "metadata_payload": {"dispatch_id": dispatch.id, "source_company_id": company_id}
+                        "metadata_payload": {"dispatch_id": dispatch.id, "source_company_id": src_comp_id}
                     })
 
                 db.add_all(dispatch_items_to_add)
@@ -708,18 +728,18 @@ class FCDispatchService:
                 # Log XML / completion audit and timeline
                 if sale_obj.tally_sync_status in ["PENDING", "PROCESSING"]:
                     FCDispatchService._log_timeline(db, dispatch.id, "XML Queued", "Pending", user_id)
-                    FCDispatchService._log_audit(db, company_id, user_id, "XML_QUEUED", "FCDispatch", dispatch.id, f"Invoice {sale_id} queued for Tally")
+                    FCDispatchService._log_audit(db, src_comp_id, user_id, "XML_QUEUED", "FCDispatch", dispatch.id, f"Invoice {sale_id} queued for Tally")
                 elif sale_obj.tally_sync_status == "SKIPPED":
                     FCDispatchService._log_timeline(db, dispatch.id, "XML Skipped", "Skipped", user_id, "Configuration Disabled")
-                    FCDispatchService._log_audit(db, company_id, user_id, "XML_SKIPPED", "FCDispatch", dispatch.id, f"Invoice {sale_id} XML skipped")
+                    FCDispatchService._log_audit(db, src_comp_id, user_id, "XML_SKIPPED", "FCDispatch", dispatch.id, f"Invoice {sale_id} XML skipped")
                     FCDispatchService._log_timeline(db, dispatch.id, "Completed", "Success", user_id)
-                    FCDispatchService._log_audit(db, company_id, user_id, "COMPLETE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Completed")
+                    FCDispatchService._log_audit(db, src_comp_id, user_id, "COMPLETE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Completed")
                 elif sale_obj.tally_sync_status == "FAILED":
                     FCDispatchService._log_timeline(db, dispatch.id, "XML Queued", "Failed", user_id)
-                    FCDispatchService._log_audit(db, company_id, user_id, "XML_FAILED", "FCDispatch", dispatch.id, f"Invoice {sale_id} XML failed")
+                    FCDispatchService._log_audit(db, src_comp_id, user_id, "XML_FAILED", "FCDispatch", dispatch.id, f"Invoice {sale_id} XML failed")
                 else:
                     FCDispatchService._log_timeline(db, dispatch.id, "Completed", "Success", user_id)
-                    FCDispatchService._log_audit(db, company_id, user_id, "COMPLETE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Completed")
+                    FCDispatchService._log_audit(db, src_comp_id, user_id, "COMPLETE", "FCDispatch", dispatch.id, f"Dispatch {dispatch_num} Completed")
                 
                 dispatches.append(dispatch)
                 
@@ -741,14 +761,7 @@ class FCDispatchService:
                 
             return dispatches
             
-            # Combine newly created dispatches with any existing ones (from partial retries)
-            if request.idempotency_key and existing_dispatches:
-                dispatches.extend(existing_dispatches)
-                
-            return dispatches
-            
         except Exception as e:
             db.rollback()
             logger.error(f"FCDispatch Batch failed: {str(e)}")
-            FCDispatchService._log_audit(db, company_id, user_id, "FAILED", "FCDispatch", 0, f"Batch dispatch failed: {str(e)}")
             raise
