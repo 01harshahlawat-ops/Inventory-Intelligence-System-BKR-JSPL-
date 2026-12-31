@@ -53,8 +53,8 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
               cdDisplay = `${cdPct}%`;
             }
 
-            const taxableVal = item.taxable_value !== undefined 
-              ? parseFloat(item.taxable_value) 
+            const taxableVal = (item.taxable_value !== undefined && item.taxable_value !== null)
+              ? parseFloat(item.taxable_value)
               : Math.max(0, gross - discount);
 
             const gstRate = parseFloat(item.gst_rate || 0);
@@ -98,7 +98,7 @@ const InvoiceItems = ({ items = [], isInterState = false, isUT = false }) => {
                     <td className={styles.tdRight}>{gstRate > 0 ? halfRate : ''}</td>
                   </>
                 )}
-                <td className={styles.tdRight}>{formatNum(gross)}</td>
+                <td className={styles.tdRight}>{formatNum(taxableVal)}</td>
               </tr>
             );
           })}
