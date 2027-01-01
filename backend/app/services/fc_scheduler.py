@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from datetime import datetime, timedelta
 from app.models.schema import Inventory, InventoryMovement, Warehouse
 from app.models.db import SessionLocal
@@ -14,57 +15,56 @@ def generate_45_day_return_recommendations(company_id: int = None):
     """
     db: Session = SessionLocal()
     try:
-        # Find all FC Warehouses (warehouses that have a hub_id)
         query = db.query(Warehouse).filter(Warehouse.hub_id.isnot(None))
         if company_id:
             query = query.filter(Warehouse.company_id == company_id)
         fc_warehouses = query.all()
         fc_warehouse_ids = [w.id for w in fc_warehouses]
-        
+
         if not fc_warehouse_ids:
-            return
-            
-        # Get inventory with available stock in FCs
-        stale_threshold = datetime.utcnow() - timedelta(days=45)
-        
-        recommendations = []
+            return []
+
+        now_utc = datetime.utcnow()
+        stale_threshold = now_utc - timedelta(days=45)
+
         inventories = db.query(Inventory).filter(
             Inventory.warehouse_id.in_(fc_warehouse_ids),
             Inventory.available_qty > 0
         ).all()
-        
+
+        if not inventories:
+            return []
+
+        # Single aggregated query instead of N+1 per inventory row
+        last_mov_rows = (
+            db.query(
+                InventoryMovement.warehouse_id,
+                InventoryMovement.product_id,
+                func.max(InventoryMovement.timestamp).label("last_ts"),
+            )
+            .filter(InventoryMovement.warehouse_id.in_(fc_warehouse_ids))
+            .group_by(InventoryMovement.warehouse_id, InventoryMovement.product_id)
+            .all()
+        )
+        last_mov_map = {(r.warehouse_id, r.product_id): r.last_ts for r in last_mov_rows}
+
+        recommendations = []
         for inv in inventories:
-            # Check the most recent movement for this product at this FC
-            last_movement = db.query(InventoryMovement).filter(
-                InventoryMovement.warehouse_id == inv.warehouse_id,
-                InventoryMovement.product_id == inv.product_id
-            ).order_by(InventoryMovement.timestamp.desc()).first()
-            
-            if last_movement and last_movement.timestamp < stale_threshold:
-                # It's been >45 days since the last movement
+            last_ts = last_mov_map.get((inv.warehouse_id, inv.product_id))
+            if last_ts and last_ts < stale_threshold:
                 recommendations.append({
                     "warehouse_id": inv.warehouse_id,
                     "product_id": inv.product_id,
                     "quantity": inv.available_qty,
-                    "last_movement_date": last_movement.timestamp.isoformat(),
-                    "days_stale": (datetime.utcnow() - last_movement.timestamp).days
+                    "last_movement_date": last_ts.isoformat(),
+                    "days_stale": (now_utc - last_ts).days
                 })
-                
-        # In a real implementation, these recommendations would be saved to a database table
-        # like `FCReturnRecommendation` to be served by the API.
-        # For this phase, we can log them or return them.
-        # Since we don't have a specific model requested for recommendations, 
-        # we can provide an API endpoint that computes this on the fly,
-        # or we could create a cache table.
-        # Given the requirements: "flag them for the 45-Day Return Recommendations dashboard",
-        # returning them directly from a service function that the API calls might be sufficient,
-        # or writing to a lightweight JSON file/Redis if caching is needed.
-        # The user just said "The scheduler should scan FC inventory daily... Generate a recommendation."
-        
+
         logger.info(f"Found {len(recommendations)} 45-day return recommendations.")
         return recommendations
-        
+
     except Exception as e:
         logger.error(f"Error generating 45-day return recommendations: {e}")
+        return []
     finally:
         db.close()

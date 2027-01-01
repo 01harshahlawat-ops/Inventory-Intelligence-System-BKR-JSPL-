@@ -6,7 +6,8 @@ from app.models.db import get_db
 from app.api.dependencies import get_current_user, get_current_company_id
 from app.services.fc_dispatch_service import FCDispatchService, FCDispatchBatchRequest
 from app.services.fc_scheduler import generate_45_day_return_recommendations
-from app.models.schema import User, FCDispatch, Warehouse, Inventory, Product
+from app.models.schema import User, FCDispatch, Warehouse, Inventory, Product, StockTransfer, CompanyUser
+from app.core.features import is_admin_role
 
 router = APIRouter(prefix="/fc-dispatches", tags=["FC Dispatches"])
 
@@ -64,26 +65,46 @@ def get_dispatches(
         
         if dispatch_type:
             query = query.filter(FCDispatch.dispatch_type == dispatch_type)
-            
-        if source_warehouse_id:
-            query = query.filter(FCDispatch.source_warehouse_id == source_warehouse_id)
-            
+
         dispatches = query.order_by(FCDispatch.created_at.desc()).offset(skip).limit(limit).all()
-        
+
+        # Pre-fetch source warehouse hints via linked StockTransfers and warehouses map
+        inv_ids = [d.invoice_id for d in dispatches if d.invoice_id]
+        trf_src_by_inv = {}
+        if inv_ids:
+            for trf in db.query(StockTransfer).filter(StockTransfer.invoice_id.in_(inv_ids)).all():
+                trf_src_by_inv[trf.invoice_id] = trf.source_warehouse_id
+
+        wh_rows = db.query(Warehouse).all()
+        wh_by_id = {w.id: w for w in wh_rows}
+        wh_by_code = {(w.code or "").strip().upper(): w for w in wh_rows if w.code}
+
         result = []
         for d in dispatches:
+            src_wh_id = trf_src_by_inv.get(d.invoice_id)
+            src_wh = wh_by_id.get(src_wh_id) if src_wh_id else None
+            if not src_wh and d.delivery_challan and d.delivery_challan.remarks:
+                # e.g. "STANDARD Dispatch from CHD-24/9"
+                remarks = d.delivery_challan.remarks
+                if " from " in remarks:
+                    code_hint = remarks.split(" from ", 1)[1].strip().upper()
+                    src_wh = wh_by_code.get(code_hint)
+                    if src_wh:
+                        src_wh_id = src_wh.id
+            if source_warehouse_id and src_wh_id != source_warehouse_id:
+                continue
             result.append({
                 "id": d.id,
                 "dispatch_number": d.dispatch_number,
                 "dispatch_type": d.dispatch_type,
                 "dispatch_status": d.dispatch_status,
-                "source_warehouse": d.source_warehouse.name if d.source_warehouse else "Unknown",
-                "source_warehouse_id": d.source_warehouse_id,
+                "source_warehouse": src_wh.name if src_wh else "Central Warehouse",
+                "source_warehouse_id": src_wh_id,
                 "warehouse": d.warehouse.name if d.warehouse else "Unknown",
                 "hub_code": d.warehouse.hub.hub_code if d.warehouse and d.warehouse.hub else "Unknown",
                 "invoice_number": d.invoice.invoice_number if d.invoice else None,
                 "challan_number": d.delivery_challan.challan_number if d.delivery_challan else None,
-                "created_at": d.created_at.isoformat()
+                "created_at": d.created_at.isoformat() if d.created_at else None
             })
         return result
     except HTTPException:
@@ -115,6 +136,7 @@ def get_dispatch_next_preview(
 def get_dispatch_inventory(
     source_warehouse_id: int = Query(..., description="ID of the source warehouse"),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
     company_id: int = Depends(get_current_company_id)
 ):
     """Get available inventory for the selected source warehouse"""
@@ -122,11 +144,18 @@ def get_dispatch_inventory(
     try:
         source_warehouse = db.query(Warehouse).filter(
             Warehouse.id == source_warehouse_id,
-            Warehouse.company_id == company_id
         ).first()
-            
+
         if not source_warehouse:
             return []
+
+        if source_warehouse.company_id != company_id and not is_admin_role(getattr(current_user, "role", "")):
+            access = db.query(CompanyUser).filter(
+                CompanyUser.user_id == current_user.id,
+                CompanyUser.company_id == source_warehouse.company_id,
+            ).first()
+            if not access:
+                return []
             
         # For BKR Central (39) or Auto Godown (2), pool inventory
         wh_ids = [39, 2] if source_warehouse.id in (39, 2) else [source_warehouse.id]

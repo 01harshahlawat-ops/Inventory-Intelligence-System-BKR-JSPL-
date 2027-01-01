@@ -144,8 +144,14 @@ def sync_offline_purchases(
     return {"synced": len(results), "details": results}
 
 @router.get("/vendors/payables", summary="Get Vendor Payables")
-def get_vendor_payables(company_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    vendors = db.query(Vendor).filter_by(company_id=company_id).all()
+def get_vendor_payables(
+    company_id: Optional[int] = None,
+    current_company_id: int = Depends(get_current_company_id),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    effective_company_id = company_id or current_company_id
+    vendors = db.query(Vendor).filter_by(company_id=effective_company_id).all()
     return [{"id": v.id, "name": v.name, "payable_balance": v.payable_balance} for v in vendors]
 
 @router.get("/", summary="List Purchases")
