@@ -50,10 +50,10 @@ def get_ready_invoices(profile: str = "all", company_id: int = Depends(get_curre
     Deprecated: Use /documents instead.
     """
     # Fallback for backward compatibility
-    return get_ready_documents(category="Sales", subtype="B2C", profile=profile, company_id=company_id, db=db)
+    return get_ready_documents(category="Sales Invoice", subtype="B2C", profile=profile, company_id=company_id, db=db)
 
 @router.get("/documents")
-def get_ready_documents(category: str = "Sales", subtype: str = "B2C", profile: str = "all", company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
+def get_ready_documents(category: str = "Sales Invoice", subtype: str = "B2C", profile: str = "all", company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     """
     Returns documents for a specific category and subtype.
     """
@@ -191,7 +191,7 @@ def download_batch_xml(batch_id: int, format: str = "xml", company_id: int = Dep
         return FileResponse(path=batch.file_path, filename=f"Tally_Export_Batch_{batch_id}.xml", media_type='application/xml')
 
 @router.get("/statistics")
-def get_statistics(category: str = "Sales", subtype: str = "B2C", company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
+def get_statistics(category: str = "Sales Invoice", subtype: str = "B2C", company_id: int = Depends(get_current_company_id), db: Session = Depends(get_db)):
     if category not in DOCUMENT_REGISTRY or subtype not in DOCUMENT_REGISTRY.get(category, []):
         raise HTTPException(status_code=400, detail="Invalid document category or subtype")
         
